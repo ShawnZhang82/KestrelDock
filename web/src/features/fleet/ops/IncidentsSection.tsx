@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type IncidentDetailView, type IncidentSummary } from '../../../lib/api';
 import { INCIDENT_CATEGORIES, INCIDENT_SEVERITIES, INCIDENT_STATUSES, buildIncidentsQuery, normalizeIncidentsPage } from '../fleet-models';
 import { PaginationControls, usePagination } from '../../../components/PaginationBar';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 function sevTone(s?: string): string {
   if (s === 'critical' || s === 'error') return 'err';
@@ -162,9 +163,9 @@ export function IncidentsSection({ zh, initialOpenIncidents: _initialOpen }: { z
 
       <details class="inline-card" onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open && !hygiene) void loadHygiene(); }}>
         <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>Hygiene 运行时卫生报告 (GET /api/hygiene)</summary>
-        <pre class="mono" style={{ whiteSpace: 'pre-wrap', fontSize: '11.5px', maxHeight: '300px', overflowY: 'auto', marginTop: '8px' }}>
-          {hygiene ? JSON.stringify(hygiene, null, 2) : '点击展开加载…'}
-        </pre>
+        {hygiene
+          ? <JsonViewer value={hygiene} zh={zh} maxHeight={320} />
+          : <div style={{ fontSize: '12px', color: 'var(--text-secondary)', padding: '8px 0' }}>{zh ? '点击展开加载…' : 'Click to load…'}</div>}
       </details>
 
       {detail && (
@@ -194,7 +195,7 @@ export function IncidentsSection({ zh, initialOpenIncidents: _initialOpen }: { z
               {(detail.evidence ?? []).map((ev, i) => (
                 <div key={i} style={{ border: '1px solid var(--border-subtle)', borderRadius: '6px', padding: '8px', fontSize: '11.5px' }}>
                   <div>{ev.occurredAt} · {ev.severity} · <span class="mono">{ev.summaryCode || ev.eventType}</span></div>
-                  {ev.details && <pre class="mono" style={{ whiteSpace: 'pre-wrap', margin: '4px 0 0 0', fontSize: '11px' }}>{JSON.stringify(ev.details, null, 2)}</pre>}
+                  {ev.details && <JsonViewer value={ev.details} zh={zh} compact defaultDepth={0} maxHeight={220} />}
                 </div>
               ))}
             </div>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, artifactDownloadUrl, type AgentRunDetailData } from '../../../lib/api';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 interface AgentRunDetailModalProps {
   zh: boolean;
@@ -8,20 +9,6 @@ interface AgentRunDetailModalProps {
   onNavigateRun: (runId: string) => void;
 }
 
-function preStyle(): Record<string, string> {
-  return { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', background: 'var(--bg-canvas)', padding: '8px', borderRadius: '6px', margin: '4px 0 0 0' };
-}
-
-function JsonPre({ value, maxChars = 4000 }: { value: unknown; maxChars?: number }) {
-  let text = '';
-  try {
-    text = JSON.stringify(value, null, 2) ?? '';
-  } catch {
-    text = String(value);
-  }
-  if (text.length > maxChars) text = `${text.slice(0, maxChars)}\n… (已截断显示)`;
-  return <pre class="mono" style={preStyle()}>{text}</pre>;
-}
 
 function statusTone(status?: string): string {
   if (status === 'succeeded') return 'ok';
@@ -112,7 +99,7 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
                 )}
                 <details style={{ marginTop: '6px' }}>
                   <summary style={{ cursor: 'pointer', fontSize: '12px' }}>{zh ? '预算与权限范围' : 'Budget & permission scope'}</summary>
-                  <JsonPre value={{ budget: detail.contract_summary.budget, permission_scope: detail.contract_summary.permission_scope }} />
+                  <JsonViewer value={{ budget: detail.contract_summary.budget, permission_scope: detail.contract_summary.permission_scope }} zh={zh} />
                 </details>
               </div>
             )}
@@ -120,14 +107,14 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
             {detail.plan_summary && (
               <div class="inline-card">
                 <strong style={{ fontSize: '13px' }}>{zh ? '执行计划' : 'Plan Summary'}</strong>
-                <JsonPre value={detail.plan_summary} />
+                <JsonViewer value={detail.plan_summary} zh={zh} />
               </div>
             )}
 
             {detail.checkpoint && (
               <div class="inline-card">
                 <strong style={{ fontSize: '13px' }}>{zh ? '检查点与预算用量' : 'Checkpoint & Budgets'}</strong>
-                <JsonPre value={detail.checkpoint} />
+                <JsonViewer value={detail.checkpoint} zh={zh} />
               </div>
             )}
 
@@ -166,20 +153,20 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
             {detail.verification_result && (
               <div class="inline-card">
                 <strong style={{ fontSize: '13px' }}>{zh ? '验证证据' : 'Verification Result'}</strong>
-                <JsonPre value={detail.verification_result} />
+                <JsonViewer value={detail.verification_result} zh={zh} />
               </div>
             )}
 
             {detail.recovery_plan && (
               <div class="inline-card">
                 <strong style={{ fontSize: '13px' }}>{zh ? '恢复计划' : 'Recovery Plan'}</strong>
-                <JsonPre value={detail.recovery_plan} />
+                <JsonViewer value={detail.recovery_plan} zh={zh} />
               </div>
             )}
 
             <details>
               <summary style={{ cursor: 'pointer', fontSize: '12.5px' }}>{zh ? '原始 run 与关联链接' : 'Raw run & links'}</summary>
-              <JsonPre value={{ links: detail.links, run: detail.run }} />
+              <JsonViewer value={{ links: detail.links, run: detail.run }} zh={zh} />
             </details>
           </div>
         )}

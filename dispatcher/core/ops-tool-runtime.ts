@@ -42,6 +42,17 @@ const HUB_CONTROL_ACTIONS = new Set<string>(
   OPS_ACTION_KINDS.filter((kind) => !LOCAL_FS_ACTIONS.has(kind)),
 );
 const HUB_CALL_TIMEOUT_MS = 20_000;
+export const HUB_DRY_RUN_TIMEOUT_MS = 30_000;
+export const HUB_RESTART_REMEDIATE_TIMEOUT_MS = 150_000;
+export const HUB_DEFAULT_REMEDIATE_TIMEOUT_MS = 120_000;
+export const HUB_ROLLOUT_REMEDIATE_TIMEOUT_MS = 480_000;
+
+/** MCP timeout budget for mutating ops_remediate calls, bounded well inside workflow stage timeouts. */
+export function remediateMcpTimeoutMs(kind: string): number {
+  if (kind === 'restart_managed_node_service') return HUB_RESTART_REMEDIATE_TIMEOUT_MS;
+  if (kind === 'release_rollout') return HUB_ROLLOUT_REMEDIATE_TIMEOUT_MS;
+  return HUB_DEFAULT_REMEDIATE_TIMEOUT_MS;
+}
 const HYGIENE_WAKE_BYTES = 2 * 1024 ** 3;
 const HYGIENE_STALE_MS = 36 * 3600_000;
 const PREFLIGHT_STATE_FILE = 'ops-preflight-state.json';
@@ -97,7 +108,10 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
     return !this.isHubClientMode();
   }
 
-  private async withHubClient<T>(fn: (client: OpsHubClient) => Promise<T>): Promise<T> {
+  private async withHubClient<T>(
+    fn: (client: OpsHubClient) => Promise<T>,
+    timeoutMs: number = HUB_CALL_TIMEOUT_MS,
+  ): Promise<T> {
     const hubCfg = this.hubConfig();
     if (!hubCfg) {
       throw new OpsHubClientError('hub_unreachable', 'ops-hub.yaml is not configured');
@@ -105,7 +119,7 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
     const client = new OpsHubClient({
       hubUrl: hubCfg.hub_url,
       token: resolveOpsHubToken(hubCfg),
-      timeoutMs: HUB_CALL_TIMEOUT_MS,
+      timeoutMs,
     });
     try {
       return await fn(client);
@@ -522,8 +536,9 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
             target_node_id: args.target_node_id ?? null,
             params: reqParams,
           },
-          { timeoutMs: HUB_CALL_TIMEOUT_MS },
+          { timeoutMs: HUB_DRY_RUN_TIMEOUT_MS },
         ),
+        HUB_DRY_RUN_TIMEOUT_MS,
       );
       if (preview.decision === 'blocked') {
         throw new PolicyViolationError(
@@ -539,6 +554,7 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
       // live and refuses loudly if the decision was downgraded.
     }
 
+    const remediateTimeoutMs = remediateMcpTimeoutMs(kind);
     const res = await this.withHubClient((client) =>
       client.callToolJson<{ ok: boolean; stats?: Record<string, unknown> }>(
         'ops_execute_action',
@@ -552,8 +568,9 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
           idempotency_scope: idempotencyScope,
           ...(humanApproval ? { human_approval: humanApproval } : {}),
         },
-        { timeoutMs: HUB_CALL_TIMEOUT_MS },
+        { timeoutMs: remediateTimeoutMs },
       ),
+      remediateTimeoutMs,
     );
     const stats = asRecord(res?.stats);
     if (!stats || stats['verified'] !== true) {

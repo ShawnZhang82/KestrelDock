@@ -48,6 +48,9 @@ const DEFAULT_PAIRING_TTL_SEC = 120;
 const ACCESS_TOKEN_TTL_SEC = 3600 * 24; // 24 hours (rotatable via refresh token)
 const REFRESH_TOKEN_TTL_SEC = 3600 * 24 * 30; // 30 days (rolling on refresh rotation)
 const AUTH_CODE_TTL_SEC = 120;
+const MAX_PENDING_AUTH_CODES = 4096;
+const MAX_GATEWAY_REGISTERED_CLIENTS = 512;
+const LOCK_SLEEP_IA = new Int32Array(new SharedArrayBuffer(4));
 
 export function resolveBuildGitCommit(options?: {
   env?: NodeJS.ProcessEnv;
@@ -129,6 +132,13 @@ export interface StoredOAuthClient {
   created_at: string;
 }
 
+export interface GatewayRegisteredClient {
+  client_id: string;
+  name: string;
+  redirect_uris: string[];
+  created_at: string;
+}
+
 interface GatewayYamlFile {
   version: 1;
   node_id: string;
@@ -143,6 +153,7 @@ interface GatewayYamlFile {
   pairing_codes?: StoredPairingCode[];
   issued_tokens?: StoredAccessToken[];
   oauth_clients?: StoredOAuthClient[];
+  registered_clients?: GatewayRegisteredClient[];
 }
 
 function sha256Hex(value: string): string {
@@ -244,9 +255,13 @@ function normalizeReleaseDownloadBaseUrl(raw: string): string {
 
 export class GatewayAuthStore {
   public readonly configPath: string;
+  private readonly lockPath: string;
+  private cachedData: GatewayYamlFile | null = null;
+  private cachedStatKey = '';
 
   constructor(configPath: string) {
     this.configPath = path.resolve(configPath);
+    this.lockPath = `${this.configPath}.lock`;
   }
 
   private defaultNodeId(): string {
@@ -330,111 +345,215 @@ export class GatewayAuthStore {
     }
   }
 
+  private mapParsedYaml(parsed: Partial<GatewayYamlFile>): GatewayYamlFile {
+    return {
+      version: 1,
+      node_id: sanitizeNodeId(parsed.node_id || this.defaultNodeId()),
+      device_fingerprint:
+        typeof parsed.device_fingerprint === 'string' && parsed.device_fingerprint.trim()
+          ? parsed.device_fingerprint.trim()
+          : undefined,
+      master_token:
+        typeof parsed.master_token === 'string' && parsed.master_token.length >= 16
+          ? parsed.master_token
+          : generateMasterToken(),
+      tenancy_mode:
+        parsed.tenancy_mode === 'single_owner' || parsed.tenancy_mode === 'multi_tenant'
+          ? parsed.tenancy_mode
+          : undefined,
+      public_url: typeof parsed.public_url === 'string' ? parsed.public_url : undefined,
+      release_download_base_url:
+        typeof parsed.release_download_base_url === 'string' && parsed.release_download_base_url.trim()
+          ? parsed.release_download_base_url.trim()
+          : undefined,
+      release_download_hosts: Array.isArray(parsed.release_download_hosts)
+        ? parsed.release_download_hosts
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => x.trim().toLowerCase())
+        : undefined,
+      require_hub_cache: parsed.require_hub_cache === true ? true : undefined,
+      allowed_workspaces: Array.isArray(parsed.allowed_workspaces)
+        ? parsed.allowed_workspaces.filter((x): x is string => typeof x === 'string')
+        : undefined,
+      pairing_codes: Array.isArray(parsed.pairing_codes) ? parsed.pairing_codes : [],
+      issued_tokens: Array.isArray(parsed.issued_tokens) ? parsed.issued_tokens : [],
+      oauth_clients: Array.isArray(parsed.oauth_clients) ? parsed.oauth_clients : [],
+      registered_clients: Array.isArray(parsed.registered_clients)
+        ? parsed.registered_clients.filter(
+            (c): c is GatewayRegisteredClient =>
+              Boolean(c) &&
+              typeof c.client_id === 'string' &&
+              Array.isArray(c.redirect_uris) &&
+              c.redirect_uris.every((u) => typeof u === 'string'),
+          )
+        : [],
+    };
+  }
+
+  private statKey(): string {
+    const stat = fs.statSync(this.configPath, { throwIfNoEntry: false });
+    return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : '';
+  }
+
+  private readDiskData(bypassCache: boolean): { data: GatewayYamlFile | null; statKey: string } {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const keyBefore = this.statKey();
+      if (!keyBefore) {
+        if (bypassCache) {
+          this.cachedData = null;
+          this.cachedStatKey = '';
+        }
+        return { data: null, statKey: '' };
+      }
+      if (!bypassCache && this.cachedData && keyBefore === this.cachedStatKey) {
+        return { data: structuredClone(this.cachedData), statKey: keyBefore };
+      }
+      const raw = fs.readFileSync(this.configPath, 'utf8');
+      const keyAfter = this.statKey();
+      if (keyBefore !== keyAfter) continue;
+      if (!raw.trim()) {
+        if (attempt < 2) {
+          Atomics.wait(LOCK_SLEEP_IA, 0, 0, 30);
+          continue;
+        }
+        throw new Error('gateway.yaml is unexpectedly empty; refusing to regenerate master token over it');
+      }
+      let parsed: Partial<GatewayYamlFile> | null;
+      try {
+        parsed = parseYaml(raw) as Partial<GatewayYamlFile> | null;
+      } catch (err) {
+        throw new Error(`gateway.yaml is not valid YAML: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('gateway.yaml root must be a mapping; refusing to regenerate master token over it');
+      }
+      const data = this.mapParsedYaml(parsed);
+      this.cachedData = structuredClone(data);
+      this.cachedStatKey = keyAfter;
+      return { data, statKey: keyAfter };
+    }
+    throw new Error('gateway.yaml changed repeatedly while reading');
+  }
+
+  private createFreshData(overrides?: { nodeId?: string; publicUrl?: string; deviceFingerprint?: string }): GatewayYamlFile {
+    return {
+      version: 1,
+      node_id: sanitizeNodeId(overrides?.nodeId ?? this.defaultNodeId()),
+      device_fingerprint: overrides?.deviceFingerprint ?? detectDeviceInfo().device_fingerprint,
+      master_token: generateMasterToken(),
+      ...(overrides?.publicUrl ? { public_url: overrides.publicUrl } : {}),
+      pairing_codes: [],
+      issued_tokens: [],
+      oauth_clients: [],
+      registered_clients: [],
+    };
+  }
+
+  private applyOverrides(data: GatewayYamlFile, overrides: { nodeId?: string; publicUrl?: string; deviceFingerprint?: string } | undefined): boolean {
+    const currentFingerprint = overrides?.deviceFingerprint ?? detectDeviceInfo().device_fingerprint;
+    let dirty = false;
+    if (overrides?.nodeId) {
+      const nextId = sanitizeNodeId(overrides.nodeId);
+      if (nextId !== data.node_id) {
+        data.node_id = nextId;
+        dirty = true;
+      }
+      if (data.device_fingerprint !== currentFingerprint) {
+        data.device_fingerprint = currentFingerprint;
+        dirty = true;
+      }
+    } else if (data.device_fingerprint && data.device_fingerprint !== currentFingerprint) {
+      data.node_id = this.defaultNodeId();
+      data.device_fingerprint = currentFingerprint;
+      dirty = true;
+    } else if (!data.device_fingerprint) {
+      data.device_fingerprint = currentFingerprint;
+      dirty = true;
+    }
+    if (overrides?.publicUrl && overrides.publicUrl !== data.public_url) {
+      data.public_url = overrides.publicUrl;
+      dirty = true;
+    }
+    return dirty;
+  }
+
+  private acquireGatewayLock(): number {
+    fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        const fd = fs.openSync(this.lockPath, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, `${process.pid} ${Date.now()}`);
+        } catch {
+          // lock fd is still owned
+        }
+        return fd;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        const st = fs.lstatSync(this.lockPath, { throwIfNoEntry: false });
+        if (st && Date.now() - st.mtimeMs > 30_000) {
+          try { fs.unlinkSync(this.lockPath); } catch { /* raced with cleaner */ }
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error('Timed out waiting for gateway.yaml write lock');
+        }
+        Atomics.wait(LOCK_SLEEP_IA, 0, 0, 20);
+      }
+    }
+  }
+
+  private releaseGatewayLock(fd: number): void {
+    try { fs.closeSync(fd); } catch { /* already closed */ }
+    try { fs.unlinkSync(this.lockPath); } catch { /* already removed */ }
+  }
+
+  private mutateData<T>(fn: (data: GatewayYamlFile) => { value: T; write?: boolean }): T {
+    const fd = this.acquireGatewayLock();
+    try {
+      const data = this.readDiskData(true).data ?? this.createFreshData();
+      const out = fn(data);
+      if (out.write !== false) {
+        this.writeSyncUnlocked(data);
+      } else {
+        this.cachedData = structuredClone(data);
+        this.cachedStatKey = this.statKey();
+      }
+      return out.value;
+    } finally {
+      this.releaseGatewayLock(fd);
+    }
+  }
+
   public ensureInitialized(overrides?: {
     nodeId?: string;
     publicUrl?: string;
     deviceFingerprint?: string;
   }): GatewayYamlFile {
-    const currentFingerprint = overrides?.deviceFingerprint ?? detectDeviceInfo().device_fingerprint;
-    let data: GatewayYamlFile | null = null;
-    if (fs.existsSync(this.configPath)) {
-      const parsed = parseYaml(fs.readFileSync(this.configPath, 'utf8')) as Partial<GatewayYamlFile> | null;
-      if (parsed && typeof parsed === 'object') {
-        data = {
-          version: 1,
-          node_id: sanitizeNodeId(parsed.node_id || this.defaultNodeId()),
-          device_fingerprint:
-            typeof parsed.device_fingerprint === 'string' && parsed.device_fingerprint.trim()
-              ? parsed.device_fingerprint.trim()
-              : undefined,
-          master_token:
-            typeof parsed.master_token === 'string' && parsed.master_token.length >= 16
-              ? parsed.master_token
-              : generateMasterToken(),
-          tenancy_mode:
-            parsed.tenancy_mode === 'single_owner' || parsed.tenancy_mode === 'multi_tenant'
-              ? parsed.tenancy_mode
-              : undefined,
-          public_url: typeof parsed.public_url === 'string' ? parsed.public_url : undefined,
-          release_download_base_url:
-            typeof parsed.release_download_base_url === 'string' && parsed.release_download_base_url.trim()
-              ? parsed.release_download_base_url.trim()
-              : undefined,
-          release_download_hosts: Array.isArray(parsed.release_download_hosts)
-            ? parsed.release_download_hosts
-                .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-                .map((x) => x.trim().toLowerCase())
-            : undefined,
-          require_hub_cache: parsed.require_hub_cache === true ? true : undefined,
-          allowed_workspaces: Array.isArray(parsed.allowed_workspaces)
-            ? parsed.allowed_workspaces.filter((x): x is string => typeof x === 'string')
-            : undefined,
-          pairing_codes: Array.isArray(parsed.pairing_codes) ? parsed.pairing_codes : [],
-          issued_tokens: Array.isArray(parsed.issued_tokens) ? parsed.issued_tokens : [],
-          oauth_clients: Array.isArray(parsed.oauth_clients) ? parsed.oauth_clients : [],
-        };
-      }
+    const hasOverrides = Boolean(overrides && (overrides.nodeId || overrides.publicUrl || overrides.deviceFingerprint));
+    const key = this.statKey();
+    if (!hasOverrides && this.cachedData && key === this.cachedStatKey) {
+      return structuredClone(this.cachedData);
     }
-
-    let dirty = false;
-    if (!data) {
-      data = {
-        version: 1,
-        node_id: sanitizeNodeId(overrides?.nodeId ?? this.defaultNodeId()),
-        device_fingerprint: currentFingerprint,
-        master_token: generateMasterToken(),
-        public_url: overrides?.publicUrl,
-        pairing_codes: [],
-        issued_tokens: [],
-        oauth_clients: [],
-      };
-      dirty = true;
-    } else {
-      if (overrides?.nodeId) {
-        const nextId = sanitizeNodeId(overrides.nodeId);
-        if (nextId !== data.node_id) {
-          data.node_id = nextId;
-          dirty = true;
-        }
-        if (data.device_fingerprint !== currentFingerprint) {
-          data.device_fingerprint = currentFingerprint;
-          dirty = true;
-        }
-      } else if (data.device_fingerprint && data.device_fingerprint !== currentFingerprint) {
-        // gateway.yaml was copied/cloned from a different machine: generate a fresh device-specific node_id
-        data.node_id = this.defaultNodeId();
-        data.device_fingerprint = currentFingerprint;
-        dirty = true;
-      } else if (!data.device_fingerprint) {
-        data.device_fingerprint = currentFingerprint;
-        dirty = true;
-      }
-      if (overrides?.publicUrl && overrides.publicUrl !== data.public_url) {
-        data.public_url = overrides.publicUrl;
-        dirty = true;
-      }
+    const loaded = this.readDiskData(true).data;
+    if (!loaded || this.applyOverrides(loaded, overrides)) {
+      return this.mutateData((fresh) => {
+        this.applyOverrides(fresh, overrides);
+        return { value: fresh };
+      });
     }
-
-    if (dirty || !fs.existsSync(this.configPath)) {
-      this.writeSync(data);
-    }
-    return data;
+    this.cachedData = structuredClone(loaded);
+    this.cachedStatKey = this.statKey();
+    return structuredClone(loaded);
   }
 
-  private writeSync(data: GatewayYamlFile): void {
+  private writeSyncUnlocked(data: GatewayYamlFile): GatewayYamlFile {
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
     const now = Date.now();
-    // Prune expired pairing codes & tokens on write
     const cleaned: GatewayYamlFile = {
+      ...data,
       version: 1,
-      node_id: data.node_id,
-      ...(data.device_fingerprint ? { device_fingerprint: data.device_fingerprint } : {}),
-      master_token: data.master_token,
-      ...(data.tenancy_mode ? { tenancy_mode: data.tenancy_mode } : {}),
-      ...(data.public_url ? { public_url: data.public_url } : {}),
-      ...(data.allowed_workspaces && data.allowed_workspaces.length > 0
-        ? { allowed_workspaces: data.allowed_workspaces }
-        : {}),
       pairing_codes: (data.pairing_codes ?? []).filter(
         (p) => !p.used && Date.parse(p.expires_at) > now,
       ),
@@ -446,13 +565,27 @@ export class GatewayAuthStore {
         return accessValid || refreshValid;
       }),
       oauth_clients: data.oauth_clients ?? [],
+      registered_clients: data.registered_clients ?? [],
     };
-    fs.writeFileSync(this.configPath, stringifyYaml(cleaned), { encoding: 'utf8', mode: 0o600 });
+    if (!cleaned.allowed_workspaces || cleaned.allowed_workspaces.length === 0) delete cleaned.allowed_workspaces;
+    const tmpPath = path.join(
+      path.dirname(this.configPath),
+      `.gateway.yaml.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+    );
+    try {
+      fs.writeFileSync(tmpPath, stringifyYaml(cleaned), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.renameSync(tmpPath, this.configPath);
+    } finally {
+      try { fs.rmSync(tmpPath, { force: true }); } catch { /* already renamed */ }
+    }
     try {
       fs.chmodSync(this.configPath, 0o600);
     } catch {
       // Best-effort on Windows
     }
+    this.cachedData = structuredClone(cleaned);
+    this.cachedStatKey = this.statKey();
+    return structuredClone(cleaned);
   }
 
   public getEffectiveMasterToken(): string {
@@ -474,19 +607,19 @@ export class GatewayAuthStore {
   }
 
   public setTenancyMode(mode: GatewayTenancyMode): GatewayTenancyMode {
-    const data = this.ensureInitialized();
-    data.tenancy_mode = mode;
-    this.writeSync(data);
-    return mode;
+    return this.mutateData((data) => {
+      data.tenancy_mode = mode;
+      return { value: mode };
+    });
   }
 
   public rotateMasterToken(): { master_token: string; node_id: string } {
-    const data = this.ensureInitialized();
-    data.master_token = generateMasterToken();
-    data.issued_tokens = [];
-    data.pairing_codes = [];
-    this.writeSync(data);
-    return { master_token: data.master_token, node_id: data.node_id };
+    return this.mutateData((data) => {
+      data.master_token = generateMasterToken();
+      data.issued_tokens = [];
+      data.pairing_codes = [];
+      return { value: { master_token: data.master_token, node_id: data.node_id } };
+    });
   }
 
   public createPairingCode(options: {
@@ -494,31 +627,33 @@ export class GatewayAuthStore {
     platformOperator?: boolean;
     ttlSeconds?: number;
   } = {}): { code: string; read_only: boolean; platform_operator: boolean; expires_at: string; ttl_seconds: number } {
-    const data = this.ensureInitialized();
     const ttl = Math.min(Math.max(options.ttlSeconds ?? DEFAULT_PAIRING_TTL_SEC, 30), 600);
     const code = generatePairingCode();
     const now = Date.now();
     const expiresAt = new Date(now + ttl * 1000).toISOString();
     const platformOperator = Boolean(options.platformOperator);
-    data.pairing_codes = [
-      ...(data.pairing_codes ?? []),
-      {
-        code_hash: sha256Hex(code),
-        read_only: Boolean(options.readOnly),
-        ...(platformOperator ? { platform_operator: true } : {}),
-        created_at: new Date(now).toISOString(),
-        expires_at: expiresAt,
-        used: false,
-      },
-    ];
-    this.writeSync(data);
-    return {
-      code,
-      read_only: Boolean(options.readOnly),
-      platform_operator: platformOperator,
-      expires_at: expiresAt,
-      ttl_seconds: ttl,
-    };
+    return this.mutateData((data) => {
+      data.pairing_codes = [
+        ...(data.pairing_codes ?? []),
+        {
+          code_hash: sha256Hex(code),
+          read_only: Boolean(options.readOnly),
+          ...(platformOperator ? { platform_operator: true } : {}),
+          created_at: new Date(now).toISOString(),
+          expires_at: expiresAt,
+          used: false,
+        },
+      ];
+      return {
+        value: {
+          code,
+          read_only: Boolean(options.readOnly),
+          platform_operator: platformOperator,
+          expires_at: expiresAt,
+          ttl_seconds: ttl,
+        },
+      };
+    });
   }
 
   public consumePairingCodeOrMaster(secret: string): {
@@ -543,23 +678,25 @@ export class GatewayAuthStore {
 
     const normalized = normalizePairingCode(trimmed);
     const hash = sha256Hex(normalized);
-    const data = this.ensureInitialized();
-    const now = Date.now();
-    const idx = (data.pairing_codes ?? []).findIndex(
-      (p) => !p.used && Date.parse(p.expires_at) > now && safeEqual(p.code_hash, hash),
-    );
-    if (idx < 0) {
-      return { ok: false, readOnly: false, platformOperator: false, method: 'none' };
-    }
-    const entry = data.pairing_codes![idx]!;
-    entry.used = true;
-    this.writeSync(data);
-    return {
-      ok: true,
-      readOnly: entry.read_only,
-      platformOperator: Boolean(entry.platform_operator),
-      method: 'pairing_code',
-    };
+    return this.mutateData<{ ok: boolean; readOnly: boolean; platformOperator: boolean; method: 'master' | 'pairing_code' | 'none' }>((data) => {
+      const now = Date.now();
+      const idx = (data.pairing_codes ?? []).findIndex(
+        (p) => !p.used && Date.parse(p.expires_at) > now && safeEqual(p.code_hash, hash),
+      );
+      if (idx < 0) {
+        return { value: { ok: false, readOnly: false, platformOperator: false, method: 'none' as const }, write: false };
+      }
+      const entry = data.pairing_codes![idx]!;
+      entry.used = true;
+      return {
+        value: {
+          ok: true,
+          readOnly: entry.read_only,
+          platformOperator: Boolean(entry.platform_operator),
+          method: 'pairing_code' as const,
+        },
+      };
+    });
   }
 
   public isPlatformOperatorClient(clientId: string): boolean {
@@ -583,19 +720,45 @@ export class GatewayAuthStore {
     return 'tenant:' + id;
   }
 
-  public issueAccessToken(params: {
-    clientId: string;
-    readOnly: boolean;
-    tenantId?: string | null;
-    platformOperator?: boolean;
-  }): {
+  private tenancyModeInData(data: GatewayYamlFile): GatewayTenancyMode {
+    const envMode = process.env['KESTRELDOCK_TENANCY_MODE']?.trim().toLowerCase();
+    if (envMode === 'single_owner' || envMode === 'multi_tenant') return envMode;
+    return data.tenancy_mode === 'single_owner' ? 'single_owner' : 'multi_tenant';
+  }
+
+  private isOperatorInData(data: GatewayYamlFile, clientId: string): boolean {
+    const id = clientId.trim();
+    if (!id || id === 'master' || id === 'explicit') return true;
+    const client = (data.oauth_clients ?? []).find((c) => c.client_id === id);
+    if (client?.platform_operator) return true;
+    return this.tenancyModeInData(data) === 'single_owner' && !client?.tenant_id;
+  }
+
+  private tenantForClientInData(data: GatewayYamlFile, clientId: string): string | null {
+    const id = clientId.trim();
+    if (!id || id === 'master' || id === 'explicit') return null;
+    const client = (data.oauth_clients ?? []).find((c) => c.client_id === id);
+    if (client?.platform_operator) return null;
+    if (client?.tenant_id) return client.tenant_id;
+    if (this.tenancyModeInData(data) === 'single_owner') return null;
+    return 'tenant:' + id;
+  }
+
+  private issueTokenInData(
+    data: GatewayYamlFile,
+    params: {
+      clientId: string;
+      readOnly: boolean;
+      tenantId?: string | null;
+      platformOperator?: boolean;
+    },
+  ): {
     access_token: string;
     refresh_token: string;
     expires_in: number;
     refresh_expires_in: number;
     read_only: boolean;
   } {
-    const data = this.ensureInitialized();
     const accessToken = `kdk_at_${randomBytes(24).toString('hex')}`;
     const refreshToken = `kdk_rt_${randomBytes(24).toString('hex')}`;
     registerSecretForRedaction(accessToken);
@@ -606,10 +769,10 @@ export class GatewayAuthStore {
     const platformOperator =
       params.platformOperator !== undefined
         ? params.platformOperator
-        : this.isPlatformOperatorClient(params.clientId);
+        : this.isOperatorInData(data, params.clientId);
     const resolvedTenantId = platformOperator
       ? null
-      : (params.tenantId !== undefined ? params.tenantId : this.getTenantIdForClient(params.clientId));
+      : (params.tenantId !== undefined ? params.tenantId : this.tenantForClientInData(data, params.clientId));
     data.issued_tokens = [
       ...(data.issued_tokens ?? []),
       {
@@ -624,7 +787,6 @@ export class GatewayAuthStore {
         refresh_expires_at: refreshExpiresAt,
       },
     ];
-    this.writeSync(data);
     return {
       access_token: accessToken,
       refresh_token: refreshToken,
@@ -634,6 +796,21 @@ export class GatewayAuthStore {
     };
   }
 
+  public issueAccessToken(params: {
+    clientId: string;
+    readOnly: boolean;
+    tenantId?: string | null;
+    platformOperator?: boolean;
+  }): {
+    access_token: string;
+    refresh_token: string;
+    expires_in: number;
+    refresh_expires_in: number;
+    read_only: boolean;
+  } {
+    return this.mutateData((data) => ({ value: this.issueTokenInData(data, params) }));
+  }
+
   public refreshAccessToken(refreshToken: string): {
     access_token: string;
     refresh_token: string;
@@ -641,25 +818,61 @@ export class GatewayAuthStore {
     refresh_expires_in: number;
     read_only: boolean;
   } | null {
+    const res = this.rotateRefreshTokenForGrant(refreshToken, { enforceConfidentialAuth: false });
+    return res.status === 'ok' ? res.token : null;
+  }
+
+  public rotateRefreshTokenForGrant(
+    refreshToken: string,
+    input: { clientId?: string; clientSecret?: string; enforceConfidentialAuth?: boolean } = {},
+  ):
+    | {
+        status: 'ok';
+        token: {
+          access_token: string;
+          refresh_token: string;
+          expires_in: number;
+          refresh_expires_in: number;
+          read_only: boolean;
+        };
+      }
+    | { status: 'invalid_client' }
+    | { status: 'invalid_grant' } {
     const hash = sha256Hex(refreshToken.trim());
-    const data = this.ensureInitialized();
-    const now = Date.now();
-    const idx = (data.issued_tokens ?? []).findIndex(
-      (t) =>
-        Boolean(t.refresh_hash) &&
-        Date.parse(t.refresh_expires_at ?? t.expires_at) > now &&
-        safeEqual(t.refresh_hash!, hash),
-    );
-    if (idx < 0) return null;
-    const old = data.issued_tokens![idx]!;
-    data.issued_tokens!.splice(idx, 1);
-    this.writeSync(data);
-    const platformOperator = Boolean(old.platform_operator) || this.isPlatformOperatorClient(old.client_id);
-    return this.issueAccessToken({
-      clientId: old.client_id,
-      readOnly: old.read_only,
-      platformOperator,
-      tenantId: platformOperator ? null : (old.tenant_id ?? this.getTenantIdForClient(old.client_id)),
+    if (!refreshToken.trim()) return { status: 'invalid_grant' };
+    const enforceConfidential = input.enforceConfidentialAuth !== false;
+    return this.mutateData<ReturnType<GatewayAuthStore['rotateRefreshTokenForGrant']>>((data) => {
+      const now = Date.now();
+      const idx = (data.issued_tokens ?? []).findIndex(
+        (t) =>
+          Boolean(t.refresh_hash) &&
+          Date.parse(t.refresh_expires_at ?? t.expires_at) > now &&
+          safeEqual(t.refresh_hash!, hash),
+      );
+      if (idx < 0) return { value: { status: 'invalid_grant' as const }, write: false };
+      const old = data.issued_tokens![idx]!;
+      const client = (data.oauth_clients ?? []).find((c) => c.client_id === old.client_id);
+      if (client) {
+        if (enforceConfidential) {
+          const presentedId = (input.clientId ?? '').trim();
+          const presentedSecret = (input.clientSecret ?? '').trim();
+          if (!presentedId || !presentedSecret || presentedId !== client.client_id ||
+              !safeEqual(sha256Hex(presentedSecret), client.client_secret_hash)) {
+            return { value: { status: 'invalid_client' as const }, write: false };
+          }
+        }
+      } else if (input.clientId && input.clientId.trim() && input.clientId.trim() !== old.client_id) {
+        return { value: { status: 'invalid_grant' as const }, write: false };
+      }
+      data.issued_tokens!.splice(idx, 1);
+      const platformOperator = Boolean(old.platform_operator) || this.isOperatorInData(data, old.client_id);
+      const token = this.issueTokenInData(data, {
+        clientId: old.client_id,
+        readOnly: old.read_only,
+        platformOperator,
+        tenantId: platformOperator ? null : (old.tenant_id ?? this.tenantForClientInData(data, old.client_id)),
+      });
+      return { value: { status: 'ok' as const, token } };
     });
   }
 
@@ -718,7 +931,6 @@ export class GatewayAuthStore {
     read_only: boolean;
     created_at: string;
   } {
-    const data = this.ensureInitialized();
     const rawName = (options.name ?? 'gemini-web').trim() || 'gemini-web';
     const slug = rawName
       .toLowerCase()
@@ -734,28 +946,69 @@ export class GatewayAuthStore {
     const tenantId = platformOperator
       ? null
       : (options.tenantId ? normalizeTenantId(options.tenantId) : 'tenant:' + clientId);
-    data.oauth_clients = [
-      ...(data.oauth_clients ?? []),
-      {
+    return this.mutateData((data) => {
+      data.oauth_clients = [
+        ...(data.oauth_clients ?? []),
+        {
+          client_id: clientId,
+          client_secret_hash: sha256Hex(clientSecret),
+          name: rawName,
+          tenant_id: tenantId,
+          ...(platformOperator ? { platform_operator: true } : {}),
+          read_only: readOnly,
+          created_at: createdAt,
+        },
+      ];
+      return {
+        value: {
+          client_id: clientId,
+          client_secret: clientSecret,
+          name: rawName,
+          tenant_id: tenantId,
+          platform_operator: platformOperator,
+          read_only: readOnly,
+          created_at: createdAt,
+        },
+      };
+    });
+  }
+
+  public registerPublicOAuthClient(input: {
+    name?: string;
+    redirectUris: string[];
+  }): GatewayRegisteredClient {
+    const redirectUris = input.redirectUris.slice(0, 16).map((u) => String(u).trim()).filter((u) => u.length > 0 && u.length <= 2048);
+    if (redirectUris.length === 0) throw new Error('redirect_uris required');
+    return this.mutateData((data) => {
+      const list = data.registered_clients ?? [];
+      if (list.length >= MAX_GATEWAY_REGISTERED_CLIENTS) {
+        throw new Error('OAuth client registration capacity exceeded');
+      }
+      const clientId = `kdk_client_${randomBytes(8).toString('hex')}`;
+      const client: GatewayRegisteredClient = {
         client_id: clientId,
-        client_secret_hash: sha256Hex(clientSecret),
-        name: rawName,
-        tenant_id: tenantId,
-        ...(platformOperator ? { platform_operator: true } : {}),
-        read_only: readOnly,
-        created_at: createdAt,
-      },
-    ];
-    this.writeSync(data);
-    return {
-      client_id: clientId,
-      client_secret: clientSecret,
-      name: rawName,
-      tenant_id: tenantId,
-      platform_operator: platformOperator,
-      read_only: readOnly,
-      created_at: createdAt,
-    };
+        name: (input.name ?? '').trim().slice(0, 120) || clientId,
+        redirect_uris: Array.from(new Set(redirectUris)),
+        created_at: new Date().toISOString(),
+      };
+      data.registered_clients = [...list, client];
+      return { value: client };
+    });
+  }
+
+  public getRegisteredPublicClient(clientId: string): GatewayRegisteredClient | undefined {
+    const id = clientId.trim();
+    if (!id) return undefined;
+    const found = (this.ensureInitialized().registered_clients ?? []).find((c) => c.client_id === id);
+    return found ? { ...found, redirect_uris: [...found.redirect_uris] } : undefined;
+  }
+
+  public setAllowedWorkspaces(workspaces: string[]): void {
+    const resolved = workspaces.map((w) => path.resolve(w));
+    this.mutateData((data) => {
+      data.allowed_workspaces = resolved;
+      return { value: undefined };
+    });
   }
 
   public listOAuthClients(): Array<{
@@ -801,13 +1054,12 @@ export class GatewayAuthStore {
 
   public revokeOAuthClient(clientId: string): boolean {
     const id = clientId.trim();
-    const data = this.ensureInitialized();
-    const before = (data.oauth_clients ?? []).length;
-    data.oauth_clients = (data.oauth_clients ?? []).filter((c) => c.client_id !== id);
-    data.issued_tokens = (data.issued_tokens ?? []).filter((t) => t.client_id !== id);
-    if (data.oauth_clients.length === before) return false;
-    this.writeSync(data);
-    return true;
+    return this.mutateData((data) => {
+      const before = (data.oauth_clients ?? []).length;
+      data.oauth_clients = (data.oauth_clients ?? []).filter((c) => c.client_id !== id);
+      data.issued_tokens = (data.issued_tokens ?? []).filter((t) => t.client_id !== id);
+      return { value: data.oauth_clients.length !== before, write: data.oauth_clients.length !== before };
+    });
   }
 }
 
@@ -885,6 +1137,15 @@ async function readRawBody(req: IncomingMessage): Promise<string> {
     chunks.push(buf);
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+function parseJsonObjectOrNull(raw: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 function extractBearer(req: IncomingMessage): string {
@@ -1031,7 +1292,6 @@ export class KestrelDockRemoteServer {
   private readonly trustedProxies: Set<string>;
   private readonly corsAllowedOrigins: Set<string>;
   private readonly server: http.Server;
-  private readonly registeredClients = new Map<string, { redirectUris: string[]; name: string }>();
   private readonly pendingAuthCodes = new Map<string, PendingAuthCode>();
   private boundPort: number;
   private inFlightFederationInfo: Promise<NodeFederationInfo> | null = null;
@@ -1374,6 +1634,18 @@ export class KestrelDockRemoteServer {
 </html>`;
   }
 
+  private prunePendingAuthCodes(): void {
+    const now = Date.now();
+    for (const [key, entry] of this.pendingAuthCodes) {
+      if (entry.expiresAt <= now) this.pendingAuthCodes.delete(key);
+    }
+    while (this.pendingAuthCodes.size >= MAX_PENDING_AUTH_CODES) {
+      const oldest = this.pendingAuthCodes.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.pendingAuthCodes.delete(oldest);
+    }
+  }
+
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const method = req.method ?? 'GET';
@@ -1446,7 +1718,11 @@ export class KestrelDockRemoteServer {
       // 3. OAuth 2.1 Dynamic Client Registration (RFC 7591)
       if (method === 'POST' && pathname === '/oauth/register') {
         const raw = await readRawBody(req);
-        const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
+        const body = parseJsonObjectOrNull(raw || '{}');
+        if (!body) {
+          sendJson(res, 400, { error: 'invalid_client_metadata', error_description: 'Invalid JSON body' });
+          return;
+        }
         const redirectUris = Array.isArray(body['redirect_uris'])
           ? body['redirect_uris'].filter((u): u is string => typeof u === 'string' && u.length > 0)
           : [];
@@ -1454,12 +1730,18 @@ export class KestrelDockRemoteServer {
           sendJson(res, 400, { error: 'invalid_client_metadata', error_description: 'redirect_uris required' });
           return;
         }
-        const clientId = `kdk_client_${randomBytes(8).toString('hex')}`;
-        const clientName =
-          typeof body['client_name'] === 'string' && body['client_name'].trim()
-            ? body['client_name'].trim()
-            : clientId;
-        this.registeredClients.set(clientId, { redirectUris, name: clientName });
+        let registered: GatewayRegisteredClient;
+        try {
+          registered = this.authStore.registerPublicOAuthClient({
+            name: typeof body['client_name'] === 'string' ? body['client_name'] : undefined,
+            redirectUris,
+          });
+        } catch {
+          sendJson(res, 503, { error: 'temporarily_unavailable', error_description: 'Client registration capacity reached' });
+          return;
+        }
+        const clientId = registered.client_id;
+        const clientName = registered.name;
         sendJson(res, 201, {
           client_id: clientId,
           client_name: clientName,
@@ -1505,7 +1787,11 @@ export class KestrelDockRemoteServer {
         const contentType = String(req.headers['content-type'] ?? '');
         let fields: Record<string, string> = {};
         if (contentType.includes('application/json')) {
-          const j = JSON.parse(raw || '{}') as Record<string, unknown>;
+          const j = parseJsonObjectOrNull(raw || '{}');
+          if (!j) {
+            sendJson(res, 400, { error: 'invalid_request' });
+            return;
+          }
           for (const [k, v] of Object.entries(j)) fields[k] = String(v ?? '');
         } else {
           const sp = new URLSearchParams(raw);
@@ -1525,8 +1811,8 @@ export class KestrelDockRemoteServer {
           sendJson(res, 400, { error: 'invalid_request' });
           return;
         }
-        const reg = this.registeredClients.get(clientId);
-        if (reg && !reg.redirectUris.includes(redirectUri)) {
+        const reg = this.authStore.getRegisteredPublicClient(clientId);
+        if (reg && !reg.redirect_uris.includes(redirectUri)) {
           sendJson(res, 400, { error: 'invalid_redirect_uri' });
           return;
         }
@@ -1556,6 +1842,7 @@ export class KestrelDockRemoteServer {
         const grantOperator =
           (authCheck.method === 'pairing_code' && authCheck.platformOperator) ||
           Boolean(registeredOAuthClient?.platform_operator);
+        this.prunePendingAuthCodes();
         this.pendingAuthCodes.set(code, {
           code,
           clientId,
@@ -1584,7 +1871,11 @@ export class KestrelDockRemoteServer {
         const contentType = String(req.headers['content-type'] ?? '');
         const fields: Record<string, string> = {};
         if (contentType.includes('application/json')) {
-          const j = JSON.parse(raw || '{}') as Record<string, unknown>;
+          const j = parseJsonObjectOrNull(raw || '{}');
+          if (!j) {
+            sendJson(res, 400, { error: 'invalid_request' });
+            return;
+          }
           for (const [k, v] of Object.entries(j)) fields[k] = String(v ?? '');
         } else {
           const sp = new URLSearchParams(raw);
@@ -1605,7 +1896,7 @@ export class KestrelDockRemoteServer {
             !pending ||
             Date.now() > pending.expiresAt ||
             (clientId && pending.clientId !== clientId) ||
-            (redirectUri && pending.redirectUri !== redirectUri)
+            redirectUri !== pending.redirectUri
           ) {
             sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid or expired code' });
             return;
@@ -1680,22 +1971,23 @@ export class KestrelDockRemoteServer {
         }
 
         if (grantType === 'refresh_token') {
-          if (creds.clientId && creds.clientSecret && this.authStore.getOAuthClient(creds.clientId)) {
-            const check = this.authStore.verifyOAuthClient(creds.clientId, creds.clientSecret);
-            if (!check.valid) {
-              sendJson(res, 401, {
-                error: 'invalid_client',
-                error_description: 'Invalid client_id or client_secret',
-              });
-              return;
-            }
-          }
           const rt = fields['refresh_token'] ?? '';
-          const rotated = this.authStore.refreshAccessToken(rt);
-          if (!rotated) {
+          const outcome = this.authStore.rotateRefreshTokenForGrant(rt, {
+            clientId: creds.clientId,
+            clientSecret: creds.clientSecret,
+          });
+          if (outcome.status === 'invalid_client') {
+            sendJson(res, 401, {
+              error: 'invalid_client',
+              error_description: 'Invalid client_id or client_secret',
+            });
+            return;
+          }
+          if (outcome.status !== 'ok') {
             sendJson(res, 400, { error: 'invalid_grant', error_description: 'Invalid refresh_token' });
             return;
           }
+          const rotated = outcome.token;
           sendJson(res, 200, {
             access_token: rotated.access_token,
             refresh_token: rotated.refresh_token,
@@ -1713,7 +2005,11 @@ export class KestrelDockRemoteServer {
       // 6. Quick non-browser Pairing Code Exchange (for CLI / federated node pairing)
       if (pathname === '/auth/pair' && method === 'POST') {
         const raw = await readRawBody(req);
-        const body = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
+        const body = parseJsonObjectOrNull(raw || '{}');
+        if (!body) {
+          sendJson(res, 400, { error: 'invalid_request' });
+          return;
+        }
         const code = typeof body['code'] === 'string' ? body['code'] : '';
         const clientName =
           typeof body['client_name'] === 'string' && body['client_name'].trim()
@@ -2134,10 +2430,12 @@ export class KestrelDockRemoteServer {
       sendJson(res, 404, { error: 'not_found' });
     } catch (err) {
       if (!res.headersSent) {
-        sendJson(res, 500, {
-          error: 'internal_error',
-          message: err instanceof Error ? err.message : String(err),
-        });
+        if (err instanceof Error && err.message.includes('byte limit')) {
+          sendJson(res, 413, { error: 'payload_too_large', message: 'Request body exceeds size limit' });
+        } else {
+          console.error('[kdk-serve] request failed:', redactSensitiveText(err instanceof Error ? err.message : String(err)));
+          sendJson(res, 500, { error: 'internal_error', message: 'Internal server error' });
+        }
       }
     }
   }
@@ -2148,8 +2446,5 @@ export async function writeGatewayAllowedWorkspaces(
   workspaces: string[],
 ): Promise<void> {
   const store = new GatewayAuthStore(gatewayFile);
-  const data = store.ensureInitialized();
-  data.allowed_workspaces = workspaces.map((w) => path.resolve(w));
-  await fsp.mkdir(path.dirname(gatewayFile), { recursive: true });
-  await fsp.writeFile(gatewayFile, stringifyYaml(data), { encoding: 'utf8', mode: 0o600 });
+  store.setAllowedWorkspaces(workspaces);
 }

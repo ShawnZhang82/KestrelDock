@@ -40,6 +40,79 @@ const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
+const MAX_RELEASE_ARCHIVE_BYTES = 512 * 1024 * 1024;
+const MAX_RELEASE_TEXT_BYTES = 16 * 1024 * 1024;
+
+async function readBodyWithLimit(res: Response, maxBytes: number): Promise<Buffer> {
+  const lenHeader = res.headers.get('content-length');
+  if (lenHeader) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try { await res.body?.cancel(); } catch { /* ignore */ }
+      throw new Error(`Release download exceeds maximum allowed size (${maxBytes} bytes)`);
+    }
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) throw new Error(`Release download exceeds maximum allowed size (${maxBytes} bytes)`);
+    return buf;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    const buf = Buffer.from(chunk);
+    total += buf.byteLength;
+    if (total > maxBytes) {
+      try { await res.body.cancel(); } catch { /* ignore */ }
+      throw new Error(`Release download exceeds maximum allowed size (${maxBytes} bytes)`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Downloads a release asset with per-hop manual redirect validation so redirect targets are
+ * verified BEFORE any request is sent to them, and bounds total downloaded bytes.
+ */
+export async function fetchAllowedReleaseAsset(
+  fetchImpl: typeof globalThis.fetch,
+  initialUrl: string,
+  options: { maxBytes: number; signal?: AbortSignal; allowedHosts?: ReadonlySet<string>; customErrorPrefix?: string },
+): Promise<Buffer> {
+  const allowedHosts = options.allowedHosts ?? ALLOWED_DOWNLOAD_HOSTS;
+  const assertAllowed = (u: URL) => {
+    if (u.protocol !== 'https:' || !allowedHosts.has(u.hostname)) {
+      throw new Error(`Blocked untrusted release download URL: ${u.origin}`);
+    }
+  };
+  let current = new URL(initialUrl);
+  assertAllowed(current);
+  for (let hop = 0; hop <= 6; hop++) {
+    const res = await fetchImpl(current.toString(), {
+      headers: { 'User-Agent': `KestrelDock/${KESTRELDOCK_VERSION}` },
+      signal: options.signal,
+      redirect: 'manual',
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      try { await res.body?.cancel(); } catch { /* ignore */ }
+      if (!location) throw new Error(`Release download redirect missing location (HTTP ${res.status})`);
+      if (hop === 6) throw new Error('Release download exceeded maximum redirects');
+      const next = new URL(location, current);
+      assertAllowed(next);
+      current = next;
+      continue;
+    }
+    if (res.url) assertAllowed(new URL(res.url));
+    if (!res.ok) {
+      throw new Error(`${options.customErrorPrefix ?? 'Failed to download'} ${path.basename(current.pathname)} (HTTP ${res.status})`);
+    }
+    return readBodyWithLimit(res, options.maxBytes);
+  }
+  throw new Error('Release download exceeded maximum redirects');
+}
+
 const RELEASE_CACHE_TTL_MS = 5 * 60_000;
 const ASSET_DOWNLOAD_TIMEOUT_MS = 60_000;
 
@@ -601,21 +674,10 @@ export async function verifyAndCacheReleaseTarball(params: {
   const timer = setTimeout(() => controller.abort(), ASSET_DOWNLOAD_TIMEOUT_MS);
   const tmpPath = `${cachedPath}.${process.pid}.${Date.now()}.tmp`;
   try {
-    const res = await fetchFn(parsedUrl.toString(), {
-      headers: { 'User-Agent': `KestrelDock/${KESTRELDOCK_VERSION}` },
+    const buf = await fetchAllowedReleaseAsset(fetchFn, parsedUrl.toString(), {
+      maxBytes: MAX_RELEASE_ARCHIVE_BYTES,
       signal: controller.signal,
-      redirect: 'follow',
     });
-    if (res.url) {
-      const finalUrl = new URL(res.url);
-      if (finalUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(finalUrl.hostname)) {
-        throw new Error(`Disallowed release tarball redirect origin: '${finalUrl.origin}'`);
-      }
-    }
-    if (!res.ok) {
-      throw new Error(`Failed to download ${safeName} (HTTP ${res.status})`);
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
     const actualSha = createHash('sha256').update(buf).digest('hex').toLowerCase();
     if (actualSha !== expected) {
       throw new Error(`Release tarball SHA-256 mismatch: expected ${expected}, got ${actualSha}`);
@@ -969,26 +1031,14 @@ export class ReleaseUpgradeManager {
   }
 
   private async downloadReleaseAsset(url: string, destPath: string): Promise<void> {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname)) {
-      throw new Error(`Blocked untrusted release download URL: ${parsed.origin}`);
-    }
     const fetchFn = this.deps.fetchImpl ?? globalThis.fetch;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ASSET_DOWNLOAD_TIMEOUT_MS);
     try {
-      const res = await fetchFn(parsed.toString(), {
-        headers: { 'User-Agent': `KestrelDock/${KESTRELDOCK_VERSION}` },
+      const buf = await fetchAllowedReleaseAsset(fetchFn, url, {
+        maxBytes: MAX_RELEASE_ARCHIVE_BYTES,
         signal: controller.signal,
       });
-      if (res.url) {
-        const finalUrl = new URL(res.url);
-        if (finalUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(finalUrl.hostname)) {
-          throw new Error(`Blocked untrusted redirect destination: ${finalUrl.origin}`);
-        }
-      }
-      if (!res.ok) throw new Error(`Failed to download ${path.basename(destPath)} (HTTP ${res.status})`);
-      const buf = Buffer.from(await res.arrayBuffer());
       await fsp.writeFile(destPath, buf, { mode: 0o600 });
     } finally {
       clearTimeout(timer);
@@ -996,21 +1046,16 @@ export class ReleaseUpgradeManager {
   }
 
   private async downloadReleaseText(url: string): Promise<string> {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname)) {
-      throw new Error(`Disallowed release asset download origin: '${parsed.origin}'`);
-    }
     const fetchFn = this.deps.fetchImpl ?? globalThis.fetch;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ASSET_DOWNLOAD_TIMEOUT_MS);
     try {
-      const res = await fetchFn(parsed.toString(), { signal: controller.signal, redirect: 'follow' });
-      if (!res.ok) throw new Error(`Release checksum download failed (HTTP ${res.status})`);
-      const finalUrl = res.url ? new URL(res.url) : parsed;
-      if (finalUrl.protocol !== 'https:' || !ALLOWED_DOWNLOAD_HOSTS.has(finalUrl.hostname)) {
-        throw new Error(`Disallowed release checksum redirect origin: '${finalUrl.origin}'`);
-      }
-      return await res.text();
+      const buf = await fetchAllowedReleaseAsset(fetchFn, url, {
+        maxBytes: MAX_RELEASE_TEXT_BYTES,
+        signal: controller.signal,
+        customErrorPrefix: 'Release checksum download failed',
+      });
+      return buf.toString('utf8');
     } finally {
       clearTimeout(timer);
     }

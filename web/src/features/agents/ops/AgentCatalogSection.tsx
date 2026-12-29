@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type AgentSummary } from '../../../lib/api';
 import { PaginatedItems } from '../../../components/PaginationBar';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 interface AgentCatalogSectionProps {
   zh: boolean;
@@ -123,9 +124,7 @@ export function AgentCatalogSection({ zh, onShowRuns, onShowQuality }: AgentCata
                   {capModal.data['version'] && <span class="status-chip">{String(capModal.data['version'])}</span>}
                   <span class="status-chip">verify_requested: {String(capModal.data['verification_requested'] ?? false)}</span>
                 </div>
-                <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', background: 'var(--bg-canvas)', padding: '10px', borderRadius: '8px', maxHeight: '55vh', overflowY: 'auto' }}>
-                  {JSON.stringify(capModal.data, null, 2)}
-                </pre>
+                <JsonViewer value={capModal.data} zh={zh} maxHeight={480} />
               </div>
             )}
           </div>

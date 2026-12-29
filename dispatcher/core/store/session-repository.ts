@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { redactSensitiveText } from '../secret-hygiene.js';
 import { TERMINAL_TASK_STATUSES, type TaskRecord } from '../types.js';
-import { mapTaskRow, type RawTaskRow } from './sqlite-helpers.js';
+import { mapTaskRow, normalizeLimit, type RawTaskRow } from './sqlite-helpers.js';
 
 export interface SessionRecord {
   sessionId: string;
@@ -204,7 +204,7 @@ export class SessionRepository {
       params.push(like, like, like, like, like);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const safeLimit = Math.max(1, Math.min(200, Math.floor(filter.limit ?? 50)));
+    const safeLimit = normalizeLimit(filter.limit, 50, 200);
     const rows = this.db
       .prepare(
         `SELECT s.*,
@@ -608,7 +608,7 @@ export class SessionRepository {
   }
 
   public listTasksForSession(sessionId: string, tenantId?: string, limit = 100): TaskRecord[] {
-    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+    const safeLimit = normalizeLimit(limit, 100, 200);
     const rows = (
       tenantId !== undefined
         ? this.db

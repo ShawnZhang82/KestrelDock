@@ -24,6 +24,7 @@ export interface OpsConsultDeps {
     tenantId?: string,
   ) => Array<{ senderRole: string; senderLabel?: string | null; content: string }>;
   appendParentEvent: (eventType: string, payload: Record<string, unknown>) => void;
+  cancelTask?: (runId: string) => Promise<unknown> | unknown;
   sleep?: (ms: number) => Promise<void>;
   maxWaitMs?: number;
 }
@@ -126,9 +127,11 @@ export async function runOpsAssistantConsult(
       };
     }
     if (input.signal?.aborted) {
+      try { await deps.cancelTask?.(child.run_id); } catch { /* best-effort child cancellation */ }
       return { ok: false, status: 'cancelled', answer: '', child_run_id: child.run_id, errorCode: 'ops_consult_aborted' };
     }
     await sleep(600);
   }
+  try { await deps.cancelTask?.(child.run_id); } catch { /* best-effort child cancellation */ }
   return { ok: false, status: 'timeout', answer: '', child_run_id: child.run_id, errorCode: 'ops_consult_timeout' };
 }

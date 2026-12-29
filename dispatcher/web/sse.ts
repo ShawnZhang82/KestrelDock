@@ -1,22 +1,36 @@
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import { MAX_SSE_LOG_CHUNK_BYTES, sendJson } from './http.js';
 
 export interface SseStreamManagerOptions {
   dispatcher: KestrelDockDispatcher;
   sseIntervalMs: number;
+  taskStreamIntervalMs?: number;
+  softBufferLimitBytes?: number;
+  hardBufferLimitBytes?: number;
 }
+
+export const SSE_SOFT_BUFFER_LIMIT_BYTES = 2 * 1024 * 1024;
+export const SSE_HARD_BUFFER_LIMIT_BYTES = 16 * 1024 * 1024;
+const MAX_LOG_LINE_BUFFER_CHARS = MAX_SSE_LOG_CHUNK_BYTES;
 
 export class SseStreamManager {
   private readonly dispatcher: KestrelDockDispatcher;
   private readonly sseIntervalMs: number;
+  private readonly taskStreamIntervalMs: number;
+  private readonly softBufferLimitBytes: number;
+  private readonly hardBufferLimitBytes: number;
   private readonly activeStreams = new Set<() => void>();
 
   constructor(options: SseStreamManagerOptions) {
     this.dispatcher = options.dispatcher;
     this.sseIntervalMs = options.sseIntervalMs;
+    this.taskStreamIntervalMs = options.taskStreamIntervalMs ?? 500;
+    this.softBufferLimitBytes = options.softBufferLimitBytes ?? SSE_SOFT_BUFFER_LIMIT_BYTES;
+    this.hardBufferLimitBytes = options.hardBufferLimitBytes ?? SSE_HARD_BUFFER_LIMIT_BYTES;
   }
 
   public closeAll(): void {
@@ -38,11 +52,20 @@ export class SseStreamManager {
     let inFlight = false;
     const pushSnapshot = async () => {
       if (closed || inFlight) return;
+      if (res.writableEnded || res.destroyed) {
+        cleanup();
+        return;
+      }
+      if ((res.writableLength ?? 0) > this.hardBufferLimitBytes) {
+        cleanup();
+        return;
+      }
+      if ((res.writableLength ?? 0) > this.softBufferLimitBytes) return;
       inFlight = true;
       try {
         const status = await this.dispatcher.getStatus();
         const tasks = this.dispatcher.listTasks({ limit: 100 });
-        if (!closed && !res.writableEnded) {
+        if (!closed && !res.writableEnded && (res.writableLength ?? 0) <= this.softBufferLimitBytes) {
           res.write(`event: snapshot\ndata: ${JSON.stringify({ status, tasks })}\n\n`);
         }
       } catch {
@@ -100,47 +123,64 @@ export class SseStreamManager {
     let logIdentity = fs.existsSync(logPath)
       ? (() => { const stat = fs.statSync(logPath); return String(stat.dev) + ':' + String(stat.ino); })()
       : null;
+    let logDecoder = new StringDecoder('utf8');
+    let logRemainder = '';
     let closed = false;
 
-    const readDelta = (filePath: string, currentOffset: number): { nextOffset: number; text: string } => {
+    const readBytesDelta = (filePath: string, currentOffset: number): { nextOffset: number; bytes: Buffer | null } => {
       let fd: number;
       try {
         fd = fs.openSync(filePath, 'r');
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          return { nextOffset: 0, text: '' };
+          return { nextOffset: 0, bytes: null };
         }
         throw error;
       }
       try {
-        // fstat/read on one descriptor avoids a rotate/rename race between
-        // examining the path and opening the bytes being tailed.
         const stat = fs.fstatSync(fd);
         const size = stat.size;
         const nextIdentity = String(stat.dev) + ':' + String(stat.ino);
         const identityChanged = filePath === logPath && logIdentity !== null && logIdentity !== nextIdentity;
         if (filePath === logPath) logIdentity = nextIdentity;
         const startOffset = identityChanged || size < currentOffset ? 0 : currentOffset;
-        if (size <= startOffset) return { nextOffset: startOffset, text: '' };
+        if (size <= startOffset) return { nextOffset: startOffset, bytes: null };
         const readLen = Math.min(size - startOffset, MAX_SSE_LOG_CHUNK_BYTES);
         const buf = Buffer.alloc(readLen);
         const bytesRead = fs.readSync(fd, buf, 0, buf.length, startOffset);
         return {
           nextOffset: startOffset + bytesRead,
-          text: bytesRead > 0 ? buf.subarray(0, bytesRead).toString('utf8') : '',
+          bytes: bytesRead > 0 ? buf.subarray(0, bytesRead) : null,
         };
       } finally {
         fs.closeSync(fd);
       }
     };
 
+    const emitLogLine = (line: string) => {
+      const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
+      res.write(`event: worker_log\ndata: ${clean}\n\n`);
+    };
+
     const timer = setInterval(() => {
       if (closed) return;
       try {
+        if (res.writableEnded || res.destroyed) {
+          cleanup();
+          return;
+        }
+        const bufferedBytes = res.writableLength ?? 0;
+        if (bufferedBytes > this.hardBufferLimitBytes) {
+          cleanup();
+          return;
+        }
+        // Pause cursor advancement while client output is backlogged so nothing is lost.
+        if (bufferedBytes > this.softBufferLimitBytes) return;
+
         try {
           const events = this.dispatcher.stateStore.getEvents(runId, 500, eventCursor);
           for (const event of events) {
-            const line = JSON.stringify({ ts: event.ts, event: event.eventType, ...event.payload });
+            const line = JSON.stringify({ ...event.payload, ts: event.ts, event: event.eventType });
             res.write(`event: task_event\ndata: ${line}\n\n`);
             eventCursor = event.id;
           }
@@ -149,26 +189,29 @@ export class SseStreamManager {
           // the task's normal status/health endpoints without fabricating events.
         }
 
-        let logDelta: { nextOffset: number; text: string } | null = null;
         try {
-          logDelta = readDelta(logPath, logOffset);
-        } catch {
-          // Non-ENOENT filesystem errors must not crash the SSE interval loop.
-        }
-        if (logDelta) {
-          logOffset = logDelta.nextOffset;
-          if (logDelta.text) {
-            for (const line of logDelta.text.split('\n')) {
-              if (line.length > 0) {
-                res.write(`event: worker_log\ndata: ${line}\n\n`);
-              }
+          const delta = readBytesDelta(logPath, logOffset);
+          logOffset = delta.nextOffset;
+          if (delta.bytes) {
+            const decoded = logDecoder.write(delta.bytes);
+            const combined = logRemainder + decoded;
+            const parts = combined.split('\n');
+            logRemainder = parts.pop() ?? '';
+            for (const part of parts) {
+              if (part.length > 0 || combined.length > 0) emitLogLine(part);
+            }
+            if (logRemainder.length > MAX_LOG_LINE_BUFFER_CHARS) {
+              emitLogLine(logRemainder);
+              logRemainder = '';
             }
           }
+        } catch {
+          // Non-ENOENT filesystem errors must not crash the SSE interval loop.
         }
       } catch {
         cleanup();
       }
-    }, 500);
+    }, this.taskStreamIntervalMs);
     timer.unref();
 
     const cleanup = () => {

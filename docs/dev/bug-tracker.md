@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（已推送 GitHub 并发布 `v0.14.0` 标签提交 `4d13685`；Hub 与 4 台在线托管 VPS 已统一升级至 `v0.14.0`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-048 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-076 均已 Fixed/Closed（含全量审查登记的 BUG-052–BUG-072 及实机复核追加的 BUG-073–BUG-076；BUG-074–BUG-076 服务端部分需在 Hub 升级新构建后生效）（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -62,6 +62,31 @@
 | **BUG-049** | P1 | 工作流归属 / 前端卡片 | `workflow_runs` 无会话归属导致子任务落 `auto_day` 桶且删除会话不级联；空对话欢迎页误渲染全局最近工作流；输入框工作流模式不建会话；工作流详情抽屉与内联卡片状态静态不刷新 | **Fixed** | `9042ac3`、`fcf7fc9`（随 `v0.14.0` 发布）· `workflow-coordinator.ts`, `schema.ts`, `session-repository.ts`, `session-deletion-service.ts`, `agent-team-service.ts`, `teams.ts`, `App.tsx`, `InspectorDrawer.tsx`, `InlineChatCards.tsx` |
 | **BUG-050** | P1 | 会话目标漂移 | 运维专家独立气泡发出后，`mapThreadRow` 以最后一条消息 `target_id` 作为会话目标，导致切回通用助手继续追问被误判为新目标而新开对话线程 | **Fixed** | `3c73f82`（随 `v0.14.0` 发布）· `team-repository.ts` |
 | **BUG-051** | P2 | 运维口径 / 链路归属 | 占位部署档案（`service_name: not-configured`）使 `mac-m5` 被错误报告为 `managed=true`；`invoke_workflow_request` 回退路径漏传 `chatThreadId` 丢失对话归属 | **Fixed** | `fcf7fc9`（随 `v0.14.0` 发布）· `ops-fleet-service.ts`, `agent-team-service.ts` |
+| **BUG-052** | P0 | 子进程稳定性 | `runBoundedSubprocess` 未监听 `child.stdin` `error`，子进程提前退出时写入 stdin 触发未捕获 `EPIPE` 直接杀死 Node 进程；入口已 `aborted` 的 `AbortSignal` 仍照常执行子进程 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/custom-tools.ts` |
+| **BUG-053** | P0 | 凭证存储并发 | `gateway.yaml` 直接截断覆盖写且无跨进程锁，并发读到空文件时误重新生成 `master_token` 并清空全部令牌；单次鉴权重复同步读盘解析多次 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/remote-server.ts` |
+| **BUG-054** | P1 | 任务状态机 | `transitionStatus` 无终态保护且事务外读旧状态，已 `cancelled`/`timed_out` 任务可被迟到的 `succeeded`/`failed` 覆盖并刷新 `finished_at` | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/store/task-repository.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts` |
+| **BUG-055** | P1 | 沙箱清理安全 | `activeRunIds` 通过 `listTasks({limit:500})` 获取但被仓储上限 200 截断，队列积压超 200 时较老活跃任务沙箱可能被卫生/自动运维清理误删 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/dispatcher.ts`, `dispatcher/core/ops-host-adapter.ts`, `dispatcher/core/store/task-repository.ts` |
+| **BUG-056** | P1 | 对话消息分页 | `listChatMessages` 用 `ORDER BY id ASC LIMIT ?` 取最旧 100/200 条，长对话超过 200 条后新消息与回复在 Dashboard 刷新/发送后不可见 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/store/team-repository.ts`, `dispatcher/core/agent-team-service.ts`, `dispatcher/web/routes/teams.ts` |
+| **BUG-057** | P1 | 长任务对话链路 | 对话轮询超 10 分钟把 `finished with status 'running'` 当最终回复永久入库且无完成回写；请求体沿用 64KB 上限致粘贴长日志 413；前端长请求失败后无后台结果恢复 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/agent-team-service.ts`, `dispatcher/web/routes/teams.ts`, `dispatcher/core/store/team-repository.ts`, `web/src/App.tsx` |
+| **BUG-058** | P1 | 删除/取消存在性判断 | 工作流整删/版本删除、会话删除阻断与取消检查用 `limit:500/200` 列表后过滤判断活跃运行，历史运行超限或跨租户占满后漏检正在运行的 workflow | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/session-deletion-service.ts`, `dispatcher/core/chat-session-sync.ts`, `dispatcher/core/store/workflow-repository.ts` |
+| **BUG-059** | P1 | 下载安全 / SSRF | 升级 tarball/manifest/校验和下载使用默认 `redirect:'follow'` 跟随后才检查 `res.url`（SSRF 请求已发出），且 `arrayBuffer()` 无字节上限整包读入内存 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/release-updater.ts` |
+| **BUG-060** | P1 | MCP 安全与连接池 | stdio MCP 子进程隐式继承全部 `process.env` 泄露宿主密钥；`ensureConnected` 先 `await closeServer` 再查 `connecting` 产生并发孤儿连接；`closeAll` 漏关在途连接；空闲定时器 `void closeServer` 未兜底 rejection | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/mcp-client-pool.ts` |
+| **BUG-061** | P1 | OAuth / 认证边界 | `/oauth/register` DCR 客户端只存无界内存 Map 不持久化（重启后 `redirect_uri` 校验失效、内存可刷爆）；`pendingAuthCodes` 过期项无清理；`refresh_token` grant 在客户端省略 `client_id` 时跳过机密客户端校验；认证表单 `JSON.parse` 异常返回 500 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/remote-server.ts` |
+| **BUG-062** | P1 | 内存泄漏与未处理 Promise | `WorkflowCoordinator.runOptionsByRunId`/`cancelledRuns` 只增不减；多处 `void promise.finally(...)` 与 fire-and-forget Promise 无 rejection 兜底（unhandledRejection 崩溃风险）；`shutdown()` 未等待 `mcpPool.closeAll()` 即关 SQLite | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/dispatcher/agent-workflow-runner.ts`, `dispatcher/core/subagent-proposal-service.ts`, `dispatcher/core/dispatcher.ts` |
+| **BUG-063** | P1 | Agent 工作流取消 | `executeAgentWorkflow` 内部 `for` 派发循环不在每次派发前检查取消，且 `persist()` 无条件回写 `'running'` 覆盖已取消状态，取消快照与并发派发产生孤儿运行子任务 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/dispatcher/agent-workflow-runner.ts` |
+| **BUG-064** | P2 | 项目配置存储 | `ProjectManager.saveFile` 直接非原子覆盖写 YAML 且读-改-写无串行锁，并发创建/归档互相覆盖丢项目，同步读取读到半截 YAML 触发 500 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/project-manager.ts` |
+| **BUG-065** | P2 | 运维协作工具 | 本轮存在运维咨询结果时通用助手自己的回复被硬编码中文整段覆盖；`OPS_CONSULT_EVENT` 从最早 300 条事件查起易漏；父任务取消或咨询超时不取消运维子任务 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/agent-team-service.ts`, `dispatcher/core/ops-consult.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts` |
+| **BUG-066** | P2 | SSE 流与日志帧 | SSE 写入忽略背压无高水位保护，慢客户端缓冲无限增长；`...event.payload` 在 `ts`/`event` 之后展开覆盖信封字段；`worker_log` 256KB 硬切分损坏跨块 UTF-8 字符和整行 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/web/sse.ts` |
+| **BUG-067** | P2 | 重试定时器 | `tryScheduleRetry` 的退避 `setTimeout` 未 `unref()`，短生命周期 CLI/MCP 调用在退避窗口内（最长 5 分钟）无法退出 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/dispatcher/task-execution-engine.ts` |
+| **BUG-068** | P2 | Linux 工作树依赖 | 隔离工作树复制 `node_modules` 超时仅 20s 且失败静默吞掉，遗留半拷贝目录使后续构建/测试因依赖残缺异常失败 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/platforms/linux.ts` |
+| **BUG-069** | P2 | 分页参数健壮性 | 多个仓储 `limit` 用 `Math.floor` 未防 `NaN`（`?limit=abc` 触发 node:sqlite `datatype mismatch` 500），`offset` 等数值参数缺乏有限性归一 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/store/session-repository.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/store/schedule-repository.ts`, `dispatcher/core/store/workflow-repository.ts`, `dispatcher/core/store/task-repository.ts` |
+| **BUG-070** | P2 | 前端对话状态正确性 | 乐观用户气泡发送失败不回滚；全局 `tasks` 仅 40/100 条导致待审批角标闪烁与「正在工作」进度丢失；工作流启动/审批回调缺当前线程守卫导致跨会话串消息 | **Fixed** |  `main` 本地工作树修复 · `web/src/App.tsx`, `web/src/lib/api.ts`, `dispatcher/web/routes/tasks-traces.ts`, `dispatcher/core/store/task-repository.ts` |
+| **BUG-071** | P2 | 会话列表性能与分页 | 侧边栏会话最多加载 200 个且无后端分页/加载更多入口；`mapThreadRow` 每个会话额外执行 2 次 SQL（N+1），发送期每 2.5s 全量拉取放大主进程同步 DB 压力 | **Fixed** |  `main` 本地工作树修复 · `dispatcher/core/store/team-repository.ts`, `dispatcher/web/routes/teams.ts`, `web/src/App.tsx`, `web/src/lib/api.ts` |
+| **BUG-072** | P3 | 文案与错误响应收口 | 任务详情取消确认弹窗硬编码中文未随语言切换；Web/Gateway 500 响应直接回传内部异常原文泄露本地路径等细节 | **Fixed** |  `main` 本地工作树修复 · `web/src/features/work/TaskDetailModal.tsx`, `dispatcher/web/server.ts`, `dispatcher/core/remote-server.ts` |
+| **BUG-073** | P1 | 审批合并安全 | 隔离工作树已被清理的历史 `pending_approval` 任务仍允许通过 `approveAndMerge` 回退读取残留 `patch.diff` 对源仓库执行 `git apply`，误点批准会把过期补丁打进当前源码 | **Fixed** | `main` 本地工作树修复 · `dispatcher/core/dispatcher/worktree-approval-service.ts`, `dispatcher/web/routes/tasks-traces.ts` |
+| **BUG-074** | P1 | 副作用重放 / 超时倒挂 | `ops_remediate`/`ops_execute_action` 在 `idempotent: true` 的 `tool_runner` 角色下超时会被自动重试重放；本地调 Hub 修复超时写死 20s 小于服务端重启预算（90s waitForOnline），客户端放弃后服务端仍在执行 | **Fixed** | `dispatcher/core/task-recovery.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`, `dispatcher/core/ops-tool-runtime.ts`, `dispatcher/core/ops-hub-client.ts` |
+| **BUG-075** | P1 | 重启投递报错晦涩 | 对网络不可达节点调用 HTTP `/ops/restart` 必然失败，`restartNode` 默认 10s `controller.abort()` 抛出未翻译的 `This operation was aborted`，经 `ops_action_failed`/`hub_mcp_tool_error` 多层 JSON 包装难以阅读 | **Fixed** | `dispatcher/core/node-federation.ts`, `dispatcher/core/ops-remediate-executor.ts`, `dispatcher/core/ops-hub-client.ts` |
+| **BUG-076** | P1 | 快照离线统计失真 | 机群快照离线时长/连续探测失败次数只读 `ops-preflight-state.json`（Hub 上未生成该文件），导致已离线超时节点两项统计恒为 0、策略误判 `anomaly_threshold_not_met` | **Fixed** | `dispatcher/core/ops-fleet-service.ts` |
 
 ---
 
@@ -452,12 +477,140 @@
 - **根因**：① `ops-fleet-service.ts` 的 `resolveNodeDeploymentInfo` 只要 `DeploymentProfileStore` 存在 profile 就返回 `managed: true`，忽略了 Hub 上 `mac-m5` 的占位档案（`service_name: not-configured`、`install_root: /not-configured`、`deploy_enabled: false`），而没读节点探针 `deployment_runtime.managed`；② 远端/无本地工具 worker 通过 JSON 返回 `invoke_workflow_request` 时，`agent-team-service.ts` 手工构造的 `auditContext` 漏传 `chatThreadId: threadId`。
 - **修复**：识别 `not-configured` 占位档案：档案只提供 `purpose` / `deploy_enabled` 提示，`managed` 回退取节点探针 `deployment_runtime.managed`（配置完整档案仍保持 `managed: true` 不变）；`invoke_workflow_request` 的 `auditContext` 补上 `chatThreadId: threadId`。升级至 `v0.14.0` 后在 Hub 实测快照 `mac-m5 managed=False`、4 台 VPS `managed=True`。
 
+
+### BUG-052：子进程稳定性 — `runBoundedSubprocess` 未监听 `child.stdin` `error`，子进程提前退出时写入 stdin 触发未捕获 `EPIPE` 直接杀死 Node 进程；入口已 `aborted` 的 `AbortSignal` 仍照常执行子进程（P0 · Fixed）
+- **位置**：`dispatcher/core/custom-tools.ts`
+- **修复**：入口检查 `params.signal?.aborted` 直接返回未启动取消结果；给 `child.stdin` 挂载 `error` 监听（EPIPE 由子进程退出码决定结果）并加写保护；`onAbort` 注册后再做一次 abort 复查。
+- **验证**：`tests/unit/review-batch1-safety.test.ts`：在无 `uncaughtException` 兜底的真实子进程里以 5MB stdin 跑提前退出的子进程，进程正常退出（修复前必现未捕获 EPIPE 崩溃）；预中止信号 0ms 返回且不创建子进程标记文件。
+
+### BUG-053：凭证存储并发 — `gateway.yaml` 直接截断覆盖写且无跨进程锁，并发读到空文件时误重新生成 `master_token` 并清空全部令牌；单次鉴权重复同步读盘解析多次（P0 · Fixed）
+- **位置**：`dispatcher/core/remote-server.ts`
+- **修复**：`GatewayAuthStore` 改为「临时文件 `wx` 写入 + `renameSync` 原子替换」；新增跨进程排他锁文件（`wx` + 超时 + 30s 陈腐锁回收）保护全部读-改-写事务；`mutateData` 在锁内重读最新磁盘数据并单次落盘（`refreshAccessToken` 合并为单次原子轮换）；空文件/损坏 YAML fail-closed 抛错，绝不重新生成 `master_token` 覆盖；基于 `stat` 的缓存消除单次请求多次同步读盘解析；`writeSyncUnlocked` 改为保留全部字段的展开合并，修复原白名单丢 `release_download_base_url`/`release_download_hosts`/`require_hub_cache` 的擦除问题；`writeGatewayAllowedWorkspaces` 统一走 `setAllowedWorkspaces` 受锁写入。
+- **验证**：`review-batch1-safety.test.ts` 覆盖双实例交错签发 40 个令牌零丢失、hub cache 三字段写入后保留、空/损坏 YAML 不覆盖、4 个独立 Node 子进程并发签发 100 个令牌 100% 可验证且主令牌不变、无残留 `.tmp`/`.lock`。
+
+### BUG-054：任务状态机 — `transitionStatus` 无终态保护且事务外读旧状态，已 `cancelled`/`timed_out` 任务可被迟到的 `succeeded`/`failed` 覆盖并刷新 `finished_at`（P1 · Fixed）
+- **位置**：`dispatcher/core/store/task-repository.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`
+- **修复**：`transitionStatus` 将状态读取移入 `BEGIN IMMEDIATE` 事务内，并实施三态规则：终态→不同终态（仅允许显式重开到 `queued`/`retry_wait`）一律忽略直接返回原记录；同状态补丁更新字段但不移动 `finished_at`、不重复追加 `status_changed`/`task_outcome`；重开为非终态时清空 `finished_at`。`executeTaskLifecycle` 启动时若发现任务已是终态直接返回不执行。
+- **验证**：`review-batch1-safety.test.ts` 验证 `cancelled` 后迟到写 `succeeded` 被忽略、`finishedAt` 不变、`task_outcome` 仅一条；`bugfix-audit-regression.test.ts` 调整为真实恢复路径 `failed → retry_wait → succeeded` 验证清理错误码；`p27-degradation`、`session-deletion-service` 全绿。
+
+### BUG-055：沙箱清理安全 — `activeRunIds` 通过 `listTasks({limit:500})` 获取但被仓储上限 200 截断，队列积压超 200 时较老活跃任务沙箱可能被卫生/自动运维清理误删（P1 · Fixed）
+- **位置**：`dispatcher/core/dispatcher.ts`, `dispatcher/core/ops-host-adapter.ts`, `dispatcher/core/store/task-repository.ts`
+- **修复**：新增 `TaskRepository.listProtectedSandboxRunIds()`（SQL 直接按活跃状态及待审批 worktree 条件全量查 `run_id`，不经分页上限），`runRuntimeHygiene` 与运维 `listActiveRunIds`（服务自动清理、隔离清理与运维工具）统一改用它；同时把 `listTasks` 上限放宽到 1000 并支持 `approvalStatus` 过滤。
+- **验证**：`review-batch1-safety.test.ts` 插入 230 个 `queued` 与 215 个 `succeeded + pending_approval + worktree` 任务（均超旧 200 上限），`listProtectedSandboxRunIds` 全部命中无遗漏。
+
+### BUG-056：对话消息分页 — `listChatMessages` 用 `ORDER BY id ASC LIMIT ?` 取最旧 100/200 条，长对话超过 200 条后新消息与回复在 Dashboard 刷新/发送后不可见（P1 · Fixed）
+- **位置**：`dispatcher/core/store/team-repository.ts`, `dispatcher/core/agent-team-service.ts`, `dispatcher/web/routes/teams.ts`
+- **修复**：`listChatMessages` 改为 `ORDER BY id DESC LIMIT ?` 子查询再按 `id ASC` 输出的「最近 N 条」语义，新增 `beforeId` 游标参数；`GET /api/agent-chat/threads/:id` 支持 `limit`/`before_id` 并返回 `hasMore`、`nextBeforeId`；前端 `getChatMessages` 透传分页参数，对话顶部新增「加载更早消息」按钮（去重前插，加载历史不触发自动滚底），运维上下文 `listThreadMessages(limit: 12)` 也自动变为最近 12 条。
+- **验证**：`review-batch2-chat-and-workflows.test.ts` 写入 250 条消息，验证仓储与真实 HTTP 路由第一页返回 `msg 51..msg 250`（`hasMore: true`），`before_id` 第二页精确返回 `msg 1..msg 50`（`hasMore: false`）。
+
+### BUG-057：长任务对话链路 — 对话轮询超 10 分钟把 `finished with status 'running'` 当最终回复永久入库且无完成回写；请求体沿用 64KB 上限致粘贴长日志 413；前端长请求失败后无后台结果恢复（P1 · Fixed）
+- **位置**：`dispatcher/core/agent-team-service.ts`, `dispatcher/web/routes/teams.ts`, `dispatcher/core/store/team-repository.ts`, `web/src/App.tsx`
+- **修复**：`/api/agent-chat/send` 与 `/api/agent-chat/workflow-runs` 请求体上限提升至 4MB；`AgentTeamService` 轮询超时不再写 `finished with status 'running'`，改写带 `metadata.pendingTaskCompletion: true` 的占位气泡；新增 `reconcilePendingChatMessages`（写库标记驱动、重启可恢复、单飞防重入），在后台 10s 未 `unref` 定时器（已 unref 不阻塞 CLI）与读取对话接口时自动协调终态并原地回填完整结果、触发 `onParentTurnCompleted`；前端检测到待回填消息时每 3s 轮询直至拿到最终结果；`memberPollTimeoutMs` 支持注入测试。
+- **验证**：`review-batch2-chat-and-workflows.test.ts` 验证 90KB 消息体 HTTP 200 正常处理、读取对话触发 reconcile；30ms 注入超时产生占位气泡且不含误导性 finished 文案，任务转 `succeeded` 后 reconcile 原地回填「最终完整分析报告已完成」且幂等不重复更新。
+
+### BUG-058：删除/取消存在性判断 — 工作流整删/版本删除、会话删除阻断与取消检查用 `limit:500/200` 列表后过滤判断活跃运行，历史运行超限或跨租户占满后漏检正在运行的 workflow（P1 · Fixed）
+- **位置**：`dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/session-deletion-service.ts`, `dispatcher/core/chat-session-sync.ts`, `dispatcher/core/store/workflow-repository.ts`
+- **修复**：`WorkflowRepository` 新增 `listWorkflowRunIdsByStatus`（SQL 内 `WHERE status IN (...) AND workflow_id/session_id/chat_thread_id/pinned_version/tenant_id = ?`，无 LIMIT、租户在 SQL 内过滤）与 `countWorkflowRuns`；替换工作流整删/版本删除、会话删除预览阻断与 `chat-session-sync` 预览/取消中的 `LIMIT 500/200` 列表过滤。
+- **验证**：`review-batch2-chat-and-workflows.test.ts` 写入 506 个同会话运行（含第 506 条 `running`）与跨租户 510 条运行，验证 `SessionDeletionService.preview` 正确报 `deletable=false` 并命中 `active_workflow` 阻断、`workflowRunCount=506`，跨租户查询只返回本租户活跃 run；既有 `workflow-hard-delete` 测试通过。
+
+### BUG-059：下载安全 / SSRF — 升级 tarball/manifest/校验和下载使用默认 `redirect:'follow'` 跟随后才检查 `res.url`（SSRF 请求已发出），且 `arrayBuffer()` 无字节上限整包读入内存（P1 · Fixed）
+- **位置**：`dispatcher/core/release-updater.ts`
+- **修复**：新增导出函数 `fetchAllowedReleaseAsset`：强制 `redirect: 'manual'`，逐跳解析 `Location` 并在**发起请求前**校验 `https:` 和 `ALLOWED_DOWNLOAD_HOSTS`，最多 6 跳；`readBodyWithLimit` 结合 `Content-Length` 预检与流式累计字节超限中止读取（tarball 上限 512MB，文本 manifest/校验和 16MB）。`downloadReleaseAsset`、`downloadReleaseText`、`verifyAndCacheReleaseTarball` 三处全部改用它。
+- **验证**：`review-batch3-services.test.ts` 用 mock fetch 验证 302 跳 `http://169.254.169.254/...` 立即拒绝且目标 URL **从未被请求**（`callCount === 1`）、合法跳转到 `objects.githubusercontent.com` 正常成功、超字节上限拒绝、缓存入口 307 跳内网同样拦截。
+
+### BUG-060：MCP 安全与连接池 — stdio MCP 子进程隐式继承全部 `process.env` 泄露宿主密钥；`ensureConnected` 先 `await closeServer` 再查 `connecting` 产生并发孤儿连接；`closeAll` 漏关在途连接；空闲定时器 `void closeServer` 未兜底 rejection（P1 · Fixed）
+- **位置**：`dispatcher/core/mcp-client-pool.ts`
+- **修复**：stdio MCP 子进程环境改为 `getDefaultEnvironment()` + 基础系统变量（TMPDIR/LANG 等）+ **显式配置** `customEnv`，不再隐式拷贝全部 `process.env`；新增按 server id 串行的 `runExclusive` Promise 链，`ensureConnected` 与 `closeServer` 均在链内串行执行（内部用 `closeServerInternal` 防重入死锁），`closeAll` 收集 `connections` 与 `serverOps` 的并集逐个关闭；空闲定时器 `closeServer` 补 `.catch`。
+- **验证**：`review-batch3-services.test.ts` 启动真实 stdio MCP 子进程探针：宿主注入的 `KDK_TEST_AMBIENT_SECRET` 在子进程读为 `unset`（不泄漏），配置里显式 `${...}` 插值的 token 正常收到；并发 `testAndDiscover` 与 `closeAll` 交错后连接池 `size=0` 无孤儿连接。
+
+### BUG-061：OAuth / 认证边界 — `/oauth/register` DCR 客户端只存无界内存 Map 不持久化（重启后 `redirect_uri` 校验失效、内存可刷爆）；`pendingAuthCodes` 过期项无清理；`refresh_token` grant 在客户端省略 `client_id` 时跳过机密客户端校验；认证表单 `JSON.parse` 异常返回 500（P1 · Fixed）
+- **位置**：`dispatcher/core/remote-server.ts`
+- **修复**：`gateway.yaml` 新增 `registered_clients` 字段持久化 DCR 客户端（`registerPublicOAuthClient` 上限 512、URI 去重与长度限制、写锁保护），`/oauth/authorize` 改查 `authStore.getRegisteredPublicClient`（重启/跨进程一致）；`pendingAuthCodes` 写入前清理过期项并限制最多 4096 条；`refresh_token` grant 改用 `rotateRefreshTokenForGrant` 单次受锁轮换，机密客户端（在 `oauth_clients` 中）强制校验匹配 `client_id` + `client_secret` 且失败不消耗刷新令牌，公共 PKCE 客户端行为保持兼容；授权码兑换强制精确匹配 `redirect_uri`；四处 JSON body 解析失败返回 400 而非 500。
+- **验证**：`tests/integration/review-oauth-gateway.test.ts` 通过真实 `KestrelDockRemoteServer` HTTP 验证：DCR 跨实例持久化与重定向，错误 `redirect_uri` 400；机密客户端无密钥刷新返回 401 且原 refresh_token 未被消耗，带正确密钥刷新成功，旧令牌重放 400；4 个端点畸形 JSON 均返回 400。
+
+### BUG-062：内存泄漏与未处理 Promise — `WorkflowCoordinator.runOptionsByRunId`/`cancelledRuns` 只增不减；多处 `void promise.finally(...)` 与 fire-and-forget Promise 无 rejection 兜底（unhandledRejection 崩溃风险）；`shutdown()` 未等待 `mcpPool.closeAll()` 即关 SQLite（P1 · Fixed）
+- **位置**：`dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/dispatcher/agent-workflow-runner.ts`, `dispatcher/core/subagent-proposal-service.ts`, `dispatcher/core/dispatcher.ts`
+- **修复**：`WorkflowCoordinator` `runOptionsByRunId` 增加 500 条 LRU 容量上限并在运行终态时删除、`cancelledRuns` 仅对活跃执行添加并在收尾清除；`workflow-coordinator`、`agent-workflow-runner`、`subagent-proposal-service` 的失败 `.catch` 内部加 try/catch 防二次抛出，将 `void promise.finally()` 改为非拒绝的 `void promise.then(cleanup, cleanup)`；`SubagentProposalService.waitForIdle` 竞速定时器完成后立即清理并 `unref`；`Scheduler.pump` 调用与 `launch` settle 链补异常兜底；`dispatcher.shutdown` 的 `mcpPool.closeAll()` 补 `.catch`。
+- **验证**：`review-batch3-services.test.ts` 模拟 DB 读写持续抛错触发失败处理器再抛错的极端场景，全局监听 `unhandledRejection` 捕获数为 **0**，`activeRuns`/`runOptionsByRunId`/`cancelledAgentWorkflows` 均归零。
+
+### BUG-063：Agent 工作流取消 — `executeAgentWorkflow` 内部 `for` 派发循环不在每次派发前检查取消，且 `persist()` 无条件回写 `'running'` 覆盖已取消状态，取消快照与并发派发产生孤儿运行子任务（P1 · Fixed）
+- **位置**：`dispatcher/core/dispatcher/agent-workflow-runner.ts`
+- **修复**：拆出内部 `cancelAgentWorkflowInternal`（直接进入 `'cancelled'` 状态与事件，取消首批活跃子任务后二次重读 DB 清扫并发新提交的子任务，合并最新节点状态后统一落盘），`persist()` 永不把 `'cancelled'` 回退写成 `'running'`；主 `while` 循环后、`for` 每个节点开头、`waitForTasksFn` 后、`dispatchTaskFn` 前及收尾处均检查取消标志，若 `dispatchTaskFn` 返回时取消已生效且子任务非终态立即调用 `cancelTaskFn` 补偿取消。
+- **验证**：`review-batch3-services.test.ts` 构造 `max_parallel: 3` 四独立节点，在第一个子任务 `dispatchTaskFn` 仍在 await（120ms）时发起取消：最终总派发次数严格等于 **1**（修复前会继续派发后续节点），`cancelTaskFn` 收到在途子任务取消，DB 最终状态保持 `'cancelled'`。
+
+### BUG-064：项目配置存储 — `ProjectManager.saveFile` 直接非原子覆盖写 YAML 且读-改-写无串行锁，并发创建/归档互相覆盖丢项目，同步读取读到半截 YAML 触发 500（P2 · Fixed）
+- **位置**：`dispatcher/core/project-manager.ts`
+- **修复**：`ProjectManager.saveFile` 内部改为同步执行（`mkdirSync` + 临时文件 `'wx'` + `renameSync`），消除 `await` 交错的读-改-写窗口；新增 `updateMapSync` 在同步临界区内重读最新磁盘映射后原子落盘，`createProject`（并发重复 id 仍抛 `project_already_exists`）、`attachProject`、`deleteProject` 及 `last_active_at` 触点全部改走 `updateMapSync`，去掉无兜底的 `void this.saveFile` 浮空 Promise。
+- **验证**：`review-batch3-services.test.ts` 并发 `Promise.all` 创建 15 个项目再并发归档/改名/改描述，15 个项目全部存在且三项并发修改全部保留，磁盘 YAML 解析正确、无任何 `.tmp` 残留。
+
+### BUG-065：运维协作工具 — 本轮存在运维咨询结果时通用助手自己的回复被硬编码中文整段覆盖；`OPS_CONSULT_EVENT` 从最早 300 条事件查起易漏；父任务取消或咨询超时不取消运维子任务（P2 · Fixed）
+- **位置**：`dispatcher/core/agent-team-service.ts`, `dispatcher/core/ops-consult.ts`, `dispatcher/core/dispatcher/task-execution-engine.ts`
+- **修复**：运维交接短气泡按用户消息是否含中文切换中英文文案（中文对话保持原文案不变），通用助手原综合结论保留在 `metadata.generalSummary` 不丢失；`OPS_CONSULT_EVENT` 改为基于 `afterId` 游标的分页循环读取（最多 20×500 条），不再只看最早 300 条；`OpsConsultDeps` 新增 `cancelTask` 并在父任务 signal abort 或咨询超时时主动取消运维子任务，执行引擎注入真实 `this.cancelTask`。
+- **验证**：`review-batch2-chat-and-workflows.test.ts` 验证英文消息输出英文交接语且 `generalSummary` 保留原文、第 321 条事件中的运维结果仍能检索到；超时与 abort 两条路径均调用 `cancelTask` 传入对应子任务 ID，既有 `ops-consult` 与 `chat-ops-consult-messages` 测试全通过。
+
+### BUG-066：SSE 流与日志帧 — SSE 写入忽略背压无高水位保护，慢客户端缓冲无限增长；`...event.payload` 在 `ts`/`event` 之后展开覆盖信封字段；`worker_log` 256KB 硬切分损坏跨块 UTF-8 字符和整行（P2 · Fixed）
+- **位置**：`dispatcher/web/sse.ts`
+- **修复**：`sse.ts` 增加软水位（默认 2MB）与硬水位（默认 16MB）控制：超软水位暂停读取且不推进 `eventCursor`/`logOffset`，客户端排空后无损续传；超硬水位或流已销毁直接关闭连接回收资源；全局快照同样受水位保护；`task_event` JSON 改为先展开 `event.payload` 后写 `ts`/`event` 防字段覆盖；日志字节流改用 `StringDecoder('utf8')` 跨块缓存残缺多字节序列，并维护跨轮询的行尾余量缓冲只发送完整行（带单行 256KB 防暴涨上限），日志轮转后偏移清零。
+- **验证**：`review-batch4-sse.test.ts` 用 EventEmitter 模拟连接：把「中」字 3 字节拆在两次 append 之间写入，验证最终重组日志与原文逐字相等、无 U+FFFD 与多余换行，`task_event` 信封未被 payload 的 `ts`/`event` 覆盖；软水位下暂停推送、排空后补发不丢日志、超硬水位自动关闭流。
+
+### BUG-067：重试定时器 — `tryScheduleRetry` 的退避 `setTimeout` 未 `unref()`，短生命周期 CLI/MCP 调用在退避窗口内（最长 5 分钟）无法退出（P2 · Fixed）
+- **位置**：`dispatcher/core/dispatcher/task-execution-engine.ts`
+- **修复**：`tryScheduleRetry` 的退避 `setTimeout` 增加 `timer.unref()`。
+- **验证**：`review-batch1-safety.test.ts` 调用 `tryScheduleRetry` 后断言 `retryTimers.get(runId).hasRef() === false` 并手动清理定时器。
+
+### BUG-068：Linux 工作树依赖 — 隔离工作树复制 `node_modules` 超时仅 20s 且失败静默吞掉，遗留半拷贝目录使后续构建/测试因依赖残缺异常失败（P2 · Fixed）
+- **位置**：`dispatcher/platforms/linux.ts`
+- **修复**：`LinuxReflinkWorkspaceProvider` 复制 `node_modules`/`venv` 时先拷入工作区内独立暂存目录（超时放宽至 120s），全部成功后才 `fsp.rename` 原子改名为目标目录；失败/超时清理暂存目录，绝不留半拷贝 `node_modules`。
+- **验证**：`review-batch3-services.test.ts` 在临时 git 仓库带 `node_modules/pkg/index.js` 下运行 `prepare`，验证无任何 `.staging-*` 残留目录，且目标 `node_modules` 若存在则为完整拷贝。
+
+### BUG-069：分页参数健壮性 — 多个仓储 `limit` 用 `Math.floor` 未防 `NaN`（`?limit=abc` 触发 node:sqlite `datatype mismatch` 500），`offset` 等数值参数缺乏有限性归一（P2 · Fixed）
+- **位置**：`dispatcher/core/store/session-repository.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/store/schedule-repository.ts`, `dispatcher/core/store/workflow-repository.ts`, `dispatcher/core/store/task-repository.ts`
+- **修复**：`sqlite-helpers.ts` 新增共享 `normalizeLimit`/`normalizeOffset`（非有限值回落默认安全值并夹取区间），应用到 `task`、`session`、`team`、`schedule`、`workflow`、`subagent-proposal`、`subagent-instance` 仓储及 `workflow-coordinator` 的所有 `limit` 计算点。
+- **验证**：`review-batch1-safety.test.ts` 向 `listTasks`/`listSessions`/`listWorkflowRuns`/`listSchedules`/`listChatThreads` 传 `limit: NaN` 均不抛错（修复前抛 `datatype mismatch`）。
+
+### BUG-070：前端对话状态正确性 — 乐观用户气泡发送失败不回滚；全局 `tasks` 仅 40/100 条导致待审批角标闪烁与「正在工作」进度丢失；工作流启动/审批回调缺当前线程守卫导致跨会话串消息（P2 · Fixed）
+- **位置**：`web/src/App.tsx`, `web/src/lib/api.ts`, `dispatcher/web/routes/tasks-traces.ts`, `dispatcher/core/store/task-repository.ts`
+- **修复**：`App.tsx` 用独立的 `pendingWriterTasks` 状态取代由全局 40/100 条任务切片派生的 `useMemo`：通过 `/api/tasks?approval_status=pending_approval&limit=200`（路由新增 `approval_status` 参数）拉取并在 `refreshAll` 与 SSE 8s 节流块同步刷新，消除审批角标闪烁；「正在工作」进度查询改用 `limit: 200` 并复用 `threadsRef`（去掉每 2.5s 一次的全量会话列表请求）；乐观用户气泡携带 `local_` 临时 ID，发送失败先按 ID 移除再回读服务端真实消息校准；工作流模式加载/失败分支与 `handleChatStageDecision` 均补上 `activeThreadIdRef.current` 守卫。
+- **验证**：前后端 `npm run typecheck` 通过；`/api/tasks` 支持 `approval_status` 过滤的查询接口与既有任务列表测试全绿；全量 `npm test` 覆盖前端契约测试通过。
+
+### BUG-071：会话列表性能与分页 — 侧边栏会话最多加载 200 个且无后端分页/加载更多入口；`mapThreadRow` 每个会话额外执行 2 次 SQL（N+1），发送期每 2.5s 全量拉取放大主进程同步 DB 压力（P2 · Fixed）
+- **位置**：`dispatcher/core/store/team-repository.ts`, `dispatcher/web/routes/teams.ts`, `web/src/App.tsx`, `web/src/lib/api.ts`
+- **修复**：`listChatThreads` 内部 SQL 改为一次 `GROUP BY` 计算 `first_user_id` 并 `LEFT JOIN` 首末消息行，彻底消除 `mapThreadRow` 每会话 2 次额外 SQL 的 N+1（200 会话由 400+ 次查询降为 1 次），并支持 `offset`；`AgentTeamService`、`GET /api/agent-chat/threads` 支持 `limit`/`offset`；前端侧边栏在列表满 200 整数倍且无本地过滤词时显示「加载更多会话」按钮，按 `offset` 拉下一页并按 `threadId` 去重追加（不改动 `.rail-threads` 的 CSS 滚动约束）。
+- **验证**：`review-batch2-chat-and-workflows.test.ts` 验证 6 个含运维气泡的会话 `targetId` 仍锁定首条用户消息目标、`lastMessagePreview` 取末条内容，`limit:2 + offset:0/2/4` 三页无重叠无遗漏。
+
+### BUG-072：文案与错误响应收口 — 任务详情取消确认弹窗硬编码中文未随语言切换；Web/Gateway 500 响应直接回传内部异常原文泄露本地路径等细节（P3 · Fixed）
+- **位置**：`web/src/features/work/TaskDetailModal.tsx`, `dispatcher/web/server.ts`, `dispatcher/core/remote-server.ts`
+- **修复**：`TaskDetailModal.tsx` 取消确认按 `zh` 属性输出中文或英文提示；`web/server.ts` 与 `remote-server.ts` 兜底 500 不再把内部异常原文（可能含文件路径/SQL 细节）回传客户端，改为通用 `Internal server error` 并将脱敏详情写入服务端日志；`remote-server` 请求体超限在兜底中正确返回 HTTP 413。
+- **验证**：`review-oauth-gateway.test.ts` 验证 4MB 超限请求体返回 413；`review-batch4-sse.test.ts` 锁定双语确认文案；既有 Web/远程鉴权测试全绿。
+
+### BUG-073：工作树已清理的过期任务仍可误合并 `patch.diff`（P1 · Fixed）
+- **位置**：`dispatcher/core/dispatcher/worktree-approval-service.ts`, `dispatcher/web/routes/tasks-traces.ts`
+- **根因**：`approveAndMerge` 只检查 `status === 'succeeded'` 与 `approval_status === 'pending_approval'`，随后 `getPatchPreview` 直接读取 `artifacts/patch.diff`。当隔离工作树目录已被清理后，点「批准」仍会把 10 天前的旧补丁应用到当前 `sourceWorkspace`（实测本机 34 条历史僵尸审批中 19 条仍保留非空 `patch.diff`）。
+- **修复**：`approveAndMerge` 在 `task.worktreePath` 非空但磁盘目录已不存在时直接拒绝合并，抛出以 `worktree_missing:` 开头的明确错误；HTTP 批准接口对此返回 `code: 'worktree_missing'`（其余失败仍为 `approval_failed`），引导用户改用「拒绝」关闭过期审批。`rejectPatch` 不触碰源文件，安全用于批量关闭。
+- **验证**：新增 `tests/unit/writer-approval-guard.test.ts`（纳入 `SECURITY_TEST_FILES`）：验证即使 `patch.diff` 可干净应用，工作树缺失时也拒绝且源文件字节不变，随后 `rejectPatch` 正常关闭；存在的工作树仍正常 `git apply` 合并。全量 `npm test` **1494 pass / 0 fail**，安全门禁 `npm run test:security` **1231 pass / 0 fail**（202 文件），`npm run typecheck` 退出码 0。
+- **实机闭环**：重启本机 `8790`/`8787` 后，线上对 `run_mxua5x0s_c96ec58b` 调用 `/approve` 返回 HTTP 400 `code=worktree_missing` 拦截且状态不变；随后通过线上 `/reject` 接口将 34 条过期记录全部以「过期清理：隔离工作树已不存在，关闭僵尸审批」批量关闭，34/34 返回 200 且 `approval_status=rejected`、任务仍保留 `succeeded`、`worktree_path` 清空，`pending_approval` 剩余数为 **0**，源码仓库 HEAD 与非清单文件 `git diff` 字节完全一致。
+
+### BUG-074：副作用运维工具被自动重放与 Hub 修复超时倒挂（P1 · Fixed）
+- **根因**：`ops.fleet-patrol` 失败子任务 `run_my82fodt_6d11fed6` 事件流实测执行了两次 `ops_remediate`（第一次 20s 本地超时后进入 `retry_wait` 并 `retry_scheduled` 1.5s 后重试）。`roles/general/tool_runner` 一刀切 `idempotent: true`，`task-execution-engine` 未按工具区分副作用；同时 `ops-tool-runtime.ts` `executeRemediate` 的 `withHubClient` fetch 超时与 MCP `callTool` 超时都锁死 `HUB_CALL_TIMEOUT_MS = 20_000`，远小于服务端重启预算（前置检查 + 10s 投递 + `waitTimeoutMs: 90_000`）。
+- **修复**：`task-recovery.ts` 新增 `NON_REPLAYABLE_TOOL_NAMES`（`ops_remediate`、`ops_execute_action`）与 `isTaskRetryIdempotent`，任务失败分类与 `tryScheduleRetry` 双重检查拒绝自动进入 `retry_wait`；`remediateMcpTimeoutMs` 按动作预算分配超时（重启 150s、rollout 480s、其余修复 120s、dry-run 预览 30s），`withHubClient` 支持按调用传入同一 `timeoutMs` 同步作用于 fetch `AbortSignal.timeout` 和 MCP `callTool` 超时；`OpsHubClient` 超时错误码保持 `hub_unreachable` 但附清晰超时预算与「结果不确定、未自动重试」说明。
+- **验证**：`tests/unit/ops-restart-hardening.test.ts` A1/A2 用例通过。
+
+### BUG-075：不可达节点重启投递失败信息晦涩（P1 · Fixed）
+- **根因**：Hub 账本 `ops_autonomy_ledger` 记录 `allen-laptop` 的 `restartNode` 从 `02:07:38.642` 到 `02:07:48.644` 恰好 10.002s 失败为 `{"error":"This operation was aborted"}`（`node-federation.ts` 默认 `timeoutMs: 10_000` 的 `controller.abort()` 默认消息）；实测 `allen-laptop` 地址 `http://100.95.61.92:8790/health` 从 Hub 连接 8s 超时。`runRestartManagedNode` 未显式传 `timeoutMs`，错误经多层 JSON 包装。
+- **修复**：`restartNode` 捕获超时中止与网络 `fetch failed` 错误，转换为 `PolicyViolationError('restart_node_unreachable', <含目标、地址、超时秒数与 HTTP 自愈前提的中文说明>)`；`runRestartManagedNode` 显式传 `timeoutMs: 12_000` 并将原始 `AbortError` 兜底转为 `restart_node_unreachable`（账本落 `failed` 并记录中文错误）；`OpsHubClient` 解析 Hub `errorResult` JSON 信封直接抛出内部 `error.code` 与 `error.message`，不再嵌套 JSON 文本。
+- **验证**：`ops-restart-hardening.test.ts` B1（真实本地 HTTP 挂起服务超时 + 真实关闭端口拒连）、B2（真实 SQLite 账本落失败 + 错误码文案断言）通过。
+
+### BUG-076：快照离线统计全为 0（P1 · Fixed）
+- **根因**：`snapshotNodeEntry` 的 `offline_seconds` 与 `consecutive_probe_failures` 仅来自 `ops-preflight-state.json`（由独立 `ops_fleet_preflight` 工具写入，`ops.fleet-patrol` 只调用 `ops_fleet_snapshot`，Hub 实测无该文件），导致 `online: false`、`latency_ms: 4001` 的节点报告 `offline_seconds: 0, consecutive_probe_failures: 0`。
+- **修复**：`snapshotNodeEntry` 在无 preflight 记录时回退读取 `probe.circuit.consecutiveFailures` 与 `probe.health.last_seen_at`（且本快照刚探测失败，`consecutive_probe_failures` 最小为 1，绝不为 0）；`suggested_remediation` 附带 `channel: 'http_self_restart'` 和中文 `hint`（说明 HTTP 自愈重启要求目标 HTTP 可达，低于自治阈值时提示谨慎批准）。
+- **验证**：`ops-restart-hardening.test.ts` C 用例（无 preflight 文件时 circuit 计数与 `last_seen_at` 正确填充）及原 `ops-execute-core` 有 preflight 文件用例全部通过。
 ---
 
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-29 | `main` 本地工作树（基线 `800968e`，BUG-052–BUG-072 修复，未提交） | `npm run typecheck`、`npm test`、`npm run test:security`、`git diff --check` | BUG-052–BUG-072 共 21 项全部 **Fixed**（`BUG-020` 大文件拆分仍为 `Tracked` 架构项）。新增 5 个专项回归测试文件（`review-batch1-safety`、`review-oauth-gateway`、`review-batch2-chat-and-workflows`、`review-batch3-services`、`review-batch4-sse`）共 30+ 用例全部纳入 `SECURITY_TEST_FILES`，含真实跨进程令牌并发、真实 HTTP OAuth、真实 stdio MCP 进程环境隔离、SSE 字节级分片与背压模拟。`npm run typecheck` 退出码 0；全量 `npm test` **1492 pass / 0 fail**（退出码 0）；安全门禁 `npm run test:security`（201 文件）**1229 pass / 0 fail**（退出码 0）。 |
 | 2026-12-28 | `main`（`3c73f82` 功能提交 + `4d13685` `v0.14.0` 发布提交，已推送 GitHub） | `npm run typecheck`、`npm test`、`npm run test:security`、`npm run build`；Kimi Computer Use 真实 Chrome 两轮同会话与删除级联实机验证；GitHub Release `v0.14.0` 与 Hub `/api/system/upgrade` `scope: all` 全网升级后健康核查 | BUG-049、BUG-050、BUG-051 **Fixed**（与 P44 运维管家联动交付）。全量 `npm test` **1456 pass / 0 fail**，安全门禁 **1199 pass / 0 fail**（新增 `chat-workflow-launch-api`、`workflow-session-attribution`、`chat-workflow-card-scope`、`chat-workflow-launch`、`ops-deployment-info`、`ops-consult`、`chat-ops-consult-messages` 等套件均纳入 `SECURITY_TEST_FILES`）。CU 实测：通用助手两轮提问（节点查询 + `ops.node-remediate` `diagnose_only` 工作流）共产生 2 条通用助手交接气泡 + 2 条独立运维管家气泡与 `succeeded` 工作流卡片，**左侧会话数始终不变（单会话）**，工作流归属同一 `cht_` 会话与同一 `chat_thread_id`；`mode=all` 一次删除 7 个父子任务与工作流记录无残留。Hub 托管升级 `v0.14.0` 后 4 台 VPS `managed=true / previous=v0.13.0 / switch=promoted`，最终 dry-run 全部 `already_up_to_date`；占位档案修复在 Hub 实机快照生效（`mac-m5 managed=False`）。 |
 | 2026-12-28 | `main` 工作树（`v0.13.0` 基线 `5739a18` + BUG-046/047/048 修复，待提交） | TDD 先 RED（4/4 按预期失败）后 GREEN；`npm run typecheck`、`npm run test:security`、`npm test`、`git diff --check`；本机服务重启与隔离 HOME 跨进程真实 CLI 验证 | BUG-046、BUG-047、BUG-048 **Fixed**。新增 `integration/subagent-proposal-recovery.test.ts`（3 例，含双 `StateStore` 同库实例互不清扫、属主存活 PID 保护 + 死 PID 回收、子任务执行期模拟 CLI 子进程拉起新 Service 后仍完成合成并回写消息）与 `unit/fleet-local-label.test.ts`（1 例），均纳入 `SECURITY_TEST_FILES`。`typecheck`、`test:security`、`npm test` 退出码全部 0（0 fail）；全量 `npm test` 亦会运行 `scripts/run-tests.test.mjs` 校验安全清单。 |
 | 2026-12-27 | `phase4b-retire-v2`（提交 `7fdefeb`、`a399941`、`5516392` + 文档收尾，验收批准后从本地 `main@960a28a` 切出并回合本地 `main`） | `npm run clean && npm run build`、`npm run typecheck`、`npm test`、`npm run test:security`；独立只读审查 + 修复；本机重启 `kdk web`(8787) 后零依赖 CDP 真实 Chrome 六大工作区验收 | BUG-044 **Fixed**（BUG-039 三项编辑安全修复持续锁定）。分支全量 **1196 pass / 0 fail / 6 预期跳过**、安全门禁 **939 pass / 0 fail / 5 预期跳过**。迁移完整性审计：15 个集成测试文件 `test/it` 用例数迁移前后**全部零减少**（仅替换内嵌 HTML 断言为 v3/302 断言），仅删 9 个纯旧版脚本字符串/编译单测、2 个 `p27` fake DOM 渲染单测（保留 2 个 `compactTaskView` 后端测试）与纯旧版 `web-ui-modularization.test.ts`（4 个用例）；新增 3 个 P4B 守卫用例（含零 `dangerouslySetInnerHTML`/`innerHTML` 与 `SECURITY_TEST_FILES` 编译文件存在性）。实测 `/legacy` 与 `/legacy/` 302 跳 `/` 不返回旧 HTML、缺 Vite 产物返回 503 构建提示、`/v3` 302 保持，页面零 `/legacy` 链接、Settings 仅 3 标签、工作流与项目为选项卡切换。 |

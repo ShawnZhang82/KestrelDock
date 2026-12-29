@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
@@ -513,7 +513,7 @@ export interface SaveMcpServerInput {
 export class McpClientPool implements McpToolExecutor {
   public readonly configPath: string;
   private readonly connections = new Map<string, PoolEntry>();
-  private readonly connecting = new Map<string, Promise<PoolEntry>>();
+  private readonly serverOps = new Map<string, Promise<unknown>>();
   private readonly semaphores = new Map<string, AsyncSemaphore>();
 
   constructor(configPath: string) {
@@ -767,14 +767,27 @@ export class McpClientPool implements McpToolExecutor {
         this.scheduleIdleTimer(serverId, ttlSeconds);
         return;
       }
-      void this.closeServer(serverId);
+      void this.closeServer(serverId).catch(() => {});
     }, ttlSeconds * 1000);
     // Do not keep short-lived CLI processes alive waiting for idle pool cleanup
     timer.unref();
     entry.idleTimer = timer;
   }
 
+  private runExclusive<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.serverOps.get(id) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    this.serverOps.set(id, next);
+    return next.finally(() => {
+      if (this.serverOps.get(id) === next) this.serverOps.delete(id);
+    });
+  }
+
   private async ensureConnected(server: McpServerConfig): Promise<PoolEntry> {
+    return this.runExclusive(server.id, () => this.ensureConnectedExclusive(server));
+  }
+
+  private async ensureConnectedExclusive(server: McpServerConfig): Promise<PoolEntry> {
     const hash = this.computeConfigHash(server);
     const existing = this.connections.get(server.id);
     if (existing && existing.configHash === hash) {
@@ -782,12 +795,7 @@ export class McpClientPool implements McpToolExecutor {
       return existing;
     }
     if (existing) {
-      await this.closeServer(server.id);
-    }
-
-    const inflightConnect = this.connecting.get(server.id);
-    if (inflightConnect) {
-      return inflightConnect;
+      await this.closeServerInternal(server.id);
     }
 
     const connectPromise = (async (): Promise<PoolEntry> => {
@@ -802,9 +810,10 @@ export class McpClientPool implements McpToolExecutor {
         const args = (server.args ?? []).map((a) => interpolateEnvString(a));
         const cwd = server.cwd ? interpolateEnvString(server.cwd) : undefined;
         const customEnv = interpolateRecord(server.env);
-        const mergedEnv: Record<string, string> = {};
-        for (const [k, v] of Object.entries(process.env)) {
-          if (typeof v === 'string') mergedEnv[k] = v;
+        const mergedEnv: Record<string, string> = { ...getDefaultEnvironment() };
+        for (const k of ['TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'USERPROFILE', 'SYSTEMROOT', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'PATHEXT']) {
+          const val = process.env[k];
+          if (typeof val === 'string') mergedEnv[k] = val;
         }
         if (customEnv) {
           Object.assign(mergedEnv, customEnv);
@@ -868,12 +877,7 @@ export class McpClientPool implements McpToolExecutor {
       }
     })();
 
-    this.connecting.set(server.id, connectPromise);
-    try {
-      return await connectPromise;
-    } finally {
-      this.connecting.delete(server.id);
-    }
+    return await connectPromise;
   }
 
   public async testAndDiscover(id: string): Promise<McpServerTestResult> {
@@ -1060,7 +1064,7 @@ export class McpClientPool implements McpToolExecutor {
     }
   }
 
-  public async closeServer(id: string): Promise<void> {
+  private async closeServerInternal(id: string): Promise<void> {
     const entry = this.connections.get(id);
     if (!entry) return;
     this.connections.delete(id);
@@ -1075,8 +1079,12 @@ export class McpClientPool implements McpToolExecutor {
     }
   }
 
+  public async closeServer(id: string): Promise<void> {
+    return this.runExclusive(id, () => this.closeServerInternal(id));
+  }
+
   public async closeAll(): Promise<void> {
-    const ids = Array.from(this.connections.keys());
+    const ids = Array.from(new Set([...this.connections.keys(), ...this.serverOps.keys()]));
     await Promise.allSettled(ids.map((id) => this.closeServer(id)));
   }
 }

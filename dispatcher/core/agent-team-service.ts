@@ -91,6 +91,7 @@ export interface AgentTeamServiceDeps {
     },
   ) => Promise<{ runId: string; workflowId: string; status: string }>;
   defaultWorkspace: () => string;
+  memberPollTimeoutMs?: number;
   subagentProposalCallbacks?: {
     onParentTurnCompleted: (parentRunId: string, summary: string, originMessageId: number) => void;
   };
@@ -115,9 +116,15 @@ function extractSummaryFromTask(task: ScheduledTaskView): string {
 
 export class AgentTeamService {
   private readonly deps: AgentTeamServiceDeps;
+  private readonly memberPollTimeoutMs: number;
+  private reconcilingPending = false;
 
   constructor(deps: AgentTeamServiceDeps) {
     this.deps = deps;
+    this.memberPollTimeoutMs =
+      typeof deps.memberPollTimeoutMs === 'number' && deps.memberPollTimeoutMs > 0
+        ? deps.memberPollTimeoutMs
+        : MEMBER_POLL_TIMEOUT_MS;
   }
 
   // ---- Team CRUD ----
@@ -219,7 +226,7 @@ export class AgentTeamService {
       },
     );
 
-    const deadline = Date.now() + MEMBER_POLL_TIMEOUT_MS;
+    const deadline = Date.now() + this.memberPollTimeoutMs;
     while (!TERMINAL_TASK_STATUSES.has(res.status as never) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 800));
       const refreshed = await this.deps.getTaskAsync(res.run_id, auditContext);
@@ -767,13 +774,62 @@ export class AgentTeamService {
   public listChatThreads(
     tenantId?: string,
     limit = 50,
-    options?: { includeArchived?: boolean; archivedOnly?: boolean },
+    options?: { includeArchived?: boolean; archivedOnly?: boolean; offset?: number },
   ): AgentChatThreadSummary[] {
     return this.deps.stateStore.listChatThreads(tenantId, limit, options);
   }
 
-  public listChatMessages(threadId: string, tenantId?: string, limit = 100): AgentChatMessageRecord[] {
-    return this.deps.stateStore.listChatMessages(threadId, { tenantId, limit });
+  public listChatMessages(threadId: string, tenantId?: string, limit = 200, beforeId?: number): AgentChatMessageRecord[] {
+    return this.deps.stateStore.listChatMessages(threadId, { tenantId, limit, ...(beforeId ? { beforeId } : {}) });
+  }
+
+  public async reconcilePendingChatMessages(threadId?: string): Promise<number> {
+    if (this.reconcilingPending) return 0;
+    this.reconcilingPending = true;
+    let updated = 0;
+    try {
+      const pending = this.deps.stateStore.listPendingCompletionChatMessages(100, threadId);
+      for (const msg of pending) {
+        const taskRunId = typeof msg.metadata?.['taskRunId'] === 'string' ? String(msg.metadata['taskRunId']) : '';
+        if (!taskRunId) continue;
+        let view: ScheduledTaskView | null = null;
+        try {
+          view = await this.deps.getTaskAsync(taskRunId, msg.tenantId ? { tenantId: msg.tenantId } : undefined);
+        } catch { view = null; }
+        if (!view) {
+          const local = this.deps.stateStore.getTask?.(taskRunId);
+          if (local) {
+            view = {
+              run_id: local.runId,
+              status: local.status,
+              summary: local.summary,
+              result: local.resultJson ? JSON.parse(local.resultJson) : null,
+              error: local.errorMessage ? { code: local.errorCode ?? 'error', message: local.errorMessage } : undefined,
+            } as unknown as ScheduledTaskView;
+          }
+        }
+        if (!view || !TERMINAL_TASK_STATUSES.has(view.status as never)) continue;
+        const finalContent = extractSummaryFromTask(view);
+        const saved = this.deps.stateStore.updateChatMessageContent(msg.id, {
+          content: finalContent,
+          metadata: {
+            ...msg.metadata,
+            status: view.status,
+            result: view.result ?? null,
+            pendingTaskCompletion: false,
+          },
+        });
+        if (saved) {
+          updated += 1;
+          try {
+            this.deps.subagentProposalCallbacks?.onParentTurnCompleted(taskRunId, finalContent, msg.id);
+          } catch { /* proposal linkage is non-fatal */ }
+        }
+      }
+    } finally {
+      this.reconcilingPending = false;
+    }
+    return updated;
   }
 
   public deleteChatThread(threadId: string, tenantId?: string): boolean {
@@ -1035,6 +1091,24 @@ export class AgentTeamService {
           ? { delegationAllowedSubagents: [...resolved.allowedSubagents] }
           : {}),
       });
+      if (!TERMINAL_TASK_STATUSES.has(task.status as never)) {
+        const pendingAssistantMessage = this.deps.stateStore.appendChatMessage({
+          threadId,
+          targetKind: 'agent',
+          targetId,
+          senderRole: 'assistant',
+          senderLabel: resolved.agentId ?? resolved.roleId,
+          content: `Task ${task.run_id} is still running in the background; the final result will appear here automatically when it finishes.`,
+          metadata: {
+            taskRunId: task.run_id,
+            status: task.status,
+            pendingTaskCompletion: true,
+          },
+          tenantId: input.tenantId ?? null,
+        });
+        return { threadId, userMessage, assistantMessage: pendingAssistantMessage, task, child_runs: [] };
+      }
+
       let replyText = extractSummaryFromTask(task);
       if (task.status === 'succeeded' && resolved.memoryNamespace) {
         this.consolidateAgentMemory({
@@ -1121,21 +1195,30 @@ export class AgentTeamService {
       });
       const opsConsultItems: Array<{ childRunId: string; status: string; summary: string; question: string }> = [];
       try {
-        for (const ev of this.deps.stateStore.getEvents(task.run_id, 300)) {
-          if (ev.eventType !== OPS_CONSULT_EVENT) continue;
-          const childRunId = typeof ev.payload['childRunId'] === 'string' ? ev.payload['childRunId'] : '';
-          const summary = typeof ev.payload['summary'] === 'string' ? ev.payload['summary'] : '';
-          if (!childRunId || !summary) continue;
-          opsConsultItems.push({
-            childRunId,
-            status: typeof ev.payload['status'] === 'string' ? ev.payload['status'] : 'succeeded',
-            summary,
-            question: typeof ev.payload['question'] === 'string' ? ev.payload['question'] : message,
-          });
+        let afterId = 0;
+        for (let page = 0; page < 20; page++) {
+          const batch = this.deps.stateStore.getEvents(task.run_id, 500, afterId);
+          for (const ev of batch) {
+            if (ev.eventType !== OPS_CONSULT_EVENT) continue;
+            const childRunId = typeof ev.payload['childRunId'] === 'string' ? ev.payload['childRunId'] : '';
+            const summary = typeof ev.payload['summary'] === 'string' ? ev.payload['summary'] : '';
+            if (!childRunId || !summary) continue;
+            opsConsultItems.push({
+              childRunId,
+              status: typeof ev.payload['status'] === 'string' ? ev.payload['status'] : 'succeeded',
+              summary,
+              question: typeof ev.payload['question'] === 'string' ? ev.payload['question'] : message,
+            });
+          }
+          if (batch.length < 500) break;
+          afterId = batch[batch.length - 1]!.id;
         }
       } catch { /* best-effort ops consult lookup */ }
+      const generalSummaryBeforeHandoff = replyText;
       if (opsConsultItems.length > 0) {
-        replyText = '已请运维管家协助处理，运维管家的回复如下：';
+        replyText = /[\u3400-\u9fff]/.test(input.message)
+          ? '已请运维管家协助处理，运维管家的回复如下：'
+          : 'I consulted the Ops Specialist. Here is their response:';
       }
 
       const assistantMessage = this.deps.stateStore.appendChatMessage({
@@ -1152,6 +1235,9 @@ export class AgentTeamService {
           ...(linkedWorkflows.length > 0 ? { linkedWorkflows } : {}),
           childRuns,
           ...(opsConsultItems.length > 0 ? { opsConsulted: true } : {}),
+          ...(opsConsultItems.length > 0 && generalSummaryBeforeHandoff !== replyText
+            ? { generalSummary: generalSummaryBeforeHandoff }
+            : {}),
         },
         tenantId: input.tenantId ?? null,
       });

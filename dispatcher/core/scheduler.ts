@@ -130,7 +130,7 @@ export class TaskScheduler {
     const previous = this.roleConcurrencyOverrides.get(roleKey) ?? null;
     if (limit === null) this.roleConcurrencyOverrides.delete(roleKey);
     else this.roleConcurrencyOverrides.set(roleKey, limit);
-    void this.pump();
+    void this.pump().catch(() => {});
     return previous;
   }
 
@@ -219,7 +219,7 @@ export class TaskScheduler {
 
     this.queue.push(job);
     const pos = this.queue.length;
-    void this.pump();
+    void this.pump().catch(() => {});
     return pos;
   }
 
@@ -405,7 +405,7 @@ export class TaskScheduler {
       this.pumping = false;
       if (this.pumpRequested) {
         this.pumpRequested = false;
-        void this.pump();
+        void this.pump().catch(() => {});
       }
     }
   }
@@ -435,12 +435,8 @@ export class TaskScheduler {
     }, job.timeoutMs);
     timeoutTimer.unref();
 
-    void job
-      .execute(controller.signal)
-      .catch(() => {
-        // Error handling is owned by Dispatcher.runJob
-      })
-      .finally(() => {
+    const settle = () => {
+      try {
         clearTimeout(timeoutTimer);
         this.activeControllers.delete(job.runId);
         if (roleKey) {
@@ -450,7 +446,14 @@ export class TaskScheduler {
         }
         if (job.kind === 'model') this.activeModel = Math.max(0, this.activeModel - 1);
         else this.activeTool = Math.max(0, this.activeTool - 1);
-        void this.pump();
-      });
+        void this.pump().catch(() => {});
+      } catch { /* scheduler cleanup is best-effort */ }
+    };
+    void job
+      .execute(controller.signal)
+      .catch(() => {
+        // Error handling is owned by Dispatcher.runJob
+      })
+      .then(settle, settle);
   }
 }

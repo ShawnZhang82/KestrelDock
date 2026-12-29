@@ -208,25 +208,28 @@ export class SubagentProposalService {
     const selectedSet = opts.selectedItemIds ? new Set(opts.selectedItemIds) : null;
     const job = this.executeApproved(claim.proposal, decision, selectedSet)
       .catch(async (err: unknown) => {
-        const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 600);
-        this.deps.stateStore.finishSubagentProposal(proposalId, 'failed', msg);
-        const latest = this.deps.stateStore.getSubagentProposal(proposalId);
-        if (latest?.threadId) {
-          this.deps.stateStore.appendChatMessage({
-            threadId: latest.threadId,
-            targetKind: 'agent',
-            targetId: latest.parentAgentId ?? latest.parentRole,
-            senderRole: 'assistant',
-            senderLabel: latest.parentAgentId ?? latest.parentRole,
-            content: `子代理执行流程未能完成：${msg}`,
-            metadata: { proposalId, subagentError: true },
-            tenantId: latest.tenantId ?? null,
-          });
-        }
+        try {
+          const msg = redactSensitiveText(err instanceof Error ? err.message : String(err)).slice(0, 600);
+          this.deps.stateStore.finishSubagentProposal(proposalId, 'failed', msg);
+          const latest = this.deps.stateStore.getSubagentProposal(proposalId);
+          if (latest?.threadId) {
+            this.deps.stateStore.appendChatMessage({
+              threadId: latest.threadId,
+              targetKind: 'agent',
+              targetId: latest.parentAgentId ?? latest.parentRole,
+              senderRole: 'assistant',
+              senderLabel: latest.parentAgentId ?? latest.parentRole,
+              content: `子代理执行流程未能完成：${msg}`,
+              metadata: { proposalId, subagentError: true },
+              tenantId: latest.tenantId ?? null,
+            });
+          }
+        } catch { /* persistence failure inside catch handler must never escape */ }
       })
-      .finally(() => {
-        this.inflight.delete(proposalId);
-      });
+      .then(
+        () => { this.inflight.delete(proposalId); },
+        () => { this.inflight.delete(proposalId); },
+      );
     this.inflight.set(proposalId, job);
 
     const current = this.deps.stateStore.getSubagentProposal(proposalId) ?? claim.proposal;
@@ -236,7 +239,15 @@ export class SubagentProposalService {
   public async waitForIdle(proposalId: string, timeoutMs = 20_000): Promise<void> {
     const p = this.inflight.get(proposalId);
     if (!p) return;
-    await Promise.race([p, new Promise<void>((r) => setTimeout(r, timeoutMs))]);
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, timeoutMs);
+      timer.unref();
+      void p.then(done, done);
+      function done() {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
   }
 
   private async waitTaskTerminal(runId: string, timeoutMs: number) {

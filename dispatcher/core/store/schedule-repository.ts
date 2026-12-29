@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { redactSensitiveText } from '../secret-hygiene.js';
+import { normalizeLimit } from './sqlite-helpers.js';
 
 export type ScheduleTargetKind = 'agent' | 'workflow';
 export type ScheduleTriggerKind = 'cron' | 'interval' | 'event';
@@ -461,7 +462,7 @@ export class ScheduleRepository {
       params.push(filter.eventType);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const limit = Math.max(1, Math.min(500, Math.round(filter.limit ?? 200)));
+    const limit = normalizeLimit(filter.limit, 200, 500);
     params.push(limit);
     const rows = this.db
       .prepare(`SELECT * FROM agent_schedules ${where} ORDER BY updated_at DESC, schedule_id ASC LIMIT ?`)
@@ -481,7 +482,7 @@ export class ScheduleRepository {
          ORDER BY next_run_at ASC
          LIMIT ?`,
       )
-      .all(nowIso, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+      .all(nowIso, normalizeLimit(limit, 50, 200)) as Array<Record<string, unknown>>;
     return rows.map((row) => this.mapScheduleRow(row));
   }
 
@@ -700,7 +701,7 @@ export class ScheduleRepository {
     scheduleId: string,
     options: { tenantId?: string; limit?: number } = {},
   ): AgentScheduleRunRecord[] {
-    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 50)));
+    const limit = normalizeLimit(options.limit, 50, 200);
     const rows =
       options.tenantId !== undefined
         ? (this.db
@@ -902,7 +903,7 @@ export class ScheduleRepository {
       conditions.push('tenant_scope = ?');
       params.push(options.tenantId);
     }
-    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 100)));
+    const limit = normalizeLimit(options.limit, 100, 200);
     params.push(limit);
     const rows = this.db
       .prepare(

@@ -15,6 +15,7 @@ import type {
   WorkflowStageExecutionStateRecord,
 } from '../workflow-platform-hook.js';
 import { MAX_WORKFLOW_BLACKBOARD_BYTES } from '../workflow-platform-hook.js';
+import { normalizeLimit } from './sqlite-helpers.js';
 
 export class WorkflowRepository {
   private readonly db: DatabaseSync;
@@ -211,7 +212,7 @@ export class WorkflowRepository {
     limit = 100,
     afterId = 0,
   ): WorkflowCatalogAuditEventRecord[] {
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeLimit = normalizeLimit(limit, 50, 500);
     const rows = this.db
       .prepare(
         `SELECT * FROM workflow_catalog_events
@@ -502,12 +503,51 @@ export class WorkflowRepository {
       clauses.push('chat_thread_id = ?');
       params.push(filter.chatThreadId);
     }
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 50)));
+    const safeLimit = normalizeLimit(filter.limit, 50, 500);
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db
       .prepare(`SELECT * FROM workflow_runs ${where} ORDER BY created_at DESC, run_id DESC LIMIT ?`)
       .all(...params, safeLimit) as unknown as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapWorkflowRunRow(r));
+  }
+
+  public listWorkflowRunIdsByStatus(
+    filter: {
+      workflowId?: string;
+      sessionId?: string;
+      chatThreadId?: string;
+      pinnedVersion?: string;
+      tenantId?: string;
+    },
+    statuses: readonly string[],
+  ): string[] {
+    if (statuses.length === 0) return [];
+    const clauses: string[] = [`status IN (${statuses.map(() => '?').join(', ')})`];
+    const params: string[] = [...statuses];
+    if (filter.workflowId !== undefined) { clauses.push('workflow_id = ?'); params.push(filter.workflowId); }
+    if (filter.sessionId !== undefined) { clauses.push('session_id = ?'); params.push(filter.sessionId); }
+    if (filter.chatThreadId !== undefined) { clauses.push('chat_thread_id = ?'); params.push(filter.chatThreadId); }
+    if (filter.pinnedVersion !== undefined) { clauses.push('pinned_version = ?'); params.push(filter.pinnedVersion); }
+    if (filter.tenantId !== undefined) { clauses.push('tenant_id = ?'); params.push(filter.tenantId); }
+    const rows = this.db
+      .prepare(`SELECT run_id FROM workflow_runs WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC, run_id DESC`)
+      .all(...params) as unknown as Array<{ run_id: string }>;
+    return rows.map((r) => String(r.run_id));
+  }
+
+  public countWorkflowRuns(
+    filter: { workflowId?: string; sessionId?: string; chatThreadId?: string } = {},
+  ): number {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.workflowId !== undefined) { clauses.push('workflow_id = ?'); params.push(filter.workflowId); }
+    if (filter.sessionId !== undefined) { clauses.push('session_id = ?'); params.push(filter.sessionId); }
+    if (filter.chatThreadId !== undefined) { clauses.push('chat_thread_id = ?'); params.push(filter.chatThreadId); }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM workflow_runs ${where}`)
+      .get(...params) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
   }
 
   public appendWorkflowRunEvent(
@@ -531,7 +571,7 @@ export class WorkflowRepository {
     limit = 100,
     afterId = 0,
   ): WorkflowRunEventRecord[] {
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeLimit = normalizeLimit(limit, 50, 500);
     const rows = this.db
       .prepare(
         'SELECT * FROM workflow_run_events WHERE run_id = ? AND id > ? ORDER BY id ASC LIMIT ?',
@@ -670,7 +710,7 @@ export class WorkflowRepository {
       clauses.push('tenant_id = ?');
       params.push(filter.tenantId);
     }
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 200)));
+    const safeLimit = normalizeLimit(filter.limit, 200, 500);
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db
       .prepare(`SELECT * FROM workflow_artifacts ${where} ORDER BY created_at ASC, artifact_id ASC LIMIT ?`)

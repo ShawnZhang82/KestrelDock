@@ -3,6 +3,7 @@ import { api, type NodeSummary, type WorkflowCatalogSummary } from '../../lib/ap
 import { resolveWorkflowRunVersion } from './workflow-actions';
 import { bumpPatchSemver, collectRecordTables } from './workflow-model';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
+import { JsonViewer } from '../../components/JsonViewer';
 
 interface WorkflowFleetPanelProps {
   zh: boolean;
@@ -16,7 +17,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
   const [syncDryRun, setSyncDryRun] = useState(true);
-  const [syncResult, setSyncResult] = useState<string | null>(null);
+  const [syncResult, setSyncResult] = useState<unknown>(null);
 
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [srcNode, setSrcNode] = useState('');
@@ -29,7 +30,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
   const [nextVer, setNextVer] = useState('');
   const [doPublish, setDoPublish] = useState(false);
   const [pinSha, setPinSha] = useState(true);
-  const [pullResult, setPullResult] = useState<string | null>(null);
+  const [pullResult, setPullResult] = useState<unknown>(null);
 
   useEffect(() => {
     api.getNodes()
@@ -71,7 +72,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
     setNotice(null);
     try {
       const res = await api.syncWorkflowTools(wfId, { ...(version ? { version } : {}), dry_run: syncDryRun });
-      setSyncResult(JSON.stringify(res, null, 2).slice(0, 8000));
+      setSyncResult(res);
       setNotice({ tone: 'ok', text: syncDryRun ? (zh ? '工具同步预览（dry_run）完成，未写入节点' : 'Dry-run preview complete') : (zh ? '工具同步已执行' : 'Tools synced') });
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
@@ -104,7 +105,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
           : {}),
       };
       const res = await api.pullWorkflowTool(body);
-      setPullResult(JSON.stringify(res, null, 2).slice(0, 8000));
+      setPullResult(res);
       setNotice({ tone: 'ok', text: pullDryRun ? (zh ? '工具拉取预览完成（dry_run）' : 'Tool pull dry-run complete') : (zh ? '工具拉取完成' : 'Tool pulled') });
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
@@ -146,7 +147,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
             {tables.map((t) => <FleetTable key={t.title} title={t.title} rows={t.rows} />)}
             <details>
               <summary style={{ cursor: 'pointer', fontSize: '12px' }}>原始 JSON</summary>
-              <pre style={{ fontSize: '11.5px', maxHeight: '260px', overflow: 'auto' }}>{JSON.stringify(readiness, null, 2).slice(0, 12000)}</pre>
+              <JsonViewer value={readiness} zh={zh} maxHeight={280} />
             </details>
           </div>
         ) : (
@@ -165,7 +166,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '8px' }}>
           <button type="button" class="pill-btn primary" disabled={busy || !wfId} onClick={() => void runSync()}>{zh ? '执行工具同步' : 'Sync Tools'}</button>
         </div>
-        {syncResult && <pre style={{ fontSize: '11.5px', maxHeight: '240px', overflow: 'auto', marginTop: '8px' }}>{syncResult}</pre>}
+        {syncResult !== null && syncResult !== undefined && <JsonViewer value={syncResult} zh={zh} maxHeight={260} />}
       </div>
 
       <div class="inline-card">
@@ -217,7 +218,7 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '8px' }}>
           <button type="button" class="pill-btn primary" disabled={busy || !srcNode.trim() || !toolName.trim()} onClick={() => void runPull()}>{zh ? '拉取工具' : 'Pull Tool'}</button>
         </div>
-        {pullResult && <pre style={{ fontSize: '11.5px', maxHeight: '240px', overflow: 'auto', marginTop: '8px' }}>{pullResult}</pre>}
+        {pullResult !== null && pullResult !== undefined && <JsonViewer value={pullResult} zh={zh} maxHeight={260} />}
       </div>
     </div>
   );

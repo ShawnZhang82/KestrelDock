@@ -3,6 +3,7 @@ import { api, type NodeSummary, type ReleaseCheckResult, type StatusSnapshot, ty
 import { buildUpgradeBody } from '../fleet-models';
 import { CapabilityMatchCard } from './CapabilityMatchCard';
 import { PaginatedItems, PaginationControls, usePagination } from '../../../components/PaginationBar';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -10,15 +11,6 @@ function rec(v: unknown): Record<string, unknown> {
 
 function str(v: unknown, fallback = '—'): string {
   return typeof v === 'string' && v ? v : v !== undefined && v !== null ? String(v) : fallback;
-}
-
-function JsonPre({ value, max = 9000 }: { value: unknown; max?: number }) {
-  const text = JSON.stringify(value, null, 2) ?? '';
-  return (
-    <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11px', maxHeight: '320px', overflowY: 'auto', background: 'var(--bg-canvas)', padding: '8px', borderRadius: '6px' }}>
-      {text.length > max ? `${text.slice(0, max)}\n… (截断显示)` : text}
-    </pre>
-  );
 }
 
 export function UpgradeSyncSection({
@@ -245,7 +237,7 @@ export function UpgradeSyncSection({
                 <PaginationControls p={planPg} />
               </div>
             )}
-            <details style={{ marginTop: '6px' }}><summary style={{ cursor: 'pointer', fontSize: '11.5px' }}>原始演练 JSON</summary><JsonPre value={dryPlan} /></details>
+            <details style={{ marginTop: '6px' }}><summary style={{ cursor: 'pointer', fontSize: '11.5px' }}>原始演练 JSON</summary><JsonViewer value={dryPlan} zh={zh} /></details>
           </div>
         )}
 
@@ -281,7 +273,7 @@ export function UpgradeSyncSection({
             <div style={{ fontSize: '12px' }}>
               <span class={`status-chip ${verifyData['ok'] ? 'ok' : 'warn'}`}>{verifyData['ok'] ? 'OK' : '需关注'}</span>
               <span style={{ marginLeft: '6px' }}>healthy {String(verifyData['healthy_count'] ?? '—')} / unhealthy {String(verifyData['unhealthy_count'] ?? '—')}</span>
-              <JsonPre value={verifyData} />
+              <JsonViewer value={verifyData} zh={zh} />
             </div>
           )}
         </div>
@@ -298,7 +290,7 @@ export function UpgradeSyncSection({
           {syncPlan && (
             <div style={{ fontSize: '12px' }}>
               <div>ref: <span class="mono">{str(syncPlan['ref'], syncRef)}</span> · 可同步 {Array.isArray(syncPlan['targets']) ? syncPlan['targets'].length : 0} · 跳过 {Array.isArray(syncPlan['skipped']) ? syncPlan['skipped'].length : 0}</div>
-              <JsonPre value={syncData} />
+              <JsonViewer value={syncData} zh={zh} />
             </div>
           )}
         </div>
@@ -311,8 +303,8 @@ export function UpgradeSyncSection({
           <button type="button" class="pill-btn" onClick={() => void api.getCapabilitySnapshot(snapNodeId.trim() || undefined).then(setLocalSnap).catch((e) => notify('err', String(e)))}>查询本地/指定节点快照</button>
           <button type="button" class="pill-btn" onClick={() => void api.getFederatedCapabilities(25).then(setFedCaps).catch((e) => notify('err', String(e)))}>查询联邦能力快照</button>
         </div>
-        {localSnap && <JsonPre value={localSnap} max={5000} />}
-        {fedCaps && <JsonPre value={fedCaps} max={5000} />}
+        {localSnap && <JsonViewer value={localSnap} zh={zh} />}
+        {fedCaps && <JsonViewer value={fedCaps} zh={zh} />}
       </div>
 
       <CapabilityMatchCard zh={zh} />

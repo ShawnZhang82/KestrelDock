@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { redactSensitiveJson, redactSensitiveText } from '../secret-hygiene.js';
+import { normalizeLimit } from './sqlite-helpers.js';
 
 export type SubagentProposalStatus = 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
 export type SubagentProposalDecision = 'approve' | 'inline' | 'cancel';
@@ -164,7 +165,7 @@ export class SubagentProposalRepository {
   public list(
     options: { threadId?: string; parentRunId?: string; tenantId?: string; status?: SubagentProposalStatus; limit?: number } = {},
   ): SubagentProposalRecord[] {
-    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 50)));
+    const limit = normalizeLimit(options.limit, 50, 200);
     const clauses: string[] = [];
     const params: Array<string | number> = [];
     if (options.threadId !== undefined) {

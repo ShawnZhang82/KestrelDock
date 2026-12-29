@@ -67,7 +67,7 @@ import {
 } from '../schema-validator.js';
 import { redactSensitiveJson, redactSensitiveText } from '../secret-hygiene.js';
 import type { ArtifactChunk, StateStore } from '../state-store.js';
-import { classifyTaskFailure, computeRetryBackoffMs } from '../task-recovery.js';
+import { classifyTaskFailure, computeRetryBackoffMs, isTaskRetryIdempotent } from '../task-recovery.js';
 import {
   deriveTenantIdFromPrincipal,
   getTenantFilterForPrincipal,
@@ -2157,6 +2157,7 @@ export class TaskExecutionEngine {
     const effectiveAdapterName = resolvedWorker?.adapterName ?? role.adapter;
     const taskStart = Date.now();
     const existingTask = this.stateStore.getTask(runId);
+    if (!existingTask || TERMINAL_TASK_STATUSES.has(existingTask.status)) return;
     const createdMs = existingTask ? Date.parse(existingTask.createdAt) : taskStart;
     const queueMs = Math.max(0, taskStart - createdMs);
 
@@ -2614,6 +2615,7 @@ export class TaskExecutionEngine {
                           content: m.content,
                         })),
                       appendParentEvent: (et, pl) => { this.stateStore.appendEvent(runId, et, pl); },
+                      cancelTask: (id) => this.cancelTask(id),
                     },
                     { question: input.question, signal },
                   ),
@@ -3176,12 +3178,13 @@ export class TaskExecutionEngine {
       }
       const currentAttempt = currentTask?.attempts ?? 1;
       const maxRetries = currentTask?.maxRetries ?? role.max_retries;
+      const effectiveRetryIdempotent = isTaskRetryIdempotent(role.idempotent, request.inputs?.['tool']);
       const classification = classifyTaskFailure({
         errorCode,
         cancelled: isCancelled,
         timedOut,
         policyViolation: err instanceof PolicyViolationError,
-        idempotent: role.idempotent,
+        idempotent: effectiveRetryIdempotent,
         attempt: currentAttempt,
         maxRetries,
         dispatcherClosed: this.isClosed(),
@@ -3189,7 +3192,7 @@ export class TaskExecutionEngine {
       this.stateStore.appendEvent(runId, 'failure_classified', {
         attempt: currentAttempt,
         maxRetries,
-        idempotent: role.idempotent,
+        idempotent: effectiveRetryIdempotent,
         errorCode,
         decision: classification.decision,
         reasonCode: classification.reasonCode,
@@ -3356,7 +3359,7 @@ export class TaskExecutionEngine {
     if (this.retryTimers.has(params.runId)) return currentTask.status === 'retry_wait';
     if (!['preparing', 'running', 'validating'].includes(currentTask.status)) return false;
     const maxRetries = currentTask.maxRetries;
-    if (!params.role.idempotent || maxRetries <= 0) return false;
+    if (!isTaskRetryIdempotent(params.role.idempotent, params.request.inputs?.['tool']) || maxRetries <= 0) return false;
     if (params.attempt > maxRetries) return false;
 
     const backoffMs = computeRetryBackoffMs(this.config.dispatcher.retryBaseDelayMs, params.attempt);
@@ -3444,6 +3447,7 @@ export class TaskExecutionEngine {
           this.scheduler.notifyTerminal(params.runId, 'failed');
         });
     }, backoffMs);
+    timer.unref();
     this.retryTimers.set(params.runId, timer);
     return true;
   }

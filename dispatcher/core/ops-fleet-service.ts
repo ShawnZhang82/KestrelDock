@@ -349,11 +349,31 @@ function snapshotNodeEntry(
   const dep = resolveNodeDeploymentInfo(host, id, info);
   const online = is_hub || probe?.['online'] === true;
   const failure = failures[id];
-  const offlineSeconds =
-    !is_hub && !online && failure && failure.count > 0
-      ? Math.max(0, Math.floor((nowMs - failure.since_ms) / 1000))
-      : 0;
   const circuit = probe?.['circuit'] as Record<string, unknown> | undefined;
+  const health = probe?.['health'] as Record<string, unknown> | undefined;
+
+  let offlineSeconds = 0;
+  let consecutiveFailures = 0;
+  if (!is_hub && !online) {
+    const preflightCount = failure && typeof failure.count === 'number' && Number.isFinite(failure.count) ? failure.count : 0;
+    const circuitCount =
+      circuit && typeof circuit['consecutiveFailures'] === 'number' && Number.isFinite(circuit['consecutiveFailures'])
+        ? Number(circuit['consecutiveFailures'])
+        : 0;
+    // Snapshot itself just observed a failed probe, so consecutive failures can never honestly be 0.
+    consecutiveFailures = Math.max(1, preflightCount, circuitCount);
+
+    if (failure && typeof failure.since_ms === 'number' && Number.isFinite(failure.since_ms) && failure.since_ms > 0) {
+      offlineSeconds = Math.max(0, Math.floor((nowMs - failure.since_ms) / 1000));
+    } else {
+      const lastSeenRaw = health?.['last_seen_at'];
+      const lastSeenMs = typeof lastSeenRaw === 'string' ? Date.parse(lastSeenRaw) : Number.NaN;
+      if (Number.isFinite(lastSeenMs) && lastSeenMs > 0 && lastSeenMs < nowMs) {
+        offlineSeconds = Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000));
+      }
+    }
+  }
+
   const latency = probe?.['latencyMs'];
   return {
     id,
@@ -372,7 +392,7 @@ function snapshotNodeEntry(
     deploy_enabled: dep.deploy_enabled,
     is_hub,
     offline_seconds: offlineSeconds,
-    consecutive_probe_failures: !is_hub && !online && failure ? failure.count : 0,
+    consecutive_probe_failures: consecutiveFailures,
   };
 }
 
@@ -448,10 +468,16 @@ export async function buildHubAuthoritativeFleetSnapshot(
     ? {
         action_kind: 'restart_managed_node_service' as const,
         target_node_id: firstOffender.id,
+        channel: 'http_self_restart',
         params: {
           offline_seconds: firstOffender.offline_seconds,
           consecutive_probe_failures: firstOffender.consecutive_probe_failures,
         },
+        hint:
+          'HTTP 自愈重启要求目标节点自身 HTTP 服务仍可达；若目标休眠/关机或 Tailscale 网络不可达，需先恢复电源与网络，HTTP /ops/restart 无法送达。' +
+          (firstOffender.offline_seconds < 180 || firstOffender.consecutive_probe_failures < 3
+            ? ' 当前观测离线时长/连续失败次数低于自治阈值，请确认后再决定是否人工批准。'
+            : ''),
       }
     : { action_kind: 'none' as const, target_node_id: null, params: {} };
   const fleetSignature =

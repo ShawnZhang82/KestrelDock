@@ -10,6 +10,7 @@ import {
 import { PaginationControls, usePagination } from '../../../components/PaginationBar';
 import { statusLabel, statusTone } from '../../../lib/labels';
 import { WorkbenchSection } from '../../../components/WorkbenchLayout';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 function fmtTs(iso?: string): string {
   if (!iso) return '—';
@@ -316,7 +317,7 @@ export function MetricsSection({ zh }: { zh: boolean }) {
               </div>
               <details>
                 <summary style={{ cursor: 'pointer', color: 'var(--accent)', fontSize: '12px' }}>{zh ? '查看样本数据明细' : 'View sample payload'}</summary>
-                <pre class="mono" style={{ whiteSpace: 'pre-wrap', fontSize: '11px', maxHeight: '240px', overflowY: 'auto' }}>{JSON.stringify(history.samples.slice(0, 30), null, 2)}</pre>
+                <JsonViewer value={history.samples.slice(0, 30)} zh={zh} title={zh ? '指标样本 JSON' : 'Metric samples JSON'} maxHeight={280} />
               </details>
             </div>
           )}

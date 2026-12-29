@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type AgentMemoryEntry } from '../../lib/api';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
+import { JsonViewer } from '../../components/JsonViewer';
 
 interface MemoryPanelProps {
   namespace: string;
@@ -123,12 +124,18 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
       </div>
       {pg.rows.map((m) => (
         <div key={m.entryKey} class="node-health-row">
-          <div style={{ minWidth: 0 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <span class="mono" style={{ fontWeight: 600 }}>{m.entryKey}</span>
             <span class="status-chip" style={{ marginLeft: '6px' }}>{m.kind}</span>
             <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', wordBreak: 'break-word' }}>
-              {m.summary || JSON.stringify(m.value).slice(0, 160)}
+              {m.summary || (typeof m.value === 'string' ? m.value.slice(0, 160) : JSON.stringify(m.value).slice(0, 160))}
             </div>
+            {m.value !== undefined && m.value !== null && (
+              <details style={{ marginTop: '4px' }}>
+                <summary style={{ cursor: 'pointer', fontSize: '11.5px', color: 'var(--accent)' }}>{zh ? '查看结构化值' : 'View structured value'}</summary>
+                <JsonViewer value={m.value} zh={zh} compact defaultDepth={1} maxHeight={200} />
+              </details>
+            )}
           </div>
           <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => void removeEntry(m.entryKey)}>✕</button>
         </div>

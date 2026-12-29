@@ -1074,6 +1074,9 @@ export interface ChatMessageItem {
     linkedWorkflows?: LinkedWorkflowRef[];
     teamRunId?: string;
     childRuns?: ChatMessageItem['child_runs'];
+    taskRunId?: string;
+    pendingTaskCompletion?: boolean;
+    generalSummary?: string;
   };
   linkedWorkflows?: LinkedWorkflowRef[];
   child_runs?: Array<{
@@ -1168,7 +1171,12 @@ export const api = {
   getAgentConfig: (id: string) => apiJson<{ agent: AgentConfigDetail }>(`/api/agents/${encodeURIComponent(id)}`),
   getTeams: () => apiJson<{ teams?: TeamSummary[] }>('/api/teams'),
   getProjects: () => apiJson<{ projects?: ProjectSummary[] }>('/api/projects'),
-  getTasks: () => apiJson<{ tasks?: TaskSummary[] }>('/api/tasks?limit=40'),
+  getTasks: (opts?: { limit?: number; approvalStatus?: string; status?: string }) => {
+    const params = new URLSearchParams({ limit: String(opts?.limit ?? 40) });
+    if (opts?.approvalStatus) params.set('approval_status', opts.approvalStatus);
+    if (opts?.status) params.set('status', opts.status);
+    return apiJson<{ tasks?: TaskSummary[] }>(`/api/tasks?${params.toString()}`);
+  },
   getTaskDiff: (runId: string) =>
     apiJson<{ diff?: string; changed_files?: string[]; patch?: string; summary?: string }>(
       `/api/tasks/${encodeURIComponent(runId)}/diff`,
@@ -1877,15 +1885,24 @@ export const api = {
       body: JSON.stringify({ ...body, title: body.title ?? body.name }),
     }),
 
-  getChatThreads: (mode?: 'active' | 'archived') =>
-    apiJson<{ threads?: ChatThreadSummary[] }>(mode === 'archived' ? '/api/agent-chat/threads?archived=only&limit=200' : '/api/agent-chat/threads?limit=200'),
+  getChatThreads: (mode?: 'active' | 'archived', opts?: { limit?: number; offset?: number }) => {
+    const params = new URLSearchParams({ limit: String(opts?.limit ?? 200) });
+    if (mode === 'archived') params.set('archived', 'only');
+    if (opts?.offset !== undefined) params.set('offset', String(opts.offset));
+    return apiJson<{ threads?: ChatThreadSummary[] }>(`/api/agent-chat/threads?${params.toString()}`);
+  },
   updateChatThread: (threadId: string, body: { title?: string; archived?: boolean; project_id?: string | null }) =>
     apiJson<{ thread: ChatThreadSummary }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`, {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
-  getChatMessages: (threadId: string) =>
-    apiJson<{ messages?: ChatMessageItem[] }>(`/api/agent-chat/threads/${encodeURIComponent(threadId)}`),
+  getChatMessages: (threadId: string, opts?: { limit?: number; beforeId?: number }) => {
+    const params = new URLSearchParams({ limit: String(opts?.limit ?? 200) });
+    if (opts?.beforeId !== undefined) params.set('before_id', String(opts.beforeId));
+    return apiJson<{ messages?: ChatMessageItem[]; hasMore?: boolean; nextBeforeId?: number | null }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}?${params.toString()}`,
+    );
+  },
   deleteChatThread: (threadId: string, options?: { mode?: 'chat_only' | 'cleanup' | 'all' }) => {
     const params = new URLSearchParams();
     if (options?.mode) params.set('mode', options.mode);

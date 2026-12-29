@@ -163,13 +163,12 @@ export class ChatSessionSyncService {
         if (!TERMINAL_TASK_STATUSES.has(t.status as never)) blockers.push({ code: 'active_task', runId: t.runId });
         if (t.approvalStatus === 'pending_approval') blockers.push({ code: 'pending_approval', runId: t.runId });
       }
-      const wfRuns = this.store.listWorkflowRuns({ chatThreadId: threadId, limit: 200 });
-      const seenWf = new Set<string>();
-      for (const wf of wfRuns) {
-        if ((wf.status === 'queued' || wf.status === 'running' || wf.status === 'awaiting_approval') && !seenWf.has(wf.runId)) {
-          seenWf.add(wf.runId);
-          blockers.push({ code: 'active_workflow', runId: wf.runId });
-        }
+      const activeWfRunIds = this.store.listWorkflowRunIdsByStatus(
+        { chatThreadId: threadId },
+        ['queued', 'running', 'awaiting_approval'],
+      );
+      for (const runId of new Set(activeWfRunIds)) {
+        blockers.push({ code: 'active_workflow', runId });
       }
     }
     return {
@@ -201,12 +200,13 @@ export class ChatSessionSyncService {
       this.store.finishSubagentProposal(p.proposalId, 'failed', 'Cancelled by operator');
     }
 
-    const nonTerminalWfRuns = this.store.listWorkflowRuns({ chatThreadId: threadId, limit: 200 }).filter(
-      (wf) => wf.status === 'queued' || wf.status === 'running' || wf.status === 'awaiting_approval',
+    const nonTerminalWfRunIds = this.store.listWorkflowRunIdsByStatus(
+      { chatThreadId: threadId },
+      ['queued', 'running', 'awaiting_approval'],
     );
-    for (const wf of nonTerminalWfRuns) {
+    for (const runId of nonTerminalWfRunIds) {
       try {
-        await this.deps.cancelWorkflowRun?.(wf.runId);
+        await this.deps.cancelWorkflowRun?.(runId);
       } catch { /* best-effort workflow cancellation */ }
     }
 

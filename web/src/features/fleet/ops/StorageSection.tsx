@@ -4,6 +4,7 @@ import { ASSET_KINDS, buildAssetsQuery, buildDuplicatesQuery, buildStorageGrowth
 import { PaginatedItems } from '../../../components/PaginationBar';
 import { statusLabel } from '../../../lib/labels';
 import { WorkbenchSection } from '../../../components/WorkbenchLayout';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -27,7 +28,7 @@ function JsonDetails({ label, value }: { label: string; value: unknown }) {
   return (
     <details style={{ marginTop: '4px' }}>
       <summary style={{ cursor: 'pointer', fontSize: '12px', color: 'var(--accent)' }}>{label}</summary>
-      <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11px', maxHeight: '260px', overflowY: 'auto' }}>{JSON.stringify(value, null, 2)}</pre>
+      <JsonViewer value={value} maxHeight={280} />
     </details>
   );
 }

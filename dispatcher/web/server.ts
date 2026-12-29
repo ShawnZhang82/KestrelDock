@@ -216,10 +216,11 @@ export class KestrelDockWebServer {
         sendJson(res, 400, { error: { code: 'invalid_uri', message: 'Malformed URI component' } });
         return;
       }
+      console.error('[kdk-web] request failed:', redactSensitiveText(err instanceof Error ? err.message : String(err)));
       sendJson(res, 500, {
         error: {
           code: 'internal_error',
-          message: err instanceof Error ? err.message : String(err),
+          message: 'Internal server error',
         },
       });
     }

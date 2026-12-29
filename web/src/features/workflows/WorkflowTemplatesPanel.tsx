@@ -4,6 +4,7 @@ import { unwrapBundleInput } from './workflow-actions';
 import { studioJsonParse } from './workflow-model';
 import { WorkflowDag } from './WorkflowDag';
 import { PaginatedItems } from '../../components/PaginationBar';
+import { JsonViewer } from '../../components/JsonViewer';
 
 interface WorkflowTemplatesPanelProps {
   zh: boolean;
@@ -173,7 +174,7 @@ export function WorkflowTemplatesPanel({ zh, onLoadInStudio, onOpenCatalogWorkfl
         {bStep === 2 && inspectData && (
           <div class="field-stack" style={{ marginTop: '8px' }}>
             <div class="field-label">Manifest</div>
-            <pre style={{ fontSize: '11.5px', maxHeight: '150px', overflow: 'auto' }}>{JSON.stringify(inspectData['manifest'] ?? { ok: inspectData['ok'] }, null, 2)}</pre>
+            <JsonViewer value={inspectData['manifest'] ?? { ok: inspectData['ok'] }} zh={zh} maxHeight={200} />
             <div style={{ fontSize: '12.5px' }}>
               {zh ? '内置工具' : 'Bundled tools'}: {bundledTools.length ? bundledTools.map((b) => (typeof b === 'string' ? b : b.name ?? '')).join(', ') : (zh ? '无' : 'none')}
             </div>
@@ -214,7 +215,7 @@ export function WorkflowTemplatesPanel({ zh, onLoadInStudio, onOpenCatalogWorkfl
 
         {bStep === 3 && importResult && (
           <div class="field-stack" style={{ marginTop: '8px' }}>
-            <pre style={{ fontSize: '11.5px', maxHeight: '240px', overflow: 'auto' }}>{JSON.stringify(importResult, null, 2).slice(0, 6000)}</pre>
+            <JsonViewer value={importResult} zh={zh} maxHeight={260} />
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button type="button" class="pill-btn" onClick={() => { setBStep(1); setBundleText(''); setInspectData(null); setImportResult(null); setOverrideId(''); }}>
                 {zh ? '继续导入其他 Bundle' : 'Import another'}

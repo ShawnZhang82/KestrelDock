@@ -171,7 +171,14 @@ export class AgentWorkflowRunner {
     const record = this.stateStore.getAgentWorkflow(workflowId);
     if (!record) return null;
     if (['succeeded', 'failed', 'cancelled'].includes(record.status)) return this.getAgentWorkflow(workflowId, tenantId);
+    const view = await this.cancelAgentWorkflowInternal(workflowId);
+    return view ? this.toAgentWorkflowView(view) : null;
+  }
+
+  private async cancelAgentWorkflowInternal(workflowId: string) {
     this.cancelledAgentWorkflows.add(workflowId);
+    const record = this.stateStore.getAgentWorkflow(workflowId);
+    if (!record) return null;
     const view = this.toAgentWorkflowView(record);
     const execution: AgentWorkflowExecutionResult = view.execution ?? {
       version: 1,
@@ -179,14 +186,36 @@ export class AgentWorkflowRunner {
       cancelRequested: true,
     };
     execution.cancelRequested = true;
-    this.stateStore.updateAgentWorkflow(workflowId, 'running', {
+    const alreadyRequested = record.status === 'cancelled';
+    this.stateStore.updateAgentWorkflow(workflowId, 'cancelled', {
       result: execution as unknown as Record<string, unknown>,
+      errorCode: 'workflow_cancelled',
     });
-    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_cancel_requested', {});
-    const active = Object.values(execution.nodes).filter((node) =>
-      node.runId && ['queued', 'running'].includes(node.status),
-    );
-    await Promise.all(active.map((node) => this.cancelTaskFn(node.runId!).catch(() => null)));
+    if (!alreadyRequested) {
+      this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_cancel_requested', {});
+    }
+    const cancelActiveFrom = async (state: AgentWorkflowExecutionResult, except: Set<string>) => {
+      const batch = Object.values(state.nodes).filter(
+        (node) => node.runId && ['queued', 'running'].includes(node.status) && !except.has(node.runId),
+      );
+      for (const node of batch) {
+        const rid = node.runId!;
+        except.add(rid);
+        try { await this.cancelTaskFn(rid); } catch { /* best-effort child cancellation */ }
+      }
+    };
+    const cancelledRunIds = new Set<string>();
+    await cancelActiveFrom(execution, cancelledRunIds);
+
+    // Second sweep catches child tasks committed concurrently while the first batch was cancelling.
+    const afterRecord = this.stateStore.getAgentWorkflow(workflowId);
+    const afterExec = afterRecord ? parseAgentWorkflowResult(afterRecord.resultJson) : null;
+    if (afterExec?.nodes) {
+      for (const [nid, n] of Object.entries(afterExec.nodes)) {
+        if (!execution.nodes[nid]) execution.nodes[nid] = { ...n };
+      }
+      await cancelActiveFrom(afterExec, cancelledRunIds);
+    }
     for (const node of Object.values(execution.nodes)) {
       if (['pending', 'queued', 'running'].includes(node.status)) {
         node.status = node.runId ? 'cancelled' : 'blocked';
@@ -198,27 +227,35 @@ export class AgentWorkflowRunner {
       result: execution as unknown as Record<string, unknown>,
       errorCode: 'workflow_cancelled',
     });
-    this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_cancelled', {});
-    return updated ? this.toAgentWorkflowView(updated) : null;
+    if (!alreadyRequested) {
+      this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_cancelled', {});
+    }
+    return updated;
   }
 
   private launchAgentWorkflowRun(workflowId: string): void {
     if (this.activeAgentWorkflowRuns.has(workflowId)) return;
     const run = this.executeAgentWorkflow(workflowId).catch(() => {
-      const current = this.stateStore.getAgentWorkflow(workflowId);
-      if (current && !['succeeded', 'failed', 'cancelled'].includes(current.status)) {
-        this.stateStore.updateAgentWorkflow(workflowId, 'failed', { errorCode: 'workflow_runner_failed' });
-        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_runner_failed', {
-          errorCode: 'workflow_runner_failed',
-        });
-      }
+      try {
+        const current = this.stateStore.getAgentWorkflow(workflowId);
+        if (current && !['succeeded', 'failed', 'cancelled'].includes(current.status)) {
+          this.stateStore.updateAgentWorkflow(workflowId, 'failed', { errorCode: 'workflow_runner_failed' });
+          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_runner_failed', {
+            errorCode: 'workflow_runner_failed',
+          });
+        }
+      } catch { /* failure handler must never rethrow */ }
     });
     this.activeAgentWorkflowRuns.set(workflowId, run);
-    void run.finally(() => {
-      if (this.activeAgentWorkflowRuns.get(workflowId) === run) {
-        this.activeAgentWorkflowRuns.delete(workflowId);
-      }
-    });
+    const cleanup = () => {
+      try {
+        if (this.activeAgentWorkflowRuns.get(workflowId) === run) {
+          this.activeAgentWorkflowRuns.delete(workflowId);
+        }
+        this.cancelledAgentWorkflows.delete(workflowId);
+      } catch { /* cleanup is best-effort */ }
+    };
+    void run.then(cleanup, cleanup);
   }
 
   private async executeAgentWorkflow(workflowId: string): Promise<void> {
@@ -247,10 +284,15 @@ export class AgentWorkflowRunner {
       const latestRecord = this.stateStore.getAgentWorkflow(workflowId);
       const latestExecution = parseAgentWorkflowResult(latestRecord?.resultJson ?? null);
       if (latestExecution?.cancelRequested) execution.cancelRequested = true;
-      this.stateStore.updateAgentWorkflow(workflowId, 'running', {
+      if (this.cancelledAgentWorkflows.has(workflowId)) execution.cancelRequested = true;
+      const persistStatus = latestRecord?.status === 'cancelled'
+        ? 'cancelled'
+        : (execution.cancelRequested ? 'cancelled' : 'running');
+      this.stateStore.updateAgentWorkflow(workflowId, persistStatus, {
         result: execution as unknown as Record<string, unknown>,
       });
     };
+    const isCancelRequested = () => this.cancelledAgentWorkflows.has(workflowId) || execution.cancelRequested;
     const setNode = (nodeId: string, patch: Partial<AgentWorkflowNodeResult>) => {
       const current = execution.nodes[nodeId];
       if (!current) return;
@@ -333,18 +375,27 @@ export class AgentWorkflowRunner {
       record = this.stateStore.getAgentWorkflow(workflowId);
       if (!record) return;
       if (this.cancelledAgentWorkflows.has(workflowId)) {
-        await this.cancelAgentWorkflow(workflowId);
+        await this.cancelAgentWorkflowInternal(workflowId);
         return;
       }
       const latestExecution = parseAgentWorkflowResult(record.resultJson);
       if (latestExecution?.cancelRequested) {
-        await this.cancelAgentWorkflow(workflowId);
+        execution.cancelRequested = true;
+        await this.cancelAgentWorkflowInternal(workflowId);
         return;
       }
       await syncChildStates();
+      if (isCancelRequested()) {
+        await this.cancelAgentWorkflowInternal(workflowId);
+        return;
+      }
 
       let changed = false;
       for (const nodeId of order) {
+        if (isCancelRequested()) {
+          await this.cancelAgentWorkflowInternal(workflowId);
+          return;
+        }
         const nodeSpec = spec.nodes.find((candidate) => candidate.id === nodeId);
         const nodeState = execution.nodes[nodeId];
         if (!nodeSpec || !nodeState || nodeState.status !== 'pending') continue;
@@ -450,6 +501,10 @@ export class AgentWorkflowRunner {
               'Workflow parent and child capability requirements could not be safely merged',
             );
           }
+          if (isCancelRequested()) {
+            await this.cancelAgentWorkflowInternal(workflowId);
+            return;
+          }
           const child = await this.dispatchTaskFn(childRequest, {
             inheritedCapabilityRequirements,
             auditContext: {
@@ -463,6 +518,9 @@ export class AgentWorkflowRunner {
               correlationId,
             },
           });
+          if (isCancelRequested() && !['succeeded', 'failed', 'cancelled', 'timed_out'].includes(child.status)) {
+            try { await this.cancelTaskFn(child.run_id); } catch { /* best-effort child cancellation */ }
+          }
           const childStatus: AgentWorkflowNodeResult['status'] = child.status === 'succeeded' ? 'succeeded'
             : child.status === 'failed' || child.status === 'timed_out' ? 'failed'
             : child.status === 'cancelled' ? 'cancelled'
@@ -494,6 +552,10 @@ export class AgentWorkflowRunner {
         changed = true;
       }
 
+      if (isCancelRequested()) {
+        await this.cancelAgentWorkflowInternal(workflowId);
+        return;
+      }
       const activeIds = Object.values(execution.nodes)
         .filter((node) => node.runId && ['queued', 'running'].includes(node.status))
         .map((node) => node.runId!);

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -124,8 +125,7 @@ export class ProjectManager {
     return map;
   }
 
-  private async saveFile(map: Map<string, ProjectRecord>): Promise<void> {
-    await fsp.mkdir(path.dirname(this.configPath), { recursive: true });
+  private buildYamlText(map: Map<string, ProjectRecord>): string {
     const obj: Record<string, Omit<ProjectRecord, 'id'>> = {};
     for (const [id, rec] of Array.from(map.entries()).sort(([a], [b]) => a.localeCompare(b))) {
       obj[id] = {
@@ -140,11 +140,29 @@ export class ProjectManager {
         ...(rec.tenant_id ? { tenant_id: rec.tenant_id } : {}),
       };
     }
-    await fsp.writeFile(
-      this.configPath,
-      stringifyYaml({ version: 1, projects: obj }),
-      { encoding: 'utf8', mode: 0o600 },
-    );
+    return stringifyYaml({ version: 1, projects: obj });
+  }
+
+  private saveFileSync(map: Map<string, ProjectRecord>): void {
+    fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
+    const tmpPath = `${this.configPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, this.buildYamlText(map), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fs.renameSync(tmpPath, this.configPath);
+    } finally {
+      try { fs.rmSync(tmpPath, { force: true }); } catch { /* already renamed */ }
+    }
+  }
+
+  private async saveFile(map: Map<string, ProjectRecord>): Promise<void> {
+    // Runs synchronously so loadFileSync -> saveFile callers have zero await interleaving window.
+    this.saveFileSync(map);
+  }
+
+  private updateMapSync(mutate: (map: Map<string, ProjectRecord>) => void): void {
+    const fresh = this.loadFileSync();
+    mutate(fresh);
+    this.saveFileSync(fresh);
   }
 
   public isLocalProject(project: ProjectRecord): boolean {
@@ -390,8 +408,12 @@ export class ProjectManager {
       await this.scaffoldProjectMetadata(record, Boolean(params.gitInit));
     }
 
-    map.set(id, record);
-    await this.saveFile(map);
+    this.updateMapSync((fresh) => {
+      if (fresh.has(id)) {
+        throw new PolicyViolationError('project_already_exists', `Project '${id}' already exists`);
+      }
+      fresh.set(id, record);
+    });
     return record;
   }
 
@@ -453,8 +475,9 @@ export class ProjectManager {
       await this.scaffoldProjectMetadata(record, false);
     }
 
-    map.set(id, record);
-    await this.saveFile(map);
+    this.updateMapSync((fresh) => {
+      fresh.set(id, record);
+    });
     return record;
   }
 
@@ -524,8 +547,9 @@ export class ProjectManager {
       filesRemoved = true;
     }
 
-    map.delete(cleanId);
-    await this.saveFile(map);
+    this.updateMapSync((fresh) => {
+      fresh.delete(cleanId);
+    });
     return { deleted: true, files_removed: filesRemoved, root_path: rec.root_path };
   }
 
@@ -603,12 +627,12 @@ export class ProjectManager {
       }
 
       // Touch last_active_at
-      const map = this.loadFileSync();
-      const entry = map.get(project.id);
-      if (entry) {
-        entry.last_active_at = new Date().toISOString();
-        void this.saveFile(map);
-      }
+      try {
+        this.updateMapSync((fresh) => {
+          const entry = fresh.get(project.id);
+          if (entry) entry.last_active_at = new Date().toISOString();
+        });
+      } catch { /* non-fatal touch */ }
 
       return { outputFiles, conversationLog: convDst };
     } catch {

@@ -249,12 +249,15 @@ export class LinuxReflinkWorkspaceProvider extends GitWorktreeWorkspaceProvider 
         const src = path.join(prepared.sourcePath, depDir);
         const dest = path.join(prepared.workdir, depDir);
         if (fs.existsSync(src) && !fs.existsSync(dest)) {
+          const staging = path.join(prepared.workdir, `.${depDir}.staging-${process.pid}-${Date.now()}`);
           try {
-            await execFileAsync('cp', ['--reflink=auto', '-R', src, dest], {
-              timeout: 20000,
+            await execFileAsync('cp', ['--reflink=auto', '-R', src, staging], {
+              timeout: 120_000,
             });
+            await fsp.rename(staging, dest);
           } catch {
-            // Non-fatal fallback
+            // Clean partial staging so worktree never receives half-copied dependencies
+            await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
           }
         }
       }

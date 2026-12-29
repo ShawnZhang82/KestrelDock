@@ -66,6 +66,7 @@ describe('Code Review Audit Bugfix Regressions', () => {
         errorCode: 'dispatcher_restarted',
         errorMessage: 'Interrupted',
       });
+      store.transitionStatus(task.runId, 'retry_wait');
       const afterSuccess = store.transitionStatus(task.runId, 'succeeded', {
         summary: 'Recovered OK',
       });

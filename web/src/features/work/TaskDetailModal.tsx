@@ -6,6 +6,7 @@ import {
   extractTaskDiffPreview,
   isTaskCancellable,
 } from './work-models';
+import { JsonViewer, JsonTextViewer } from '../../components/JsonViewer';
 
 type DetailTab = 'overview' | 'diff' | 'events' | 'log' | 'artifacts';
 
@@ -21,16 +22,6 @@ function numOrDash(v: unknown): string {
   return typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v)) : '—';
 }
 
-function JsonBlock({ value }: { value: unknown }) {
-  let text = '';
-  try {
-    text = JSON.stringify(value, null, 2) ?? 'null';
-  } catch {
-    text = String(value);
-  }
-  if (text.length > 5000) text = `${text.slice(0, 5000)}\n… (已截断)`;
-  return <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', background: 'var(--bg-canvas)', padding: '8px', borderRadius: '6px' }}>{text}</pre>;
-}
 
 export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList }: {
   zh: boolean;
@@ -110,7 +101,7 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
   }, [runId, detailTab]);
 
   async function doCancel() {
-    if (!window.confirm(`确认取消任务 ${runId}？`)) return;
+    if (!window.confirm(zh ? `确认取消任务 ${runId}？` : `Cancel task ${runId}?`)) return;
     setBusyKey('cancel');
     try {
       await api.cancelTask(runId);
@@ -208,11 +199,11 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
 
         <div class="mode-tabs" role="tablist" style={{ marginTop: '12px', flexWrap: 'wrap' }}>
           {([
-            ['overview', 'Overview & Result'],
-            ['diff', 'Diff & Approval'],
-            ['events', 'Events'],
-            ['log', 'Worker Log'],
-            ['artifacts', 'Artifacts'],
+            ['overview', zh ? '概览与结果' : 'Overview & Result'],
+            ['diff', zh ? '差异与审批' : 'Diff & Approval'],
+            ['events', zh ? '事件' : 'Events'],
+            ['log', zh ? 'Worker 日志' : 'Worker Log'],
+            ['artifacts', zh ? '产物' : 'Artifacts'],
           ] as const).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={detailTab === id} class={`mode-tab ${detailTab === id ? 'active' : ''}`} onClick={() => setDetailTab(id)}>{label}</button>
           ))}
@@ -248,9 +239,9 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
                   </div>
                 </div>
               )}
-              <div class="inline-card"><strong style={{ fontSize: '12px' }}>Error</strong><JsonBlock value={t.error ?? null} /></div>
-              <div class="inline-card"><strong style={{ fontSize: '12px' }}>Result</strong><JsonBlock value={t.result ?? null} /></div>
-              <div class="inline-card"><strong style={{ fontSize: '12px' }}>Audit</strong><JsonBlock value={audit} /></div>
+              <div class="inline-card"><strong style={{ fontSize: '12px' }}>Error</strong><JsonViewer value={t.error ?? null} zh={zh} /></div>
+              <div class="inline-card"><strong style={{ fontSize: '12px' }}>Result</strong><JsonViewer value={t.result ?? null} zh={zh} /></div>
+              <div class="inline-card"><strong style={{ fontSize: '12px' }}>Audit</strong><JsonViewer value={audit} zh={zh} /></div>
             </div>
           )}
 
@@ -284,8 +275,11 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
             <div class="field-stack" style={{ gap: '4px', maxHeight: '60vh', overflowY: 'auto' }} data-task-events-tab>
               {allEvents.length === 0 && <div style={{ color: 'var(--text-muted)', fontSize: '12px' }}>暂无事件记录</div>}
               {allEvents.map((e, i) => (
-                <div key={i} class="mono" style={{ fontSize: '11px', padding: '4px 0', borderBottom: '1px solid var(--border-subtle)', overflowWrap: 'anywhere' }}>
-                  {str(e['ts'], '')} [{str(e['eventType'], 'event')}] {JSON.stringify(e['payload'] ?? {}).slice(0, 500)}
+                <div key={i} style={{ fontSize: '12px', padding: '4px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                  <div class="mono" style={{ fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '2px' }}>
+                    {str(e['ts'], '')} [{str(e['eventType'], 'event')}]
+                  </div>
+                  <JsonViewer value={e['payload'] ?? {}} zh={zh} compact defaultDepth={0} maxHeight={200} />
                 </div>
               ))}
             </div>
@@ -342,7 +336,7 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
                     </div>
                     {isImg && <img src={artifactDownloadUrl(runId, a.name, true)} alt={a.name} style={{ maxWidth: '100%', borderRadius: '6px' }} />}
                     {artifactPreview && artifactPreview.name === a.name && (
-                      <pre class="mono" style={{ whiteSpace: 'pre-wrap', fontSize: '11px', maxHeight: '240px', overflowY: 'auto' }}>{artifactPreview.text}</pre>
+                      <JsonTextViewer text={artifactPreview.text} zh={zh} maxHeight={240} />
                     )}
                   </div>
                 );

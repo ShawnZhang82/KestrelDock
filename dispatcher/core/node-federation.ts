@@ -1340,8 +1340,11 @@ export class NodeFederationManager {
       payload['delay_ms'] = Math.round(options.delayMs);
     }
 
+    const requestTimeoutMs = typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 10_000;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 10_000);
+    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
     let parsed: Record<string, unknown> = {};
     try {
       const res = await fetch(url, {
@@ -1369,6 +1372,20 @@ export class NodeFederationManager {
       } catch {
         parsed = {};
       }
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError' || /aborted|timed out/i.test(err.message)))) {
+        throw new PolicyViolationError(
+          'restart_node_unreachable',
+          `目标节点 '${id}' 的重启接口在 ${Math.round(requestTimeoutMs / 1000)} 秒内无响应（${url.origin}），请求超时中止。HTTP 自愈重启要求目标节点自身的 HTTP 服务仍可达；若机器休眠/关机或 Tailscale 掉线，请先恢复电源与网络后重试。`,
+        );
+      }
+      if (err instanceof TypeError || (err instanceof Error && /fetch failed|ECONNREFUSED|EHOSTUNREACH|ENOTFOUND|ETIMEDOUT|socket hang up/i.test(err.message))) {
+        throw new PolicyViolationError(
+          'restart_node_unreachable',
+          `无法连接到目标节点 '${id}' 的重启接口（${url.origin}）：网络连接失败（${err instanceof Error ? err.message : String(err)}）。HTTP 自愈重启要求目标节点 HTTP 服务可达；请先确认目标电源/网络/Tailscale 在线。`,
+        );
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }

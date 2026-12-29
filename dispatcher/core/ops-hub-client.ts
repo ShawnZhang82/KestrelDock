@@ -149,7 +149,15 @@ export class OpsHubClient {
         callTimeoutMs ? { timeout: callTimeoutMs, maxTotalTimeout: callTimeoutMs } : undefined,
       );
     } catch (err) {
-      throw asOpsHubError(err, 'hub_mcp_tool_error');
+      const wrapped = asOpsHubError(err, 'hub_mcp_tool_error');
+      if (callTimeoutMs && wrapped.code === 'hub_unreachable' && err instanceof Error &&
+          (err.name === 'TimeoutError' || err.name === 'AbortError' || /timed out|timeout|aborted/i.test(err.message))) {
+        throw new OpsHubClientError(
+          'hub_unreachable',
+          `Hub tool '${toolName}' timed out after ${callTimeoutMs}ms without confirmed completion; server-side execution outcome may be uncertain`,
+        );
+      }
+      throw wrapped;
     }
 
     if (result.isError === true) {
@@ -158,7 +166,19 @@ export class OpsHubClient {
       if (UNKNOWN_TOOL_RE.test(message)) {
         throw new OpsHubClientError('hub_ops_tools_unavailable', message);
       }
-      throw new OpsHubClientError('hub_mcp_tool_error', `hub_mcp_tool_error: ${message}`);
+      try {
+        const parsed = JSON.parse(message) as { error?: { code?: unknown; message?: unknown } | string } | null;
+        if (parsed && typeof parsed === 'object' && parsed.error && typeof parsed.error === 'object') {
+          const innerCode = typeof parsed.error.code === 'string' && parsed.error.code.trim() ? parsed.error.code.trim() : '';
+          const innerMsg = typeof parsed.error.message === 'string' && parsed.error.message.trim() ? parsed.error.message.trim() : '';
+          if (innerMsg) {
+            throw new OpsHubClientError(innerCode || 'hub_mcp_tool_error', innerMsg);
+          }
+        }
+      } catch (err) {
+        if (err instanceof OpsHubClientError) throw err;
+      }
+      throw new OpsHubClientError('hub_mcp_tool_error', message);
     }
 
     const structured = (result as { structuredContent?: unknown }).structuredContent;

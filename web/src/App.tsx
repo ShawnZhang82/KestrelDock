@@ -87,12 +87,14 @@ export function App() {
   const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
   const [schedules, setSchedules] = useState<ScheduleSummary[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [pendingWriterTasks, setPendingWriterTasks] = useState<TaskSummary[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowCatalogSummary[]>([]);
   const [runs, setRuns] = useState<WorkflowRunSummary[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
   const [openIncidents, setOpenIncidents] = useState<IncidentSummary[]>([]);
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
+  const threadsRef = useRef<ChatThreadSummary[]>([]);
+  threadsRef.current = threads;
   const [threadQuery, setThreadQuery] = useState('');
   const [archivedThreads, setArchivedThreads] = useState<ChatThreadSummary[]>([]);
   const [showArchivedThreads, setShowArchivedThreads] = useState(false);
@@ -109,6 +111,10 @@ export function App() {
   const [projDlgError, setProjDlgError] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const [hasEarlierMessages, setHasEarlierMessages] = useState(false);
+  const [nextBeforeId, setNextBeforeId] = useState<number | null>(null);
+  const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
+  const [loadingMoreThreads, setLoadingMoreThreads] = useState(false);
   const [subagentProposals, setSubagentProposals] = useState<SubagentProposalView[]>([]);
   const [subagentBusyId, setSubagentBusyId] = useState<string | null>(null);
   const subagentSigRef = useRef<string>('');
@@ -166,7 +172,7 @@ export function App() {
         api.getMcpServers(),
         api.getSchedules(),
         api.getProjects(),
-        api.getTasks(),
+        api.getTasks({ limit: 200, approvalStatus: 'pending_approval' }),
         api.getWorkflows(),
         api.getWorkflowRuns(),
         api.getPendingWorkflowApprovals(),
@@ -189,7 +195,7 @@ export function App() {
       if (mc.status === 'fulfilled') setMcpServers(mc.value.servers ?? []);
       if (sc.status === 'fulfilled') setSchedules(sc.value.schedules ?? []);
       if (pr.status === 'fulfilled') setProjects(pr.value.projects ?? []);
-      if (tk.status === 'fulfilled') setTasks(tk.value.tasks ?? []);
+      if (tk.status === 'fulfilled') setPendingWriterTasks(tk.value.tasks ?? []);
       if (wf.status === 'fulfilled') setWorkflows(wf.value.workflows ?? []);
       if (wr.status === 'fulfilled') setRuns(wr.value.runs ?? []);
       if (pa.status === 'fulfilled') setPendingApprovals(pa.value.approvals ?? []);
@@ -228,13 +234,18 @@ export function App() {
       unsubscribeSnapshots = subscribeStatusSnapshots(es, (data) => {
         setSseConnected(true);
         if (data.status) setStatus((current) => mergeStatusSnapshot(current, data.status!));
-          if (Array.isArray(data.tasks)) setTasks(data.tasks);
+
           const now = Date.now();
           if (now - lastRefreshAt > 8000) {
             lastRefreshAt = now;
-            void Promise.allSettled([api.getWorkflowRuns(), api.getPendingWorkflowApprovals()]).then(([wr, pa]) => {
+            void Promise.allSettled([
+              api.getWorkflowRuns(),
+              api.getPendingWorkflowApprovals(),
+              api.getTasks({ limit: 200, approvalStatus: 'pending_approval' }),
+            ]).then(([wr, pa, wt]) => {
               if (wr.status === 'fulfilled') setRuns(wr.value.runs ?? []);
               if (pa.status === 'fulfilled') setPendingApprovals(pa.value.approvals ?? []);
+              if (wt.status === 'fulfilled') setPendingWriterTasks(wt.value.tasks ?? []);
             });
           }
       });
@@ -276,14 +287,11 @@ export function App() {
     let cancelled = false;
     const tick = async () => {
       try {
-        const tr = await api.getChatThreads();
-        if (cancelled) return;
-        const nextThreads = tr.threads ?? [];
-        setThreads(nextThreads);
+        const nextThreads = threadsRef.current;
         const tid = workingThreadRef.current ?? activeThreadIdRef.current;
         if (!tid) return;
         const boundSession = nextThreads.find((t) => t.threadId === tid)?.sessionId;
-        const tkRes = await api.getTasks();
+        const tkRes = await api.getTasks({ limit: 200 });
         if (cancelled) return;
         const activeTasks = (tkRes.tasks ?? []).filter((tk) => {
           if (tk.status !== 'running' && tk.status !== 'preparing' && tk.status !== 'queued') return false;
@@ -307,10 +315,70 @@ export function App() {
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [sending, lang]);
 
-  const pendingWriterTasks = useMemo(
-    () => tasks.filter((tk) => tk.approval_status === 'pending_approval'),
-    [tasks],
+  const hasPendingTaskCompletion = useMemo(
+    () => messages.some((m) => m.metadata?.pendingTaskCompletion === true),
+    [messages],
   );
+  useEffect(() => {
+    if (!activeThreadId || !hasPendingTaskCompletion) return;
+    let cancelled = false;
+    const tid = activeThreadId;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.getChatMessages(tid, { limit: 200 });
+        if (cancelled || activeThreadIdRef.current !== tid) return;
+        if (res.messages) {
+          setMessages(normalizeChatMessages(res.messages));
+          if (res.hasMore !== undefined) {
+            setHasEarlierMessages(Boolean(res.hasMore));
+            setNextBeforeId(res.nextBeforeId ?? null);
+          }
+        }
+      } catch { /* best-effort poll */ }
+    }, 3000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [activeThreadId, hasPendingTaskCompletion]);
+
+  async function loadEarlierMessages() {
+    if (!activeThreadId || !nextBeforeId || loadingEarlierMessages) return;
+    const tid = activeThreadId;
+    setLoadingEarlierMessages(true);
+    try {
+      const res = await api.getChatMessages(tid, { limit: 200, beforeId: nextBeforeId });
+      if (activeThreadIdRef.current !== tid) return;
+      const older = normalizeChatMessages(res.messages);
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        const fresh = older.filter((m) => m.id === undefined || !seen.has(m.id));
+        return [...fresh, ...prev];
+      });
+      setHasEarlierMessages(Boolean(res.hasMore));
+      setNextBeforeId(res.nextBeforeId ?? null);
+    } catch { /* keep current messages */ } finally {
+      setLoadingEarlierMessages(false);
+    }
+  }
+
+  async function loadMoreThreads() {
+    const list = showArchivedThreads ? archivedThreads : threads;
+    if (loadingMoreThreads || list.length === 0 || list.length % 200 !== 0) return;
+    setLoadingMoreThreads(true);
+    try {
+      const res = await api.getChatThreads(showArchivedThreads ? 'archived' : 'active', {
+        limit: 200,
+        offset: list.length,
+      });
+      const incoming = res.threads ?? [];
+      const apply = (prev: ChatThreadSummary[]) => {
+        const seen = new Set(prev.map((t) => t.threadId));
+        return [...prev, ...incoming.filter((t) => !seen.has(t.threadId))];
+      };
+      if (showArchivedThreads) setArchivedThreads(apply);
+      else setThreads(apply);
+    } catch { /* keep current threads */ } finally {
+      setLoadingMoreThreads(false);
+    }
+  }
 
   const inboxCount = pendingApprovals.length + pendingWriterTasks.length;
 
@@ -416,8 +484,12 @@ export function App() {
     if (targetAgent && chatAgents.some((agent) => agent.id === targetAgent)) setSelectedAgentId(targetAgent);
     setSendError(null);
     try {
-      const res = await api.getChatMessages(threadId);
-      if (activeThreadIdRef.current === threadId) setMessages(normalizeChatMessages(res.messages));
+      const res = await api.getChatMessages(threadId, { limit: 200 });
+      if (activeThreadIdRef.current === threadId) {
+        setMessages(normalizeChatMessages(res.messages));
+        setHasEarlierMessages(Boolean(res.hasMore));
+        setNextBeforeId(res.nextBeforeId ?? null);
+      }
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Failed to load messages');
     }
@@ -511,6 +583,8 @@ export function App() {
       if (activeThreadId === deleteThreadTarget.threadId) {
         setActiveThreadId(null);
         setMessages([]);
+        setHasEarlierMessages(false);
+        setNextBeforeId(null);
         setSubagentProposals([]);
       }
       setDeleteThreadTarget(null);
@@ -584,6 +658,8 @@ export function App() {
     }
     setSending(true);
     setSendError(null);
+    let optimisticId: string | null = null;
+    let optimisticTid: string | null = null;
     try {
       if (payload.mode === 'workflow') {
         const parsed = parseWorkflowInputs(payload.text, lang === 'zh' ? 'zh' : 'en');
@@ -606,7 +682,11 @@ export function App() {
           setActiveThreadId(res.threadId);
           activeThreadIdRef.current = res.threadId;
           const reloaded = await api.getChatMessages(res.threadId);
-          if (reloaded.messages) setMessages(normalizeChatMessages(reloaded.messages));
+          if (activeThreadIdRef.current === res.threadId && reloaded.messages) {
+            setMessages(normalizeChatMessages(reloaded.messages));
+            setHasEarlierMessages(Boolean(reloaded.hasMore));
+            setNextBeforeId(reloaded.nextBeforeId ?? null);
+          }
         } catch (innerErr) {
           const failedTid = (innerErr as Error & { chatThreadId?: string } | null)?.chatThreadId;
           if (failedTid) {
@@ -614,7 +694,7 @@ export function App() {
             setActiveThreadId(failedTid);
             activeThreadIdRef.current = failedTid;
             const reloaded = await api.getChatMessages(failedTid).catch(() => null);
-            if (reloaded?.messages) setMessages(normalizeChatMessages(reloaded.messages));
+            if (activeThreadIdRef.current === failedTid && reloaded?.messages) setMessages(normalizeChatMessages(reloaded.messages));
           }
           const th = await api.getChatThreads().catch(() => null);
           if (th?.threads) setThreads(th.threads);
@@ -632,11 +712,15 @@ export function App() {
       });
       const targetTid = appendThreadId ?? `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
       workingThreadRef.current = targetTid;
-      const optimisticUser: ChatMessageItem = { role: 'user', senderLabel: 'You', content: payload.text, createdAt: new Date().toISOString() };
+      optimisticId = `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      optimisticTid = targetTid;
+      const optimisticUser: ChatMessageItem = { id: optimisticId, role: 'user', senderLabel: 'You', content: payload.text, createdAt: new Date().toISOString() };
       if (appendThreadId) {
         setMessages((prev) => [...prev, optimisticUser]);
       } else {
         setMessages([optimisticUser]);
+        setHasEarlierMessages(false);
+        setNextBeforeId(null);
         setActiveThreadId(targetTid);
         activeThreadIdRef.current = targetTid;
         setThreads((prev) =>
@@ -674,6 +758,8 @@ export function App() {
         const reloaded = await api.getChatMessages(tid);
         if (reloaded.messages && activeThreadIdRef.current === tid) {
           setMessages(attachChildRunsToLastAssistant(normalizeChatMessages(reloaded.messages), res.child_runs));
+          setHasEarlierMessages(Boolean(reloaded.hasMore));
+          setNextBeforeId(reloaded.nextBeforeId ?? null);
         }
         await refreshSubagentProposals(tid);
       } else if (res.reply && !tid) {
@@ -681,6 +767,18 @@ export function App() {
       }
       void refreshAll();
     } catch (err) {
+      if (optimisticId) {
+        const oid = optimisticId;
+        setMessages((prev) => prev.filter((m) => m.id !== oid));
+        const reloadTid = optimisticTid;
+        if (reloadTid && activeThreadIdRef.current === reloadTid) {
+          void api.getChatMessages(reloadTid).then((r) => {
+            if (activeThreadIdRef.current === reloadTid && r.messages) {
+              setMessages(normalizeChatMessages(r.messages));
+            }
+          }).catch(() => {});
+        }
+      }
       setSendError(err instanceof Error ? err.message : 'Request failed');
       void refreshAll();
     } finally {
@@ -689,10 +787,11 @@ export function App() {
   }
 
   async function handleChatStageDecision(runId: string, stageId: string, decision: 'approved' | 'rejected', note: string) {
+    const tid = activeThreadId;
     await api.approveWorkflowStage(runId, stageId, decision, note);
-    if (activeThreadId) {
-      const reloaded = await api.getChatMessages(activeThreadId);
-      if (reloaded.messages) setMessages(normalizeChatMessages(reloaded.messages));
+    if (tid) {
+      const reloaded = await api.getChatMessages(tid);
+      if (activeThreadIdRef.current === tid && reloaded.messages) setMessages(normalizeChatMessages(reloaded.messages));
     }
     void refreshAll();
   }
@@ -716,6 +815,8 @@ export function App() {
           setWorkbench('chat');
           setActiveThreadId(null);
           setMessages([]);
+          setHasEarlierMessages(false);
+          setNextBeforeId(null);
         },
       },
       {
@@ -865,6 +966,16 @@ export function App() {
               );
             })
           )}
+          {!threadQuery.trim() && (showArchivedThreads ? archivedThreads.length : threads.length) > 0
+            && (showArchivedThreads ? archivedThreads.length : threads.length) % 200 === 0 && (
+            <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0 6px' }}>
+              <button type="button" class="pill-btn" disabled={loadingMoreThreads} onClick={() => void loadMoreThreads()}>
+                {loadingMoreThreads
+                  ? (lang === 'zh' ? '加载中…' : 'Loading…')
+                  : (lang === 'zh' ? '加载更多会话' : 'Load more')}
+              </button>
+            </div>
+          )}
         </div>
 
         <div class="rail-workbenches">
@@ -1008,6 +1119,9 @@ export function App() {
               subagentProposals={subagentProposals}
               subagentBusyId={subagentBusyId}
               onSubagentProposalDecision={handleSubagentProposalDecision}
+              hasEarlierMessages={hasEarlierMessages}
+              loadingEarlierMessages={loadingEarlierMessages}
+              onLoadEarlierMessages={() => void loadEarlierMessages()}
             />
           )}
 

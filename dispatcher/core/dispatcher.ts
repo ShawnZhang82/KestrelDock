@@ -311,6 +311,7 @@ export class KestrelDockDispatcher {
   public readonly subagentProposals: SubagentProposalService;
   public readonly chatSessionSync: ChatSessionSyncService;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
+  private chatCompletionTimer: NodeJS.Timeout | null = null;
   private fleetDeploymentService?: FleetDeploymentService;
   private agentOperationsService?: AgentOperationsService;
   private agentWorkflowRunner?: AgentWorkflowRunner;
@@ -895,6 +896,14 @@ export class KestrelDockDispatcher {
     if (process.env['KDK_DISABLE_SCHEDULER'] !== '1') {
       this.agentScheduler.start();
     }
+    if (!this.chatCompletionTimer) {
+      void this.agentTeams.reconcilePendingChatMessages().catch(() => {});
+      this.chatCompletionTimer = setInterval(() => {
+        if (this.closed) return;
+        void this.agentTeams.reconcilePendingChatMessages().catch(() => {});
+      }, 10_000);
+      this.chatCompletionTimer.unref();
+    }
     return { recoveredRunIds: this.recoveredRunIds, recoveredWorkflows, eventMirrors };
   }
 
@@ -908,17 +917,7 @@ export class KestrelDockDispatcher {
     tmpDir?: string;
     nowMs?: number;
   } = {}): Promise<SandboxHygieneReport> {
-    const activeRunIds = new Set<string>();
-    for (const status of ['queued', 'preparing', 'running', 'validating', 'retry_wait'] as const) {
-      for (const t of this.stateStore.listTasks({ status, limit: 500 })) {
-        activeRunIds.add(t.runId);
-      }
-    }
-    for (const t of this.stateStore.listTasks({ status: 'succeeded', limit: 200 })) {
-      if (t.approvalStatus === 'pending_approval' && t.worktreePath) {
-        activeRunIds.add(t.runId);
-      }
-    }
+    const activeRunIds = this.stateStore.listProtectedSandboxRunIds();
     return cleanupStaleSandboxTempDirs({
       workspacesDir: this.config.paths.workspacesDir,
       tmpDir: options.tmpDir,
@@ -2198,6 +2197,10 @@ export class KestrelDockDispatcher {
 
   public shutdown(): void {
     this.closed = true;
+    if (this.chatCompletionTimer) {
+      clearInterval(this.chatCompletionTimer);
+      this.chatCompletionTimer = null;
+    }
     this.cleanupDispatcherPidFile();
     this.agentScheduler.stop();
     this.modelProber?.stop();
@@ -2209,7 +2212,7 @@ export class KestrelDockDispatcher {
     }
     this.retryTimers.clear();
     this.scheduler.cancelAll();
-    void this.mcpPool.closeAll();
+    void this.mcpPool.closeAll().catch(() => {});
     this.stateStore.close();
   }
 

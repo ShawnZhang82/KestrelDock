@@ -32,6 +32,7 @@ import {
 } from './workflow-model';
 import { WorkflowDag } from './WorkflowDag';
 import { JsonField } from './JsonTextField';
+import { JsonTextViewer } from '../../components/JsonViewer';
 
 export interface WorkflowStudioProps {
   zh: boolean;
@@ -632,7 +633,7 @@ export function WorkflowStudio({
             {validationRaw && (
               <details style={{ marginTop: '6px' }}>
                 <summary style={{ cursor: 'pointer', fontSize: '12px' }}>{zh ? '查看完整校验与 Placement 详情' : 'Raw validation/placement JSON'}</summary>
-                <pre style={{ maxHeight: '260px', overflow: 'auto', fontSize: '11.5px' }}>{validationRaw}</pre>
+                <JsonTextViewer text={validationRaw} zh={zh} maxHeight={280} />
               </details>
             )}
           </div>

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { redactSensitiveJson, redactSensitiveText } from '../secret-hygiene.js';
+import { normalizeLimit } from './sqlite-helpers.js';
 
 export type SubagentInstanceStatus = 'active' | 'archived';
 
@@ -89,7 +90,7 @@ export class SubagentInstanceRepository {
     threadId: string,
     options: { tenantId?: string; limit?: number } = {},
   ): SubagentInstanceRecord[] {
-    const limit = Math.max(1, Math.min(500, Math.round(options.limit ?? 100)));
+    const limit = normalizeLimit(options.limit, 100, 500);
     const rows = options.tenantId !== undefined
       ? this.db
           .prepare('SELECT * FROM subagent_instances WHERE thread_id = ? AND tenant_id = ? ORDER BY created_at DESC LIMIT ?')

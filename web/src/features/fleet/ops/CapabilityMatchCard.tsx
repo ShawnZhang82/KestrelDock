@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import { api } from '../../../lib/api';
 import { CAPABILITY_OPERATORS, EVIDENCE_STATES, buildCapabilityMatchBody, resolveCapabilityKeyMeta } from '../fleet-models';
 import { PaginatedItems } from '../../../components/PaginationBar';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -134,7 +135,7 @@ export function CapabilityMatchCard({ zh }: { zh: boolean }) {
           </div>
           <details>
             <summary style={{ cursor: 'pointer', fontSize: '12px' }}>原始匹配 JSON</summary>
-            <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11px', maxHeight: '280px', overflowY: 'auto' }}>{JSON.stringify(result, null, 2)}</pre>
+            <JsonViewer value={result} zh={zh} maxHeight={300} />
           </details>
         </div>
       )}

@@ -57,6 +57,9 @@ interface ConversationStageProps {
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
   onSubagentProposalDecision?: (proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[]) => Promise<void>;
+  hasEarlierMessages?: boolean;
+  loadingEarlierMessages?: boolean;
+  onLoadEarlierMessages?: () => void;
 }
 
 export function ConversationStage({
@@ -90,6 +93,9 @@ export function ConversationStage({
   subagentProposals = [],
   subagentBusyId = null,
   onSubagentProposalDecision,
+  hasEarlierMessages = false,
+  loadingEarlierMessages = false,
+  onLoadEarlierMessages,
 }: ConversationStageProps) {
   const totalInbox = pendingApprovals.length + pendingWriterTasks.length;
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId);
@@ -97,7 +103,7 @@ export function ConversationStage({
   const proposalPartition = partitionSubagentProposals(subagentProposals, messages);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
-  const lastMessageKey = `${lastMessage?.id ?? ''}:${messages.length}`;
+  const lastMessageKey = `${activeThreadId ?? ''}:${lastMessage?.id ?? messages.length}`;
   const activeProposalStateKey = subagentProposals.filter((p) => p.status === 'pending' || p.status === 'running').map((p) => `${p.proposalId}:${p.status}`).join(',');
   useEffect(() => {
     const el = scrollRef.current;
@@ -166,6 +172,15 @@ export function ConversationStage({
             </>
           ) : (
             <div class="msg-list">
+              {hasEarlierMessages && onLoadEarlierMessages && (
+                <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
+                  <button type="button" class="pill-btn" onClick={onLoadEarlierMessages} disabled={loadingEarlierMessages}>
+                    {loadingEarlierMessages
+                      ? (lang === 'zh' ? '加载中…' : 'Loading…')
+                      : (lang === 'zh' ? '加载更早消息' : 'Load earlier messages')}
+                  </button>
+                </div>
+              )}
               {messages.map((m, idx) => {
                 const linked = m.linkedWorkflows ?? m.metadata?.linkedWorkflows ?? [];
                 const childChips = m.child_runs && m.child_runs.length > 0 ? m.child_runs : (m.metadata?.childRuns ?? []);

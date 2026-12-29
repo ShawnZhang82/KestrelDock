@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { redactSensitiveJson, redactSensitiveText } from '../secret-hygiene.js';
+import { normalizeLimit, normalizeOffset } from './sqlite-helpers.js';
 
 export type TeamCoordinationMode = 'collaborative' | 'pipeline' | 'debate' | 'supervisor';
 export type TeamRunMode = 'single_team' | 'arena';
@@ -349,7 +350,7 @@ export class TeamRepository {
   }
 
   public listTeams(tenantId?: string, limit = 100): AgentTeamRecord[] {
-    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    const safeLimit = normalizeLimit(limit, 50, 200);
     const rows =
       tenantId !== undefined
         ? (this.db
@@ -559,7 +560,7 @@ export class TeamRepository {
       params.push(filter.tenantId);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    params.push(Math.max(1, Math.min(100, Math.round(filter.limit ?? 40))));
+    params.push(normalizeLimit(filter.limit, 40, 100));
     const rows = this.db
       .prepare(`SELECT * FROM agent_team_runs ${where} ORDER BY created_at DESC LIMIT ?`)
       .all(...params) as Array<Record<string, unknown>>;
@@ -637,26 +638,66 @@ export class TeamRepository {
 
   public listChatMessages(
     threadId: string,
-    options: { tenantId?: string; limit?: number } = {},
+    options: { tenantId?: string; limit?: number; beforeId?: number } = {},
   ): AgentChatMessageRecord[] {
-    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 100)));
-    const rows =
-      options.tenantId !== undefined
-        ? (this.db
-            .prepare(
-              `SELECT * FROM agent_chat_messages
-               WHERE thread_id = ? AND tenant_id = ?
-               ORDER BY id ASC LIMIT ?`,
-            )
-            .all(threadId, options.tenantId, limit) as Array<Record<string, unknown>>)
-        : (this.db
-            .prepare(
-              `SELECT * FROM agent_chat_messages
-               WHERE thread_id = ?
-               ORDER BY id ASC LIMIT ?`,
-            )
-            .all(threadId, limit) as Array<Record<string, unknown>>);
+    const limit = normalizeLimit(options.limit, 100, 1001);
+    const clauses = ['thread_id = ?'];
+    const params: Array<string | number> = [threadId];
+    if (options.tenantId !== undefined) {
+      clauses.push('tenant_id = ?');
+      params.push(options.tenantId);
+    }
+    if (typeof options.beforeId === 'number' && Number.isFinite(options.beforeId) && options.beforeId > 0) {
+      clauses.push('id < ?');
+      params.push(Math.floor(options.beforeId));
+    }
+    const where = clauses.join(' AND ');
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT * FROM agent_chat_messages WHERE ${where} ORDER BY id DESC LIMIT ?
+         ) ORDER BY id ASC`,
+      )
+      .all(...params, limit) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapChatRow(r));
+  }
+
+  public updateChatMessageContent(
+    messageId: number,
+    patch: { content: string; metadata?: Record<string, unknown> },
+  ): AgentChatMessageRecord | null {
+    const id = Number(messageId);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    const content = redactSensitiveText(patch.content).slice(0, 24_000);
+    const metadataJson = patch.metadata !== undefined
+      ? redactSensitiveJson(JSON.stringify(patch.metadata))
+      : null;
+    const res = metadataJson !== null
+      ? this.db.prepare('UPDATE agent_chat_messages SET content = ?, metadata_json = ? WHERE id = ?').run(content, metadataJson, id)
+      : this.db.prepare('UPDATE agent_chat_messages SET content = ? WHERE id = ?').run(content, id);
+    if (Number(res.changes) === 0) return null;
+    const row = this.db.prepare('SELECT * FROM agent_chat_messages WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? this.mapChatRow(row) : null;
+  }
+
+  public listPendingCompletionChatMessages(limit = 100, threadId?: string): AgentChatMessageRecord[] {
+    const safeLimit = normalizeLimit(limit, 100, 200);
+    const rows = threadId !== undefined
+      ? this.db
+          .prepare(
+            `SELECT * FROM agent_chat_messages
+             WHERE json_extract(metadata_json, '$.pendingTaskCompletion') = 1 AND thread_id = ?
+             ORDER BY id ASC LIMIT ?`,
+          )
+          .all(threadId, safeLimit)
+      : this.db
+          .prepare(
+            `SELECT * FROM agent_chat_messages
+             WHERE json_extract(metadata_json, '$.pendingTaskCompletion') = 1
+             ORDER BY id ASC LIMIT ?`,
+          )
+          .all(safeLimit);
+    return (rows as Array<Record<string, unknown>>).map((r) => this.mapChatRow(r));
   }
 
   /**
@@ -667,7 +708,7 @@ export class TeamRepository {
     threadId: string,
     options: { tenantId?: string; limit?: number } = {},
   ): AgentChatMessageRecord[] {
-    const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? 20)));
+    const limit = normalizeLimit(options.limit, 20, 200);
     const rows =
       options.tenantId !== undefined
         ? (this.db
@@ -712,21 +753,34 @@ export class TeamRepository {
   }
 
   private mapThreadRow(r: Record<string, unknown>, meta: Omit<ChatThreadMetaView, 'threadId' | 'tenantId'>): AgentChatThreadSummary {
-    const lastId = Number(r['last_id']);
-    const lastMsg = this.db
-      .prepare('SELECT content, target_kind, target_id FROM agent_chat_messages WHERE id = ?')
-      .get(lastId) as { content?: string; target_kind?: string; target_id?: string } | undefined;
-    const preview = String(lastMsg?.content ?? '').slice(0, 120);
+    let lastContent: string | undefined = r['last_content'] !== undefined ? String(r['last_content'] ?? '') : undefined;
+    let lastTargetKind: string | undefined = r['last_target_kind'] !== undefined ? String(r['last_target_kind'] ?? '') : undefined;
+    let lastTargetId: string | undefined = r['last_target_id'] !== undefined ? String(r['last_target_id'] ?? '') : undefined;
+    let firstUserTargetKind: string | undefined = r['first_user_target_kind'] !== undefined ? String(r['first_user_target_kind'] ?? '') : undefined;
+    let firstUserTargetId: string | undefined = r['first_user_target_id'] !== undefined ? String(r['first_user_target_id'] ?? '') : undefined;
+    if (lastContent === undefined) {
+      const lastMsg = this.db
+        .prepare('SELECT content, target_kind, target_id FROM agent_chat_messages WHERE id = ?')
+        .get(Number(r['last_id'])) as { content?: string; target_kind?: string; target_id?: string } | undefined;
+      lastContent = lastMsg?.content ?? '';
+      lastTargetKind = lastMsg?.target_kind;
+      lastTargetId = lastMsg?.target_id;
+    }
+    if (firstUserTargetKind === undefined) {
+      const firstUser = this.db
+        .prepare("SELECT target_kind, target_id FROM agent_chat_messages WHERE thread_id = ? AND sender_role = 'user' ORDER BY id ASC LIMIT 1")
+        .get(String(r['thread_id'])) as { target_kind?: string; target_id?: string } | undefined;
+      firstUserTargetKind = firstUser?.target_kind;
+      firstUserTargetId = firstUser?.target_id;
+    }
+    const preview = (lastContent ?? '').slice(0, 120);
     const rawTitle = (meta.titleOverride ?? String(r['title'] ?? '')).trim();
-    const firstUser = this.db
-      .prepare("SELECT target_kind, target_id FROM agent_chat_messages WHERE thread_id = ? AND sender_role = 'user' ORDER BY id ASC LIMIT 1")
-      .get(String(r['thread_id'])) as { target_kind?: string; target_id?: string } | undefined;
-    const tk = String(firstUser?.target_kind ?? lastMsg?.target_kind ?? r['target_kind'] ?? 'agent');
+    const tk = String(firstUserTargetKind || lastTargetKind || r['target_kind'] || 'agent');
     return {
       threadId: String(r['thread_id']),
       title: rawTitle || preview.slice(0, 48) || String(r['thread_id']),
       targetKind: (tk === 'team' ? 'team' : tk === 'arena' ? 'arena' : 'agent') as ChatTargetKind,
-      targetId: String(firstUser?.target_id ?? lastMsg?.target_id ?? r['target_id'] ?? ''),
+      targetId: String(firstUserTargetId || lastTargetId || r['target_id'] || ''),
       messageCount: Number(r['cnt'] ?? 0),
       lastMessagePreview: preview,
       lastActivityAt: String(r['last_at'] ?? ''),
@@ -740,9 +794,10 @@ export class TeamRepository {
   public listChatThreads(
     tenantId?: string,
     limit = 50,
-    options: { includeArchived?: boolean; archivedOnly?: boolean } = {},
+    options: { includeArchived?: boolean; archivedOnly?: boolean; offset?: number } = {},
   ): AgentChatThreadSummary[] {
-    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    const safeLimit = normalizeLimit(limit, 50, 200);
+    const safeOffset = normalizeOffset(options.offset ?? 0, 0);
     const innerWhere = tenantId !== undefined ? 'WHERE tenant_id = ?' : '';
     const innerParams: Array<string | number> = tenantId !== undefined ? [tenantId] : [];
     const outerClauses: string[] = [];
@@ -751,26 +806,29 @@ export class TeamRepository {
     const outerWhere = outerClauses.length > 0 ? `WHERE ${outerClauses.join(' AND ')}` : '';
     const rows = this.db
       .prepare(
-        `SELECT t.thread_id, t.title, t.target_kind, t.target_id, t.cnt, t.last_id, t.last_at, m.title_override, m.archived, m.project_id, m.last_workspace, m.session_id
+        `SELECT t.thread_id, t.title, t.cnt, t.last_at, m.title_override, m.archived, m.project_id, m.last_workspace, m.session_id,
+                lm.content AS last_content, lm.target_kind AS last_target_kind, lm.target_id AS last_target_id,
+                fm.target_kind AS first_user_target_kind, fm.target_id AS first_user_target_id
          FROM (
            SELECT
              thread_id,
              MAX(COALESCE(title, '')) AS title,
-             MAX(target_kind) AS target_kind,
-             MAX(target_id) AS target_id,
              COUNT(*) AS cnt,
              MAX(id) AS last_id,
-             MAX(created_at) AS last_at
+             MAX(created_at) AS last_at,
+             MIN(CASE WHEN sender_role = 'user' THEN id END) AS first_user_id
            FROM agent_chat_messages
            ${innerWhere}
            GROUP BY thread_id
          ) t
+         LEFT JOIN agent_chat_messages lm ON lm.id = t.last_id
+         LEFT JOIN agent_chat_messages fm ON fm.id = t.first_user_id
          LEFT JOIN agent_chat_thread_meta m ON m.thread_id = t.thread_id
          ${outerWhere}
          ORDER BY t.last_id DESC
-         LIMIT ?`,
+         LIMIT ? OFFSET ?`,
       )
-      .all(...innerParams, safeLimit) as Array<Record<string, unknown>>;
+      .all(...innerParams, safeLimit, safeOffset) as Array<Record<string, unknown>>;
 
     return rows.map((r) =>
       this.mapThreadRow(r, {

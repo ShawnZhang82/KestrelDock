@@ -1,4 +1,5 @@
 import { collectWorkflowBindingIssues, type WorkflowBindingPreflightDeps } from './workflow-binding-preflight.js';
+import { normalizeLimit } from './store/sqlite-helpers.js';
 /**
  * Core-owned P15 Workflow Platform Coordinator (P15.1–P15.5).
  *
@@ -1082,16 +1083,16 @@ export class WorkflowPlatformCoordinator {
       );
     }
     const nonTerminal = new Set(['queued', 'running', 'awaiting_approval', 'partial']);
-    const activeRuns = this.deps.stateStore
-      .listWorkflowRuns({ workflowId, limit: 500 })
-      .filter(
-        (r) =>
-          (options.tenantId === undefined || r.tenantId === options.tenantId) &&
-          nonTerminal.has(r.status) &&
-          r.pinnedVersion === version,
-      );
-    if (activeRuns.length > 0) {
-      const runIds = activeRuns.map((r) => r.runId);
+    const activeRunIds = this.deps.stateStore.listWorkflowRunIdsByStatus(
+      {
+        workflowId,
+        pinnedVersion: version,
+        ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
+      },
+      [...nonTerminal],
+    );
+    if (activeRunIds.length > 0) {
+      const runIds = activeRunIds;
       throw Object.assign(
         new PolicyViolationError('workflow_version_in_use_by_run', `Workflow version '${workflowId}@${version}' is pinned by non-terminal runs: ${runIds.join(', ')}`),
         { runIds },
@@ -1133,11 +1134,15 @@ export class WorkflowPlatformCoordinator {
       throw new PolicyViolationError('workflow_not_found', `Workflow '${workflowId}' not found.`);
     }
     const nonTerminal = new Set(['queued', 'running', 'awaiting_approval', 'partial']);
-    const activeRuns = this.deps.stateStore
-      .listWorkflowRuns({ workflowId, limit: 500 })
-      .filter((r) => (options.tenantId === undefined || r.tenantId === options.tenantId) && nonTerminal.has(r.status));
-    if (activeRuns.length > 0) {
-      const runIds = activeRuns.map((r) => r.runId);
+    const activeRunIds = this.deps.stateStore.listWorkflowRunIdsByStatus(
+      {
+        workflowId,
+        ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
+      },
+      [...nonTerminal],
+    );
+    if (activeRunIds.length > 0) {
+      const runIds = activeRunIds;
       throw Object.assign(
         new PolicyViolationError('workflow_runs_active', `Workflow '${workflowId}' has non-terminal runs (${runIds.join(', ')}). Cancel them first.`),
         { runIds },
@@ -1473,7 +1478,7 @@ export class WorkflowPlatformCoordinator {
       });
     }
 
-    this.runOptionsByRunId.set(runId, options);
+    this.rememberRunOptions(runId, options);
     this.launchWorkflowRun(runId, options);
     return this.deps.stateStore.getWorkflowRun(runId)!;
   }
@@ -1701,7 +1706,7 @@ export class WorkflowPlatformCoordinator {
       traceId,
     });
 
-    this.runOptionsByRunId.set(runId, options);
+    this.rememberRunOptions(runId, options);
     this.launchWorkflowRun(runId, options);
     return this.deps.stateStore.getWorkflowRun(runId)!;
   }
@@ -1731,7 +1736,7 @@ export class WorkflowPlatformCoordinator {
     tenantId?: string,
   ): { run_id: string; events: WorkflowRunEventRecord[]; next_after_id: number; has_more: boolean } | null {
     if (!this.getWorkflowRun(runId, tenantId)) return null;
-    const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
+    const safeLimit = normalizeLimit(limit, 50, 500);
     const fetched = this.deps.stateStore.getWorkflowRunEvents(runId, safeLimit + 1, afterId);
     const events = fetched.slice(0, safeLimit);
     return {
@@ -1996,7 +2001,7 @@ export class WorkflowPlatformCoordinator {
     const run = this.getWorkflowRun(runId, tenantId);
     if (!run) return null;
     if (['succeeded', 'failed', 'cancelled'].includes(run.status)) return run;
-    this.cancelledRuns.add(runId);
+    if (this.activeRuns.has(runId)) this.cancelledRuns.add(runId);
     const stages = { ...run.stages };
     const now = new Date().toISOString();
     const cancelPromises: Promise<unknown>[] = [];
@@ -2045,7 +2050,7 @@ export class WorkflowPlatformCoordinator {
       ...prevOpts,
       ...(options.stageExecutorOverride ? { stageExecutorOverride: options.stageExecutorOverride } : {}),
     };
-    this.runOptionsByRunId.set(runId, mergedOpts);
+    this.rememberRunOptions(runId, mergedOpts);
     this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_run_resumed', {
       previousStatus: run.status,
       replayUnknownDispatches: false,
@@ -2197,29 +2202,56 @@ export class WorkflowPlatformCoordinator {
     return this.deps.stateStore.getWorkflowRun(runId);
   }
 
+  private rememberRunOptions(runId: string, options: WorkflowRunStartOptions): void {
+    this.runOptionsByRunId.delete(runId);
+    if (this.runOptionsByRunId.size >= 500) {
+      for (const key of this.runOptionsByRunId.keys()) {
+        if (!this.activeRuns.has(key)) {
+          this.runOptionsByRunId.delete(key);
+          break;
+        }
+      }
+    }
+    this.runOptionsByRunId.set(runId, options);
+  }
+
   private launchWorkflowRun(runId: string, options: WorkflowRunStartOptions): void {
     if (this.activeRuns.has(runId)) return;
     const promise = this.executeWorkflowRun(runId, options).catch((err) => {
-      const latest = this.deps.stateStore.getWorkflowRun(runId);
-      if (latest && !['succeeded', 'failed', 'cancelled', 'awaiting_approval'].includes(latest.status)) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.deps.stateStore.updateWorkflowRun(runId, {
-          status: 'failed',
-          errorCode: 'workflow_execution_error',
-          errorMessage: msg,
-        });
-        this.deps.stateStore.appendWorkflowRunEvent(runId, latest.workflowId, 'workflow_run_failed', {
-          errorCode: 'workflow_execution_error',
-          errorMessage: msg,
-        });
+      try {
+        const latest = this.deps.stateStore.getWorkflowRun(runId);
+        if (latest && !['succeeded', 'failed', 'cancelled', 'awaiting_approval'].includes(latest.status)) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.deps.stateStore.updateWorkflowRun(runId, {
+            status: 'failed',
+            errorCode: 'workflow_execution_error',
+            errorMessage: msg,
+          });
+          this.deps.stateStore.appendWorkflowRunEvent(runId, latest.workflowId, 'workflow_run_failed', {
+            errorCode: 'workflow_execution_error',
+            errorMessage: msg,
+          });
+        }
+      } catch {
+        // Never rethrow from failure handler; avoids unhandled rejections during shutdown.
       }
     });
     this.activeRuns.set(runId, { promise, options });
-    void promise.finally(() => {
-      if (this.activeRuns.get(runId)?.promise === promise) {
-        this.activeRuns.delete(runId);
-      }
-    });
+    const cleanup = () => {
+      try {
+        if (this.activeRuns.get(runId)?.promise === promise) {
+          this.activeRuns.delete(runId);
+        }
+        const latest = this.deps.stateStore.getWorkflowRun(runId);
+        if (!latest || ['succeeded', 'failed', 'cancelled'].includes(latest.status)) {
+          this.runOptionsByRunId.delete(runId);
+          this.cancelledRuns.delete(runId);
+        } else if (latest.status === 'awaiting_approval') {
+          this.cancelledRuns.delete(runId);
+        }
+      } catch { /* cleanup is best-effort */ }
+    };
+    void promise.then(cleanup, cleanup);
   }
 
   private async executeWorkflowRun(

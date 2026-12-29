@@ -343,6 +343,9 @@ export class StateStore {
   public listTasks(...args: Parameters<TaskRepository['listTasks']>): ReturnType<TaskRepository['listTasks']> {
     return this.taskRepo.listTasks(...args);
   }
+  public listProtectedSandboxRunIds(): Set<string> {
+    return this.taskRepo.listProtectedSandboxRunIds();
+  }
   public listAgentQualitySamples(...args: Parameters<TaskRepository['listAgentQualitySamples']>): ReturnType<TaskRepository['listAgentQualitySamples']> {
     return this.taskRepo.listAgentQualitySamples(...args);
   }
@@ -574,6 +577,12 @@ export class StateStore {
   public listWorkflowRuns(...args: Parameters<WorkflowRepository['listWorkflowRuns']>): ReturnType<WorkflowRepository['listWorkflowRuns']> {
     return this.workflowRepo.listWorkflowRuns(...args);
   }
+  public listWorkflowRunIdsByStatus(...args: Parameters<WorkflowRepository['listWorkflowRunIdsByStatus']>): ReturnType<WorkflowRepository['listWorkflowRunIdsByStatus']> {
+    return this.workflowRepo.listWorkflowRunIdsByStatus(...args);
+  }
+  public countWorkflowRuns(...args: Parameters<WorkflowRepository['countWorkflowRuns']>): ReturnType<WorkflowRepository['countWorkflowRuns']> {
+    return this.workflowRepo.countWorkflowRuns(...args);
+  }
   public appendWorkflowRunEvent(...args: Parameters<WorkflowRepository['appendWorkflowRunEvent']>): ReturnType<WorkflowRepository['appendWorkflowRunEvent']> {
     return this.workflowRepo.appendWorkflowRunEvent(...args);
   }
@@ -735,6 +744,12 @@ export class StateStore {
   }
   public listChatMessages(...args: Parameters<TeamRepository['listChatMessages']>): ReturnType<TeamRepository['listChatMessages']> {
     return this.teamRepo.listChatMessages(...args);
+  }
+  public updateChatMessageContent(...args: Parameters<TeamRepository['updateChatMessageContent']>): ReturnType<TeamRepository['updateChatMessageContent']> {
+    return this.teamRepo.updateChatMessageContent(...args);
+  }
+  public listPendingCompletionChatMessages(...args: Parameters<TeamRepository['listPendingCompletionChatMessages']>): ReturnType<TeamRepository['listPendingCompletionChatMessages']> {
+    return this.teamRepo.listPendingCompletionChatMessages(...args);
   }
   public listRecentChatMessages(...args: Parameters<TeamRepository['listRecentChatMessages']>): ReturnType<TeamRepository['listRecentChatMessages']> {
     return this.teamRepo.listRecentChatMessages(...args);

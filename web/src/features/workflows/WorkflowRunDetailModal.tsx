@@ -9,6 +9,7 @@ import type { ArtifactPreviewTarget } from '../chat/InlineCards';
 import { JsonField } from './JsonTextField';
 import { WorkflowDag } from './WorkflowDag';
 import { buildStageApprovalPayload, extractStageStatusMap, stageEntries } from './workflow-model';
+import { JsonViewer } from '../../components/JsonViewer';
 
 export function StageApprovalForm({
   runId,
@@ -85,7 +86,7 @@ export function StageApprovalForm({
       {ctx && !summaryText && (
         <details style={{ marginBottom: '6px' }}>
           <summary style={{ cursor: 'pointer', fontSize: '12px' }}>{zh ? '查看审批上下文详情' : 'Approval context'}</summary>
-          <pre style={{ fontSize: '11.5px', maxHeight: '200px', overflow: 'auto' }}>{JSON.stringify(ctx, null, 2).slice(0, 4000)}</pre>
+          <JsonViewer value={ctx} zh={zh} maxHeight={240} />
         </details>
       )}
       <div class="field-stack">
@@ -335,7 +336,7 @@ export function WorkflowRunDetailModal({
                         </div>
                       </div>
                       {lineageMap[a.artifactId] !== undefined && (
-                        <pre style={{ fontSize: '11.5px', maxHeight: '180px', overflow: 'auto', marginTop: '4px' }}>{JSON.stringify(lineageMap[a.artifactId], null, 2).slice(0, 4000)}</pre>
+                        <JsonViewer value={lineageMap[a.artifactId]} zh={zh} maxHeight={220} />
                       )}
                     </div>
                   );
@@ -352,7 +353,7 @@ export function WorkflowRunDetailModal({
                     <summary style={{ cursor: 'pointer', fontSize: '12px' }}>
                       <span class="mono">#{String(ev['id'] ?? idx)} · {String(ev['eventType'] ?? ev['type'] ?? '')}</span> · <span style={{ color: 'var(--text-muted)' }}>{String(ev['ts'] ?? '')}</span>
                     </summary>
-                    <pre style={{ fontSize: '11.5px' }}>{JSON.stringify(ev['payload'] ?? ev, null, 2).slice(0, 3000)}</pre>
+                    <JsonViewer value={ev['payload'] ?? ev} zh={zh} compact defaultDepth={0} maxHeight={220} />
                   </details>
                 ))}
                 {events.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '点击展开时若仍为空则无事件或加载中' : 'No events loaded'}</div>}
@@ -365,15 +366,15 @@ export function WorkflowRunDetailModal({
                 <div class="field-stack" style={{ marginTop: '8px' }}>
                   <div>
                     <div class="field-label">Blackboard</div>
-                    <pre style={{ fontSize: '11.5px', maxHeight: '160px', overflow: 'auto' }}>{JSON.stringify(collab['blackboard'] ?? null, null, 2).slice(0, 4000)}</pre>
+                    <JsonViewer value={collab['blackboard'] ?? null} zh={zh} maxHeight={220} />
                   </div>
                   <div>
                     <div class="field-label">Competitions</div>
-                    <pre style={{ fontSize: '11.5px', maxHeight: '160px', overflow: 'auto' }}>{JSON.stringify(collab['competitions'] ?? [], null, 2).slice(0, 3000)}</pre>
+                    <JsonViewer value={collab['competitions'] ?? []} zh={zh} maxHeight={220} />
                   </div>
                   <div>
                     <div class="field-label">Delegations</div>
-                    <pre style={{ fontSize: '11.5px', maxHeight: '160px', overflow: 'auto' }}>{JSON.stringify(collab['delegations'] ?? [], null, 2).slice(0, 3000)}</pre>
+                    <JsonViewer value={collab['delegations'] ?? []} zh={zh} maxHeight={220} />
                   </div>
                 </div>
               ) : (
@@ -383,7 +384,7 @@ export function WorkflowRunDetailModal({
 
             <details class="inline-card">
               <summary style={{ cursor: 'pointer', fontWeight: 600 }}>{zh ? '输入与输出' : 'Inputs & Outputs'}</summary>
-              <pre style={{ fontSize: '11.5px', maxHeight: '220px', overflow: 'auto' }}>{JSON.stringify({ inputs: run.inputs, outputs: run.outputs }, null, 2).slice(0, 5000)}</pre>
+              <JsonViewer value={{ inputs: run.inputs, outputs: run.outputs }} zh={zh} maxHeight={260} />
             </details>
           </div>
         )}

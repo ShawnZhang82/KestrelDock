@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type AgentQualityReportData } from '../../../lib/api';
 import { DIFFICULTY_BANDS, buildQualityQuery, fmtMs, fmtPct } from './ops-model';
 import { PaginationControls, usePagination } from '../../../components/PaginationBar';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 interface AgentQualitySectionProps {
   zh: boolean;
@@ -158,9 +159,7 @@ export function AgentQualitySection({ zh, presetAgentId = '', presetReportUrl = 
           </div>
           <details>
             <summary style={{ cursor: 'pointer', fontSize: '12.5px' }}>{zh ? '原始报告 JSON' : 'Raw report JSON'}</summary>
-            <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', background: 'var(--bg-canvas)', padding: '10px', borderRadius: '8px', maxHeight: '400px', overflowY: 'auto' }}>
-              {JSON.stringify(report, null, 2)}
-            </pre>
+            <JsonViewer value={report} zh={zh} maxHeight={400} />
           </details>
         </>
       )}

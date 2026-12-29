@@ -151,6 +151,17 @@ export async function runBoundedSubprocess(params: {
 }): Promise<ProcessRunResult> {
   const start = Date.now();
   const maxBytes = params.maxOutputBytes ?? 128 * 1024;
+  if (params.signal?.aborted) {
+    return Promise.resolve({
+      ok: false,
+      exitCode: null,
+      timedOut: false,
+      stdout: '',
+      stderr: 'Aborted before subprocess start',
+      truncated: false,
+      durationMs: Date.now() - start,
+    });
+  }
   return new Promise<ProcessRunResult>((resolve) => {
     const child = spawn(params.command, params.args, {
       cwd: params.cwd,
@@ -193,7 +204,13 @@ export async function runBoundedSubprocess(params: {
     const onAbort = () => {
       killTree();
     };
+    child.stdin?.on('error', () => {
+      // Child may close stdin early (EPIPE); its exit code determines the run result.
+    });
     params.signal?.addEventListener('abort', onAbort, { once: true });
+    if (params.signal?.aborted) {
+      onAbort();
+    }
 
     const appendChunk = (target: 'stdout' | 'stderr', chunk: Buffer) => {
       if (totalBytes >= maxBytes) {
@@ -212,11 +229,13 @@ export async function runBoundedSubprocess(params: {
     child.stdout?.on('data', (c: Buffer) => appendChunk('stdout', c));
     child.stderr?.on('data', (c: Buffer) => appendChunk('stderr', c));
 
-    if (params.stdin !== undefined && child.stdin) {
-      child.stdin.write(params.stdin);
-      child.stdin.end();
-    } else {
-      child.stdin?.end();
+    try {
+      if (params.stdin !== undefined && child.stdin && !child.stdin.destroyed) {
+        child.stdin.write(params.stdin, () => { /* write errors surface via stdin 'error' handler */ });
+      }
+      if (child.stdin && !child.stdin.destroyed) child.stdin.end();
+    } catch {
+      // EPIPE / stream teardown errors are reported through child exit status
     }
 
     const finish = (exitCode: number | null, errMsg?: string) => {

@@ -504,18 +504,7 @@ export function createOpsServiceHost(dispatcher: KestrelDockDispatcher): OpsServ
     config: dispatcher.config,
     projectManager: dispatcher.projectManager,
     listActiveRunIds: () => {
-      const activeRunIds = new Set<string>();
-      for (const status of ['queued', 'preparing', 'running', 'validating', 'retry_wait'] as const) {
-        for (const t of dispatcher.stateStore.listTasks({ status, limit: 500 })) {
-          activeRunIds.add(t.runId);
-        }
-      }
-      for (const t of dispatcher.stateStore.listTasks({ status: 'succeeded', limit: 200 })) {
-        if (t.approvalStatus === 'pending_approval' && t.worktreePath) {
-          activeRunIds.add(t.runId);
-        }
-      }
-      return activeRunIds;
+      return dispatcher.stateStore.listProtectedSandboxRunIds();
     },
     getWorkspacesDir: () => dispatcher.config.paths.workspacesDir,
     getTmpDir: () => os.tmpdir(),

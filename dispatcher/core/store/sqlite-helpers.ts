@@ -16,6 +16,20 @@ import type {
 
 const SAFE_SAVEPOINT_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
+export function normalizeLimit(value: unknown, fallback: number, max: number, min = 1): number {
+  const fb = Number.isFinite(fallback) ? Math.floor(fallback) : min;
+  const safeFallback = Math.min(max, Math.max(min, fb));
+  const num = typeof value === 'number' ? value : (typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN);
+  if (!Number.isFinite(num)) return safeFallback;
+  return Math.min(max, Math.max(min, Math.floor(num)));
+}
+
+export function normalizeOffset(value: unknown, fallback = 0, max = Number.MAX_SAFE_INTEGER): number {
+  const num = typeof value === 'number' ? value : (typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN);
+  if (!Number.isFinite(num)) return Math.min(max, Math.max(0, Math.floor(fallback)));
+  return Math.min(max, Math.max(0, Math.floor(num)));
+}
+
 /**
  * Execute `fn` inside a `BEGIN IMMEDIATE ... COMMIT` SQLite transaction,
  * rolling back automatically on error.

@@ -21,6 +21,18 @@ export interface TaskFailureClassification {
 }
 
 export const MAX_RETRY_BACKOFF_MS = 5 * 60 * 1000;
+
+/** Side-effectful ops execution tools whose outcome may be uncertain on timeout — never auto-replay. */
+export const NON_REPLAYABLE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'ops_remediate',
+  'ops_execute_action',
+]);
+
+export function isTaskRetryIdempotent(roleIdempotent: boolean, toolName?: unknown): boolean {
+  if (!roleIdempotent) return false;
+  if (typeof toolName === 'string' && NON_REPLAYABLE_TOOL_NAMES.has(toolName.trim())) return false;
+  return true;
+}
 const RETRYABLE_ERROR_CODES = new Set(['worker_error', 'execution_timeout']);
 
 export function classifyTaskFailure(

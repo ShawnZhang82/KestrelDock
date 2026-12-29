@@ -9,6 +9,15 @@ import { fileURLToPath } from 'node:url';
 // and fail-closed: a missing compiled test must fail the gate rather than silently
 // reducing coverage. The full suite remains the default when --security is absent.
 export const SECURITY_TEST_FILES = Object.freeze([
+  'unit/review-batch1-safety.test.js',
+  'integration/review-oauth-gateway.test.js',
+  'integration/review-batch2-chat-and-workflows.test.js',
+  'unit/review-batch3-services.test.js',
+  'unit/review-batch4-sse.test.js',
+  'unit/writer-approval-guard.test.js',
+  'unit/json-view-model.test.js',
+  'unit/json-viewer-adoption.test.js',
+  'unit/ops-restart-hardening.test.js',
   'role-policy/policy.test.js',
   'integration/agent-workflow-store.test.js',
   'integration/workflow-hard-delete.test.js',

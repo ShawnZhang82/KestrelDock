@@ -2137,3 +2137,167 @@ dialog.cmd-dialog::backdrop {
   padding: 10px 14px;
   line-height: 1.65;
 }
+
+/* Unified JSON viewer template (.kdk-json-*) */
+.kdk-json-card {
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  overflow: hidden;
+  margin: 6px 0;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.kdk-json-card.compact { margin: 4px 0; }
+.kdk-json-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  background: var(--bg-surface-2);
+  border-bottom: 1px solid var(--border-default);
+  min-height: 32px;
+  box-sizing: border-box;
+}
+.kdk-json-card.compact .kdk-json-head { padding: 3px 8px; min-height: 28px; }
+.kdk-json-meta { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.kdk-json-title { font-weight: 600; color: var(--text-primary, inherit); font-size: 12px; }
+.kdk-json-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  background: var(--bg-active);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.kdk-json-summary { font-size: 11.5px; color: var(--text-secondary); }
+.kdk-json-subtle { font-size: 11px; color: var(--text-muted, var(--text-secondary)); }
+.kdk-json-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: auto; }
+.kdk-json-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.kdk-json-btn:hover { background: var(--bg-hover); color: var(--accent); }
+.kdk-json-btn.active { color: var(--accent); background: var(--bg-active); }
+.kdk-json-switch {
+  display: inline-flex;
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 0 2px;
+}
+.kdk-json-mode-btn {
+  appearance: none;
+  border: 0;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.kdk-json-mode-btn.active { background: var(--bg-active); color: var(--accent); font-weight: 600; }
+.kdk-json-copy { border-color: var(--border-default); }
+.kdk-json-tree {
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px 4px;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.kdk-json-card.compact .kdk-json-tree { font-size: 11.5px; line-height: 1.55; }
+.kdk-json-row {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-sizing: border-box;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  padding-right: 10px;
+  border-radius: 3px;
+}
+.kdk-json-chevron, .kdk-json-chevron-spacer { display: inline-block; vertical-align: baseline; }
+.kdk-json-longtext-row:hover { background: transparent; }
+.kdk-json-longtext-head { cursor: pointer; display: flex; align-items: baseline; flex-wrap: wrap; gap: 0; border-radius: 4px; padding: 1px 2px; }
+.kdk-json-longtext-head:hover { background: var(--bg-hover); }
+.kdk-json-longtext {
+  margin: 3px 8px 5px 18px;
+  padding: 7px 10px;
+  background: var(--bg-surface-2);
+  border-left: 3px solid var(--border-default);
+  border-radius: 5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-primary, inherit);
+  cursor: pointer;
+}
+.kdk-json-more-btn {
+  display: inline-block;
+  margin-left: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--accent);
+  border-radius: 4px;
+  font-size: 11px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.kdk-json-row.expandable { cursor: pointer; }
+.kdk-json-row:hover { background: var(--bg-hover); }
+.kdk-json-close-row { color: var(--text-secondary); }
+.kdk-json-chevron { width: 14px; flex-shrink: 0; color: var(--text-secondary); font-size: 11px; user-select: none; }
+.kdk-json-chevron-spacer { width: 14px; flex-shrink: 0; }
+.kdk-json-key { color: var(--code-attr); font-weight: 500; }
+.kdk-json-colon { color: var(--text-secondary); }
+.kdk-json-brace { color: var(--text-secondary); }
+.kdk-json-preview { color: var(--text-secondary); }
+.kdk-json-count {
+  margin-left: 6px;
+  font-size: 10px;
+  color: var(--text-muted, var(--text-secondary));
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.kdk-json-collapsed .kdk-json-preview { margin-left: 0; }
+.kdk-json-val.truncated { border-bottom: 1px dashed var(--text-muted, var(--text-secondary)); }
+.kdk-json-limit-note {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  border-top: 1px dashed var(--border-default);
+  white-space: normal;
+}
+.kdk-json-code {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  background: var(--bg-canvas);
+  tab-size: 2;
+}
+.kdk-json-card.compact .kdk-json-code { font-size: 11.5px; padding: 8px 10px; }
+.kdk-json-code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden; }
+.kdk-json-code.nowrap { white-space: pre; overflow-x: auto; overflow-wrap: normal; word-break: normal; }
+.kdk-json-code.plain { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-primary, inherit); overflow-x: hidden; }

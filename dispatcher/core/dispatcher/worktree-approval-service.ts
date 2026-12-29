@@ -134,6 +134,11 @@ export class WorktreeApprovalService {
         `Task ${runId} is not pending approval (current approval_status=${task.approvalStatus ?? 'none'})`,
       );
     }
+    if (task.worktreePath && !fs.existsSync(task.worktreePath)) {
+      throw new Error(
+        `worktree_missing: isolated worktree for task ${runId} has already been cleaned up; refusing to apply stale patch.diff to source workspace — reject this stale approval instead`,
+      );
+    }
 
     const preview = await this.getPatchPreview(runId);
     const patchPath = path.join(this.stateStore.getArtifactsDir(runId), 'patch.diff');

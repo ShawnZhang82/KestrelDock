@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { api, type TeamRunSummary } from '../lib/api';
+import { JsonViewer } from './JsonViewer';
 
 interface ArenaRunDetailModalProps {
   zh: boolean;
@@ -128,7 +129,7 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged }: ArenaRunD
                   {r.finalOutput && (
                     <details style={{ marginTop: '6px' }}>
                       <summary style={{ cursor: 'pointer', fontSize: '12px' }}>{zh ? '原始输出 JSON' : 'Raw output JSON'}</summary>
-                      <pre class="mono" style={{ fontSize: '11px', whiteSpace: 'pre-wrap', maxHeight: '200px', overflowY: 'auto' }}>{JSON.stringify(r.finalOutput, null, 2)}</pre>
+                      <JsonViewer value={r.finalOutput} zh={zh} maxHeight={220} />
                     </details>
                   )}
                   <div style={{ marginTop: '8px' }}>

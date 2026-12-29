@@ -2,6 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, artifactDownloadUrl } from '../../lib/api';
 import { type Lang, t } from '../../lib/i18n';
 import type { ArtifactPreviewTarget } from '../chat/InlineCards';
+import { JsonTextViewer } from '../../components/JsonViewer';
+import { looksLikeJsonText } from '../../lib/json-view-model';
 
 interface ArtifactPreviewDrawerProps {
   lang: Lang;
@@ -118,7 +120,7 @@ export function ArtifactPreviewBody({ lang, artifact }: ArtifactPreviewDrawerPro
         <div style={{ fontSize: '12.5px', color: 'var(--err)' }}>{error}</div>
       )}
 
-      {isText && textContent !== null && renderDiffOrText(textContent, isDiff)}
+      {isText && textContent !== null && (!isDiff && looksLikeJsonText(textContent) ? <JsonTextViewer text={textContent} zh={lang === 'zh'} maxHeight={620} /> : renderDiffOrText(textContent, isDiff))}
 
       {!isVideo && !isImage && !isText && (
         <div class="inline-card" style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>

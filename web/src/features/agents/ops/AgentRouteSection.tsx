@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { PaginatedItems } from '../../../components/PaginationBar';
 import { api, type BackendSummary, type RoleGroupSummary } from '../../../lib/api';
 import { buildRouteSimulatorBody } from './ops-model';
+import { JsonViewer } from '../../../components/JsonViewer';
 
 interface AgentRouteSectionProps {
   zh: boolean;
@@ -190,9 +191,7 @@ export function AgentRouteSection({ zh, roleGroups }: AgentRouteSectionProps) {
 
           <details>
             <summary style={{ cursor: 'pointer', fontSize: '12.5px' }}>{zh ? '原始路由计划 JSON' : 'Raw route plan JSON'}</summary>
-            <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', background: 'var(--bg-canvas)', padding: '10px', borderRadius: '8px', maxHeight: '400px', overflowY: 'auto' }}>
-              {JSON.stringify(plan, null, 2)}
-            </pre>
+            <JsonViewer value={plan} zh={zh} maxHeight={400} />
           </details>
         </div>
       )}

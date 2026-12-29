@@ -30,6 +30,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
     const tasks = dispatcher.listTasks({
       role: role || undefined,
       status: status || undefined,
+      approvalStatus: (url.searchParams.get('approval_status') as import('../../core/types.js').ApprovalStatus | null) || undefined,
       batchId: batchId || undefined,
       tenantId: apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId,
       limit: Number.isFinite(limit) ? limit : 50,
@@ -138,10 +139,11 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
       const resData = await dispatcher.approveAndMerge(runId, { note });
       sendJson(res, 200, resData);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       sendJson(res, 400, {
         error: {
-          code: 'approval_failed',
-          message: err instanceof Error ? err.message : String(err),
+          code: msg.startsWith('worktree_missing') ? 'worktree_missing' : 'approval_failed',
+          message: msg,
         },
       });
     }

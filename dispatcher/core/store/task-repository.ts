@@ -25,7 +25,8 @@ import type {
 import type { ArtifactStore } from './artifact-store.js';
 import type { MetricsRepository } from './metrics-repository.js';
 import type { OperationsRepository } from './operations-repository.js';
-import { getAuditDedupeKey, mapTaskRow as mapRow, type RawTaskRow } from './sqlite-helpers.js';
+import { getAuditDedupeKey, mapTaskRow as mapRow, normalizeLimit, type RawTaskRow } from './sqlite-helpers.js';
+import { TERMINAL_TASK_STATUSES } from '../types.js';
 
 export interface CreateTaskInput {
   runId: string;
@@ -68,6 +69,7 @@ export interface ListTasksFilter {
   role?: string;
   status?: TaskStatus;
   tenantId?: string;
+  approvalStatus?: ApprovalStatus;
   limit?: number;
 }
 
@@ -199,19 +201,35 @@ export class TaskRepository {
       clauses.push('status = ?');
       params.push(filter.status);
     }
+    if (filter.approvalStatus) {
+      clauses.push('approval_status = ?');
+      params.push(filter.approvalStatus);
+    }
     if (filter.tenantId) {
       clauses.push("json_extract(audit_context_json, '$.tenantId') = ?");
       params.push(filter.tenantId);
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
+    const limit = normalizeLimit(filter.limit, 50, 1000);
     params.push(limit);
 
     const rows = this.db
       .prepare(`SELECT * FROM tasks ${where} ORDER BY created_at DESC LIMIT ?`)
       .all(...params) as unknown as RawTaskRow[];
     return rows.map(mapRow);
+  }
+
+  /** Unbounded by API page limits: run IDs whose sandbox/worktree must never be hygiene-cleaned. */
+  public listProtectedSandboxRunIds(): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT run_id FROM tasks
+         WHERE status IN ('queued', 'preparing', 'running', 'validating', 'retry_wait')
+            OR (status = 'succeeded' AND approval_status = 'pending_approval' AND worktree_path IS NOT NULL AND worktree_path != '')`,
+      )
+      .all() as unknown as Array<{ run_id: string }>;
+    return new Set(rows.map((r) => String(r.run_id)));
   }
 
   /**
@@ -335,10 +353,20 @@ export class TaskRepository {
       artifacts?: ArtifactEntry[] | null;
     } = {},
   ): TaskRecord | null {
-    const existing = this.getTask(runId);
-    if (!existing) return null;
-
+    this.db.exec('BEGIN IMMEDIATE');
     const now = new Date().toISOString();
+    try {
+    const existing = this.getTask(runId);
+    if (!existing) {
+      this.db.exec('COMMIT');
+      return null;
+    }
+    const isSameStatusPatch = existing.status === nextStatus;
+    if (TERMINAL_TASK_STATUSES.has(existing.status) && nextStatus !== existing.status && nextStatus !== 'queued' && nextStatus !== 'retry_wait') {
+      this.db.exec('COMMIT');
+      return existing;
+    }
+
     const sets: string[] = ['status = ?', 'updated_at = ?'];
     const params: Array<string | number | null> = [nextStatus, now];
 
@@ -346,14 +374,11 @@ export class TaskRepository {
       sets.push('started_at = ?');
       params.push(now);
     }
-    if (
-      nextStatus === 'succeeded' ||
-      nextStatus === 'failed' ||
-      nextStatus === 'cancelled' ||
-      nextStatus === 'timed_out'
-    ) {
+    if (!isSameStatusPatch && TERMINAL_TASK_STATUSES.has(nextStatus)) {
       sets.push('finished_at = ?');
       params.push(now);
+    } else if (!TERMINAL_TASK_STATUSES.has(nextStatus)) {
+      sets.push('finished_at = NULL');
     }
 
     if (patch.attempts !== undefined) {
@@ -413,22 +438,20 @@ export class TaskRepository {
     }
 
     params.push(runId);
-    // The task row and its canonical SQLite events form one recovery unit.
-    // A failed event insert must never leave a terminal task without its outcome record.
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
       this.db.prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE run_id = ?`).run(...params);
 
-      this.appendEvent(runId, 'status_changed', {
-        from: existing.status,
-        to: nextStatus,
-        ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
-      }, { mirror: false });
+      if (!isSameStatusPatch) {
+        this.appendEvent(runId, 'status_changed', {
+          from: existing.status,
+          to: nextStatus,
+          ...(patch.errorCode ? { errorCode: patch.errorCode } : {}),
+        }, { mirror: false });
+      }
 
       const isTerminal =
         nextStatus === 'succeeded' || nextStatus === 'failed' ||
         nextStatus === 'cancelled' || nextStatus === 'timed_out';
-      if (isTerminal) {
+      if (isTerminal && !isSameStatusPatch) {
         const startedAtMs = Date.parse(existing.startedAt ?? existing.createdAt);
         this.appendEvent(runId, 'task_outcome', {
           outcome: nextStatus,
@@ -597,7 +620,7 @@ export class TaskRepository {
       clauses.push("scope = 'long_term'");
     }
     if (clauses.length === 0) return [];
-    const limit = Math.max(1, Math.min(512, Math.trunc(filter.limit ?? 256)));
+    const limit = normalizeLimit(filter.limit, 256, 512);
     const rows = this.db
       .prepare(
         `SELECT * FROM agent_context_entries

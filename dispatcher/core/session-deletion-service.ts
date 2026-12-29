@@ -167,11 +167,12 @@ export class SessionDeletionService {
     if (!session) throw new SessionDeletionError('session_not_found', `Session not found: ${sessionId}`);
     const tasks = this.stateStore.listAllTasksForSession(sessionId, tenantId);
     const blockers: SessionDeletionPreview['blockers'] = [];
-    const wfRuns = this.stateStore.listWorkflowRuns({ sessionId, limit: 500 });
-    for (const wf of wfRuns) {
-      if (wf.status === 'queued' || wf.status === 'running' || wf.status === 'awaiting_approval') {
-        blockers.push({ code: 'active_workflow', runId: wf.runId });
-      }
+    const activeWfRunIds = this.stateStore.listWorkflowRunIdsByStatus(
+      { sessionId, ...(tenantId !== undefined ? { tenantId } : {}) },
+      ['queued', 'running', 'awaiting_approval'],
+    );
+    for (const runId of activeWfRunIds) {
+      blockers.push({ code: 'active_workflow', runId });
     }
     for (const task of tasks) {
       if (!TERMINAL_TASK_STATUSES.has(task.status)) blockers.push({ code: 'active_task', runId: task.runId });
@@ -228,7 +229,7 @@ export class SessionDeletionService {
         sessionId,
         mode,
         taskCount: tasks.length,
-        workflowRunCount: wfRuns.length,
+        workflowRunCount: this.stateStore.countWorkflowRuns({ sessionId }),
         fileCount: selected.length,
         totalBytes: selected.reduce((sum, file) => sum + file.sizeBytes, 0),
         deletable: blockers.length === 0,

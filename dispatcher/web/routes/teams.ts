@@ -1,4 +1,5 @@
 import { PolicyViolationError } from '../../core/policy.js';
+import { normalizeLimit, normalizeOffset } from '../../core/store/sqlite-helpers.js';
 import { ChatSyncError } from '../../core/chat-session-sync.js';
 import type {
   AgentTeamMember,
@@ -258,16 +259,20 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
 
   if (method === 'GET' && pathname === '/api/agent-chat/threads') {
     const archParam = url.searchParams.get('archived');
-    const opts = archParam === 'only'
+    const baseOpts = archParam === 'only'
       ? { archivedOnly: true }
       : (archParam === 'all' || archParam === '1' || archParam === 'true' ? { includeArchived: true } : {});
-    const threads = dispatcher.agentTeams.listChatThreads(tenantId, Number(url.searchParams.get('limit') ?? 50), opts);
+    const opts = {
+      ...baseOpts,
+      offset: normalizeOffset(url.searchParams.get('offset') ?? 0),
+    };
+    const threads = dispatcher.agentTeams.listChatThreads(tenantId, normalizeLimit(url.searchParams.get('limit') ?? 50, 50, 200), opts);
     sendJson(res, 200, { threads });
     return true;
   }
 
   if (method === 'POST' && pathname === '/api/agent-chat/workflow-runs') {
-    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const body = (await readJsonBody(req, 4 * 1024 * 1024)) as Record<string, unknown>;
     const workflowId = strField(body, 'workflow_id', 'workflowId') ?? '';
     if (!workflowId) {
       sendJson(res, 400, { error: { code: 'invalid_request', message: 'workflow_id is required' } });
@@ -315,7 +320,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   }
 
   if (method === 'POST' && pathname === '/api/agent-chat/send') {
-    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const body = (await readJsonBody(req, 4 * 1024 * 1024)) as Record<string, unknown>;
     try {
       const kindRaw = strField(body, 'target_kind', 'targetKind') ?? 'agent';
       const targetKind: ChatTargetKind =
@@ -455,8 +460,19 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   if (chatThreadMatch?.[1]) {
     const threadId = safeDecodePathSegment(chatThreadMatch[1]);
     if (method === 'GET') {
-      const messages = dispatcher.agentTeams.listChatMessages(threadId, tenantId, 200);
-      sendJson(res, 200, { threadId, messages });
+      try { await dispatcher.agentTeams.reconcilePendingChatMessages(threadId); } catch { /* best-effort */ }
+      const limit = normalizeLimit(url.searchParams.get('limit') ?? 200, 200, 1000);
+      const beforeRaw = url.searchParams.get('before_id');
+      const beforeId = beforeRaw !== null && Number.isFinite(Number(beforeRaw)) && Number(beforeRaw) > 0 ? Number(beforeRaw) : undefined;
+      const rows = dispatcher.agentTeams.listChatMessages(threadId, tenantId, limit + 1, beforeId);
+      const hasMore = rows.length > limit;
+      const messages = hasMore ? rows.slice(rows.length - limit) : rows;
+      sendJson(res, 200, {
+        threadId,
+        messages,
+        hasMore,
+        nextBeforeId: hasMore && messages[0] ? messages[0].id : null,
+      });
       return true;
     }
     if (method === 'PATCH') {

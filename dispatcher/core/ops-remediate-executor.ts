@@ -291,11 +291,28 @@ async function runRestartManagedNode(
   ledgerId: string,
 ): Promise<ActionOutcome> {
   if (!targetNodeId) throw new Error('target_node_id is required for restart_managed_node_service');
-  const restart: any = await host.nodeFederation.restartNode(targetNodeId, {
-    reason: 'ops-assistant remediation ' + ledgerId,
-    waitForOnline: true,
-    waitTimeoutMs: 90_000,
-  });
+  let restart: Record<string, unknown>;
+  try {
+    restart = await host.nodeFederation.restartNode(targetNodeId, {
+      reason: 'ops-assistant remediation ' + ledgerId,
+      timeoutMs: 12_000,
+      waitForOnline: true,
+      waitTimeoutMs: 90_000,
+    });
+  } catch (err) {
+    if (err instanceof PolicyViolationError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/aborted|abort|timeout|timed out|fetch failed|ECONNREFUSED|EHOSTUNREACH|ENOTFOUND|ETIMEDOUT/i.test(msg)) {
+      const reason = /^This operation was aborted$/i.test(msg.trim())
+        ? 'HTTP 请求超时未收到目标响应（底层连接被中止）'
+        : msg;
+      throw new PolicyViolationError(
+        'restart_node_unreachable',
+        `向目标节点 '${targetNodeId}' 投递 HTTP 自愈重启请求失败（目标当前离线或网络不可达，其 /ops/restart 接口无法送达）：${reason}。HTTP 重启接口由目标进程自身提供，请先恢复目标机器电源/休眠状态与网络/Tailscale 在线后重试。`,
+      );
+    }
+    throw err;
+  }
   let postProbe: Record<string, unknown> | null = null;
   try {
     postProbe = await host.nodeFederation.probeNode(targetNodeId, { forceRefresh: true, timeoutMs: 4000 });

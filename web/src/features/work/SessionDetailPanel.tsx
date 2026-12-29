@@ -12,6 +12,7 @@ import {
   buildSessionPromoteBody,
   canConfirmSessionDeletion,
 } from './work-models';
+import { JsonTextViewer } from '../../components/JsonViewer';
 
 function artifactName(a: unknown): string {
   if (typeof a === 'string') return a;
@@ -349,7 +350,7 @@ export function SessionDetailModal({
                   )}
                   <details style={{ marginTop: '6px' }}>
                     <summary style={{ cursor: 'pointer', fontSize: '12px', color: 'var(--accent)' }}>View sanitized transcript (Markdown)</summary>
-                    <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', maxHeight: '300px', overflowY: 'auto', background: 'var(--bg-canvas)', padding: '8px', borderRadius: '6px' }}>{t.transcript || '（无脱敏记录）'}</pre>
+                    <JsonTextViewer text={t.transcript || '（无脱敏记录）'} zh={zh} maxHeight={300} />
                   </details>
                 </div>
               ))}
