@@ -52,3 +52,23 @@ test('chatAgentLabel uses friendly General Assistant and custom descriptions', (
   assert.equal(chatAgentLabel({ id: 'general-assistant', chat_exposure: 'assistant', description: '通用助手（日常对话）' }), '通用助手（日常对话）');
   assert.equal(chatAgentLabel({ id: 'my_helper', source: 'local_registry', chat_exposure: 'assistant', description: '我的日常助手' }), '我的日常助手');
 });
+
+test('chatAgentCompactLabel produces short dropdown labels instead of long descriptions', () => {
+  const { chatAgentCompactLabel } = loadPureTsModule('web/src/lib/domain-normalizers.ts');
+  assert.equal(chatAgentCompactLabel({ id: 'general-assistant', description: '通用助手（日常对话）' }), '通用助手');
+  assert.equal(
+    chatAgentCompactLabel({ id: 'kimi_code_assistant', description: '直接调用本机 kimi_code ACP Worker 回复的对话助手' }),
+    'kimi_code_assistant',
+  );
+  assert.equal(chatAgentCompactLabel({ id: 'my_helper', name: '小K' }), '小K');
+  const longLabel = chatAgentCompactLabel({ id: 'x', name: '这是一个非常非常非常长的助手名称超过限制长度' });
+  assert.ok(longLabel.length <= 24, `expected label <=24 chars, got ${longLabel}`);
+});
+
+test('OmniComposer agent dropdown uses compact label and width-constrained CSS class', () => {
+  const composer = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/chat/OmniComposer.tsx'), 'utf8');
+  assert.ok(composer.includes('chatAgentCompactLabel'));
+  assert.ok(composer.includes('composer-agent-select'));
+  const css = fs.readFileSync(path.resolve(process.cwd(), 'web/src/styles/shell.css'), 'utf8');
+  assert.match(css, /\.composer-agent-select\s*\{[^}]*max-inline-size:/);
+});

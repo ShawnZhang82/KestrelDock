@@ -7,7 +7,7 @@ import type {
   WorkflowCatalogSummary,
 } from '../../lib/api';
 import { type Lang, t } from '../../lib/i18n';
-import { buildComposerProjectOptions, chatAgentLabel } from '../../lib/domain-normalizers';
+import { buildComposerProjectOptions, chatAgentCompactLabel, chatAgentLabel } from '../../lib/domain-normalizers';
 
 export type ComposerMode = 'agent' | 'team' | 'arena' | 'workflow';
 
@@ -265,15 +265,15 @@ export function OmniComposer({
             )}
             {mode === 'agent' && (
               <select
-                class="compact-select"
+                class="compact-select composer-agent-select"
                 aria-label={t(lang, 'targetAgent')}
                 value={selectedAgentId}
                 onChange={(e) => onSelectAgent((e.currentTarget as HTMLSelectElement).value)}
               >
                 {agents.length === 0 && <option value="coding/scout">coding/scout</option>}
                 {agents.map((a) => (
-                  <option key={a.id} value={a.id} disabled={a.effective_enabled === false}>
-                    {chatAgentLabel(a)}{chatAgentLabel(a) !== a.id ? ` (${a.id})` : ''}{a.effective_enabled === false ? ' · disabled' : ''}
+                  <option key={a.id} value={a.id} disabled={a.effective_enabled === false} title={`${a.id}${a.description ? ` — ${a.description}` : ''}`}>
+                    {chatAgentCompactLabel(a)}{a.effective_enabled === false ? ' · disabled' : ''}
                   </option>
                 ))}
               </select>

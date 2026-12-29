@@ -676,6 +676,12 @@
   flex-wrap: wrap;
 }
 
+.composer-agent-select {
+  max-inline-size: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .compact-select {
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-subtle);

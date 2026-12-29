@@ -251,6 +251,13 @@ export function chatAgentLabel(agent: AgentSummary): string {
   return agent.id === 'general-assistant' ? '通用助手（日常对话）' : agentDisplayName(agent);
 }
 
+export function chatAgentCompactLabel(agent: AgentSummary): string {
+  if (agent.id === 'general-assistant') return '通用助手';
+  const shortName = text(agent.name);
+  const candidate = shortName && shortName.length <= 16 ? shortName : agent.id;
+  return candidate.length > 24 ? `${candidate.slice(0, 23)}…` : candidate;
+}
+
 export function resolveAppendableThreadId(
   activeThreadId: string | null,
   threads: ChatThreadSummary[],
