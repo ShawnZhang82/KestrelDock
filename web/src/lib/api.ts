@@ -569,6 +569,8 @@ export interface TeamRunSummary {
   runId: string;
   kind?: string;
   mode?: string;
+  threadId?: string | null;
+  archived?: boolean;
   status: string;
   prompt?: string;
   teamId?: string;
@@ -1474,8 +1476,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ prompt }),
     }),
-  getTeamRuns: () =>
-    apiJson<{ runs?: unknown[] }>('/api/team-runs?limit=40').then((res) => ({ runs: normalizeTeamRunSummaries(res.runs) })),
+  getTeamRuns: (archived?: boolean) =>
+    apiJson<{ runs?: unknown[] }>(`/api/team-runs?limit=100&archived=${archived ? '1' : '0'}`).then((res) => ({ runs: normalizeTeamRunSummaries(res.runs) })),
+  updateTeamRunArchived: (runId: string, archived: boolean) =>
+    apiJson<{ teamRun: unknown }>(`/api/team-runs/${encodeURIComponent(runId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ archived }),
+    }).then((res) => ({ teamRun: normalizeTeamRunSummary(res.teamRun) })),
+  deleteTeamRun: (runId: string) =>
+    apiJson<{ deleted?: boolean; [key: string]: unknown }>(`/api/team-runs/${encodeURIComponent(runId)}`, {
+      method: 'DELETE',
+    }),
   getTeamRun: (runId: string) =>
     apiJson<{ teamRun: unknown }>(`/api/team-runs/${encodeURIComponent(runId)}`).then((res) => ({
       teamRun: normalizeTeamRunSummary(res.teamRun),

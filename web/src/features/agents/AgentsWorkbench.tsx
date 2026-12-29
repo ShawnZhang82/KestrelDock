@@ -27,6 +27,9 @@ interface AgentsWorkbenchProps {
   mcpServers: McpServerSummary[];
   schedules: ScheduleSummary[];
   onChatWithAgent: (agentId: string) => void;
+  onChatWithTeam?: (teamId: string) => void;
+  onStartArena?: (teamIds: string[]) => void;
+  onOpenChatThread?: (threadId: string) => void;
   onRefresh: () => void;
   onOpenCapabilityBinding?: (capability: string) => void;
   externalNodeId?: string | null;
@@ -45,6 +48,9 @@ export function AgentsWorkbench({
   mcpServers,
   schedules,
   onChatWithAgent,
+  onChatWithTeam,
+  onStartArena,
+  onOpenChatThread,
   onRefresh,
   onOpenCapabilityBinding,
   externalNodeId = null,
@@ -129,7 +135,16 @@ export function AgentsWorkbench({
         />
       )}
       {subTab === 'teams' && (
-        <TeamsPanel zh={zh} agents={agents} roleGroups={roleGroups} teams={teams} onRefresh={onRefresh} />
+        <TeamsPanel
+          zh={zh}
+          agents={agents}
+          roleGroups={roleGroups}
+          teams={teams}
+          onRefresh={onRefresh}
+          onChatWithTeam={onChatWithTeam ?? (() => {})}
+          onStartArena={onStartArena ?? (() => {})}
+          onOpenChatThread={onOpenChatThread}
+        />
       )}
       {subTab === 'schedules' && (
         <SchedulesPanel zh={zh} agents={agents} workflows={workflows} schedules={schedules} onRefresh={onRefresh} />

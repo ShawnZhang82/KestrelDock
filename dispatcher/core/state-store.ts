@@ -742,6 +742,9 @@ export class StateStore {
   public listTeamRuns(...args: Parameters<TeamRepository['listTeamRuns']>): ReturnType<TeamRepository['listTeamRuns']> {
     return this.teamRepo.listTeamRuns(...args);
   }
+  public deleteTeamRun(...args: Parameters<TeamRepository['deleteTeamRun']>): ReturnType<TeamRepository['deleteTeamRun']> {
+    return this.teamRepo.deleteTeamRun(...args);
+  }
   public appendChatMessage(...args: Parameters<TeamRepository['appendChatMessage']>): ReturnType<TeamRepository['appendChatMessage']> {
     return this.teamRepo.appendChatMessage(...args);
   }

@@ -9,8 +9,8 @@ import { ThreadRowItem } from './features/chat/ThreadRowItem';
 import { canConfirmChatThreadDeletion, filterSidebarThreads, type ThreadMenuAction, type ChatThreadDeleteMode } from './lib/chat-thread-menu';
 import { AgentsWorkbench } from './features/agents/AgentsWorkbench';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
-import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat } from './lib/domain-normalizers';
-import type { OmniSubmitPayload } from './features/chat/OmniComposer';
+import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat, composerStateForThread } from './lib/domain-normalizers';
+import type { ComposerMode, OmniSubmitPayload } from './features/chat/OmniComposer';
 import { FleetWorkbench } from './features/fleet/FleetWorkbench';
 import { WorkWorkbench } from './features/work/WorkWorkbench';
 import { SettingsWorkbench, type SettingsTab } from './features/settings/SettingsWorkbench';
@@ -121,6 +121,9 @@ export function App() {
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
+  const [composerMode, setComposerMode] = useState<ComposerMode>('agent');
+  const [selectedTeamId, setSelectedTeamId] = useState<string>('');
+  const [arenaTeamIds, setArenaTeamIds] = useState<string[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
   const [sending, setSending] = useState(false);
   const [workingProgress, setWorkingProgress] = useState<{ info: ToolProgressInfo; actor?: string } | null>(null);
@@ -480,8 +483,13 @@ export function App() {
     setWorkbench('chat');
     setActiveThreadId(threadId);
     void refreshSubagentProposals(threadId);
-    const targetAgent = resolveThreadTargetAgent(threads.find((thread) => thread.threadId === threadId));
-    if (targetAgent && chatAgents.some((agent) => agent.id === targetAgent)) setSelectedAgentId(targetAgent);
+    const foundThread = [...threads, ...archivedThreads].find((thread) => thread.threadId === threadId);
+    const composerTarget = composerStateForThread(foundThread);
+    setComposerMode(composerTarget.mode);
+    setSelectedTeamId(composerTarget.teamId);
+    setArenaTeamIds(composerTarget.arenaTeamIds);
+    const targetAgent = resolveThreadTargetAgent(foundThread);
+    if (composerTarget.mode === 'agent' && targetAgent && chatAgents.some((agent) => agent.id === targetAgent)) setSelectedAgentId(targetAgent);
     setSendError(null);
     try {
       const res = await api.getChatMessages(threadId, { limit: 200 });
@@ -1115,6 +1123,12 @@ export function App() {
               onSwitchWorkbench={(wb) => setWorkbench(wb)}
               onWorkflowStageDecision={handleChatStageDecision}
               onOpenTeamRun={(id) => setActiveTeamRunId(id)}
+              composerMode={composerMode}
+              onComposerModeChange={setComposerMode}
+              selectedTeamId={selectedTeamId}
+              onSelectTeam={setSelectedTeamId}
+              arenaTeamIds={arenaTeamIds}
+              onArenaTeamIdsChange={setArenaTeamIds}
               activeThreadId={activeThreadId}
               subagentProposals={subagentProposals}
               subagentBusyId={subagentBusyId}
@@ -1154,9 +1168,34 @@ export function App() {
                 const agent = agents.find((candidate) => candidate.id === agentId);
                 if (agent && !getAgentActionPolicy(agent).canChat) return;
                 const reset = resetForAgentChat();
+                setComposerMode('agent');
                 setActiveThreadId(reset.activeThreadId);
                 setMessages(reset.messages);
                 setSelectedAgentId(agentId);
+                setWorkbench('chat');
+              }}
+              onChatWithTeam={(teamId) => {
+                setComposerMode('team');
+                setSelectedTeamId(teamId);
+                setActiveThreadId(null);
+                activeThreadIdRef.current = null;
+                setMessages([]);
+                setHasEarlierMessages(false);
+                setSendError(null);
+                setWorkbench('chat');
+              }}
+              onStartArena={(teamIds) => {
+                setComposerMode('arena');
+                setArenaTeamIds(teamIds);
+                setActiveThreadId(null);
+                activeThreadIdRef.current = null;
+                setMessages([]);
+                setHasEarlierMessages(false);
+                setSendError(null);
+                setWorkbench('chat');
+              }}
+              onOpenChatThread={(threadId) => {
+                void selectThread(threadId);
                 setWorkbench('chat');
               }}
               onRefresh={() => void refreshAll()}

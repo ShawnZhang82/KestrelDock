@@ -25,18 +25,18 @@ interface TeamsPanelProps {
   roleGroups: RoleGroupSummary[];
   teams: TeamSummary[];
   onRefresh: () => void;
+  onChatWithTeam: (teamId: string) => void;
+  onStartArena: (teamIds: string[]) => void;
+  onOpenChatThread?: (threadId: string) => void;
 }
 
-export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPanelProps) {
+export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWithTeam, onStartArena, onOpenChatThread }: TeamsPanelProps) {
   const [teamForm, setTeamForm] = useState<{ edit: boolean; state: TeamFormState } | null>(null);
   const [arenaSelectedTeams, setArenaSelectedTeams] = useState<string[]>([]);
-  const [arenaPrompt, setArenaPrompt] = useState('');
-  const [arenaRubricText, setArenaRubricText] = useState('');
-  const [judgeKind, setJudgeKind] = useState<'none' | 'agent' | 'role'>('none');
-  const [judgeRefId, setJudgeRefId] = useState('');
   const [teamRuns, setTeamRuns] = useState<TeamRunSummary[]>([]);
+  const [archivedView, setArchivedView] = useState(false);
   const [detailRunId, setDetailRunId] = useState<string | null>(null);
-  const [runPromptFor, setRunPromptFor] = useState<{ team: TeamSummary; prompt: string } | null>(null);
+  const [deleteRunTarget, setDeleteRunTarget] = useState<TeamRunSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
 
@@ -52,13 +52,14 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
     return out.sort((a, b) => a.id.localeCompare(b.id));
   }, [roleGroups]);
 
-  function loadRuns() {
-    api.getTeamRuns().then((res) => setTeamRuns(res.runs ?? [])).catch(() => setTeamRuns([]));
+  function loadRuns(archived = archivedView) {
+    api.getTeamRuns(archived).then((res) => setTeamRuns(res.runs ?? [])).catch(() => setTeamRuns([]));
   }
 
   useEffect(() => {
-    loadRuns();
-  }, [teams.length]);
+    loadRuns(archivedView);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [archivedView, teams.length]);
 
   useEffect(() => {
     const hasRunning = teamRuns.some((r) => r.status === 'running');
@@ -106,25 +107,31 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
     }
   }
 
-  async function handleRunArena() {
-    if (arenaSelectedTeams.length < 2 || !arenaPrompt.trim()) return;
+  async function handleToggleArchiveRun(tr: TeamRunSummary) {
     setBusy(true);
-    setNotice({ tone: 'accent', text: zh ? '擂台赛进行中（多团队执行与裁判评分可能需要数分钟）…' : 'Arena running (may take several minutes)…' });
+    setNotice(null);
     try {
-      const rubric = arenaRubricText.split('\n').map((x) => x.trim()).filter(Boolean);
-      const res = await api.runArena(arenaSelectedTeams, arenaPrompt.trim(), {
-        ...(rubric.length ? { rubric } : {}),
-        ...(judgeKind === 'agent' && judgeRefId ? { judge_agent_id: judgeRefId } : {}),
-        ...(judgeKind === 'role' && judgeRefId ? { judge_role_id: judgeRefId } : {}),
-      });
-      setArenaPrompt('');
-      setNotice({ tone: 'ok', text: zh ? '多团队擂台赛已完成一轮，可查看详情' : 'Arena run finished round' });
-      loadRuns();
+      await api.updateTeamRunArchived(tr.runId, !archivedView);
+      await loadRuns(archivedView);
       onRefresh();
-      if (res.teamRun?.teamRunId) setDetailRunId(res.teamRun.teamRunId);
     } catch (err) {
-      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Arena launch failed' });
-      loadRuns();
+      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Archive failed' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmDeleteRun() {
+    if (!deleteRunTarget) return;
+    setBusy(true);
+    try {
+      await api.deleteTeamRun(deleteRunTarget.runId);
+      setDeleteRunTarget(null);
+      if (detailRunId === deleteRunTarget.runId) setDetailRunId(null);
+      await loadRuns(archivedView);
+      onRefresh();
+    } catch (err) {
+      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Delete failed' });
     } finally {
       setBusy(false);
     }
@@ -282,8 +289,8 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
               {(tm.members ?? []).map((m) => m.label || m.agentId || m.roleId || m.role).filter(Boolean).join(', ') || '—'}
             </div>
             <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '4px' }}>
+              <button type="button" class="pill-btn primary" data-team-chat-open={tm.id} onClick={() => onChatWithTeam(tm.id)}>{zh ? '在对话页对话' : 'Chat in Chat Page'}</button>
               <button type="button" class="pill-btn" onClick={() => setTeamForm({ edit: true, state: teamSummaryToFormState(tm) })}>{zh ? '编辑' : 'Edit'}</button>
-              <button type="button" class="pill-btn" onClick={() => setRunPromptFor((prev) => prev?.team.id === tm.id ? null : { team: tm, prompt: '' })}>{zh ? '运行任务' : 'Run'}</button>
               <button
                 type="button"
                 class={`team-chip ${arenaSelectedTeams.includes(tm.id) ? 'selected' : ''}`}
@@ -308,96 +315,108 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh }: TeamsPa
                 {zh ? '删除' : 'Delete'}
               </button>
             </div>
-            {runPromptFor?.team.id === tm.id && (
-              <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
-                <input class="field-input" style={{ fontSize: '12px' }} placeholder={zh ? '输入要团队执行的任务…' : 'Task prompt for team…'} value={runPromptFor.prompt} onInput={(e) => setRunPromptFor({ team: tm, prompt: (e.currentTarget as HTMLInputElement).value })} />
-                <button
-                  type="button"
-                  class="pill-btn primary"
-                  disabled={busy || !runPromptFor.prompt.trim()}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      const res = await api.runTeam(tm.id, runPromptFor.prompt.trim());
-                      setRunPromptFor(null);
-                      setNotice({ tone: 'ok', text: zh ? '团队任务已执行完成' : 'Team task finished' });
-                      loadRuns();
-                      onRefresh();
-                      if (res.teamRun?.teamRunId) setDetailRunId(res.teamRun.teamRunId);
-                    } catch (err) {
-                      setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Run failed' });
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                >
-                  {busy ? '…' : (zh ? '发送' : 'Send')}
-                </button>
-              </div>
-            )}
           </div>
         )} />
       </div>
 
-      <div class="inline-card">
-        <div class="inline-card-head">
-          <strong>⚔ {zh ? '多团队擂台赛' : 'Multi-Team Compete Arena'}</strong>
-          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-            {zh ? `已选 ${arenaSelectedTeams.length} 个团队（需 ≥ 2）` : `${arenaSelectedTeams.length} selected (min 2)`}
-          </span>
+      <div class="inline-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+        <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+          {zh ? '团队对话统一在对话页进行，不在配置页发起。可在上方勾选团队后一键前往对话页的「多队擂台」模式。' : 'Team conversations are started in the Chat page.'}
         </div>
-        <div class="field-stack" style={{ gap: '8px' }}>
-          <textarea class="field-textarea" rows={2} value={arenaPrompt} onInput={(e) => setArenaPrompt((e.currentTarget as HTMLTextAreaElement).value)} placeholder={zh ? '输入同题竞赛目标，对比各团队方案质量…' : 'Shared challenge prompt…'} />
-          <textarea class="field-textarea" rows={2} value={arenaRubricText} onInput={(e) => setArenaRubricText((e.currentTarget as HTMLTextAreaElement).value)} placeholder={zh ? '评分维度 rubric（每行一条，可选）' : 'Rubric criteria (one per line, optional)'} />
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <select class="compact-select" value={judgeKind} onChange={(e) => {
-              const k = (e.currentTarget as HTMLSelectElement).value as 'none' | 'agent' | 'role';
-              setJudgeKind(k);
-              setJudgeRefId(k === 'none' ? '' : (optionsForKind(k as 'agent' | 'role')[0]?.id ?? ''));
-            }}>
-              <option value="none">{zh ? '默认裁判' : 'Default judge'}</option>
-              <option value="agent">Agent {zh ? '裁判' : 'judge'}</option>
-              <option value="role">Role {zh ? '裁判' : 'judge'}</option>
-            </select>
-            {judgeKind !== 'none' && (
-              <select class="field-select" style={{ flex: 1, maxWidth: '360px' }} value={judgeRefId} onChange={(e) => setJudgeRefId((e.currentTarget as HTMLSelectElement).value)}>
-                {optionsForKind(judgeKind as 'agent' | 'role', judgeRefId).map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
-              </select>
-            )}
-            <button type="button" class="pill-btn primary" disabled={busy || arenaSelectedTeams.length < 2 || !arenaPrompt.trim()} onClick={() => void handleRunArena()}>
-              {busy ? (zh ? '进行中…' : 'Running…') : `▶ ${zh ? '发起擂台对比' : 'Launch Arena'}`}
-            </button>
-            <button type="button" class="pill-btn" onClick={() => loadRuns()}>{zh ? '刷新运行列表' : 'Refresh runs'}</button>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+          <button type="button" class="pill-btn primary" data-arena-go-chat onClick={() => onStartArena(arenaSelectedTeams)}>
+            {zh ? `在对话页发起擂台${arenaSelectedTeams.length > 0 ? `（已选 ${arenaSelectedTeams.length} 队）` : ''}` : 'Start Arena in Chat'}
+          </button>
+          {arenaSelectedTeams.length > 0 && (
+            <button type="button" class="pill-btn" onClick={() => setArenaSelectedTeams([])}>{zh ? '清空已选团队' : 'Clear selected'}</button>
+          )}
+        </div>
+      </div>
+
+      <div class="inline-card" data-team-runs-card>
+        <div class="inline-card-head" style={{ flexWrap: 'wrap', gap: '8px' }}>
+          <strong>{zh ? '团队对话明细（运行记录）' : 'Team conversation details'}</strong>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button type="button" class={`pill-btn ${!archivedView ? 'primary' : ''}`} data-team-runs-view="active" onClick={() => setArchivedView(false)}>{zh ? '未归档' : 'Active'}</button>
+            <button type="button" class={`pill-btn ${archivedView ? 'primary' : ''}`} data-team-runs-view="archived" onClick={() => setArchivedView(true)}>{zh ? '已归档' : 'Archived'}</button>
+            <button type="button" class="pill-btn" onClick={() => loadRuns(archivedView)}>{zh ? '刷新' : 'Refresh'}</button>
           </div>
         </div>
-
-        <PaginatedItems items={teamRuns} renderItem={(tr) => (
+        {teamRuns.length === 0 && (
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '8px' }}>
+            {archivedView ? (zh ? '暂无已归档的团队运行明细' : 'No archived runs') : (zh ? '暂无团队运行明细；去对话页发起团队协作后会在这里同步记录。' : 'No team runs yet')}
+          </div>
+        )}
+        <PaginatedItems items={teamRuns} resetKey={archivedView ? 'archived' : 'active'} renderItem={(tr) => (
           <div key={tr.runId} class="inline-card" style={{ background: 'var(--bg-canvas)', marginTop: '8px' }} data-team-run-id={tr.runId}>
-            <div class="inline-card-head">
-              <span class="mono" style={{ fontSize: '12px' }}>{tr.runId} · {tr.status}</span>
-              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                {tr.winnerTeamId && <span class="status-chip ok">优胜: {tr.winnerTeamId}</span>}
-                <button type="button" class="pill-btn" onClick={() => setDetailRunId(tr.runId)}>{zh ? '查看详情' : 'Details'}</button>
+            <div class="inline-card-head" style={{ flexWrap: 'wrap', gap: '6px' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span class="mono" style={{ fontSize: '11.5px' }}>{tr.runId}</span>
+                <span class={`status-chip ${tr.status === 'succeeded' ? 'ok' : tr.status === 'failed' ? 'err' : 'accent'}`}>{tr.status}</span>
+                <span class="status-chip">{tr.mode === 'arena' ? (zh ? '多队擂台' : 'Arena') : (zh ? '团队协作' : 'Team')}</span>
               </div>
+              <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{tr.createdAt ? new Date(tr.createdAt).toLocaleString(zh ? 'zh-CN' : 'en-US') : ''}</span>
             </div>
-            {tr.prompt && <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>{tr.prompt}</div>}
+            {tr.prompt && <div style={{ fontSize: '12.5px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{tr.prompt.slice(0, 240)}{tr.prompt.length > 240 ? '…' : ''}</div>}
             {tr.results && tr.results.length > 0 && (
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
-                {tr.results.map((r) => (
-                  <span key={r.teamId} class="status-chip">{r.teamName || r.teamId}{r.score !== undefined ? ` · ${r.score}` : ''}</span>
-                ))}
+                {tr.results.map((r) => <span key={r.teamId} class="status-chip">{r.teamName || r.teamId}{r.score !== undefined ? ` · ${r.score}` : ''}</span>)}
               </div>
             )}
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+              <button type="button" class="pill-btn" data-team-run-detail={tr.runId} onClick={() => setDetailRunId(tr.runId)}>{zh ? '查看详情' : 'Details'}</button>
+              {tr.threadId && onOpenChatThread && (
+                <button type="button" class="pill-btn" data-team-run-open-chat={tr.runId} onClick={() => onOpenChatThread(tr.threadId!)}>{zh ? '去对话页查看会话' : 'Open chat thread'}</button>
+              )}
+              <button type="button" class="pill-btn" data-team-run-archive={tr.runId} disabled={busy} onClick={() => void handleToggleArchiveRun(tr)}>
+                {archivedView ? (zh ? '恢复归档' : 'Unarchive') : (zh ? '归档' : 'Archive')}
+              </button>
+              <button
+                type="button"
+                class="pill-btn"
+                data-team-run-delete={tr.runId}
+                disabled={busy || tr.status === 'running'}
+                title={tr.status === 'running' ? (zh ? '运行中的团队任务不可删除' : 'Running team task cannot be deleted') : undefined}
+                style={{ color: 'var(--err)' }}
+                onClick={() => setDeleteRunTarget(tr)}
+              >
+                {zh ? '删除' : 'Delete'}
+              </button>
+            </div>
           </div>
         )} />
       </div>
+
+      {deleteRunTarget && (
+        <ModalDialog
+          size="sm"
+          testId="team-run-delete-modal"
+          title={zh ? '删除团队运行明细？' : 'Delete team run record?'}
+          onClose={() => { if (!busy) setDeleteRunTarget(null); }}
+          footer={(
+            <>
+              <button type="button" class="pill-btn" disabled={busy} onClick={() => setDeleteRunTarget(null)}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" class="pill-btn primary" data-confirm-delete-team-run disabled={busy} onClick={() => void confirmDeleteRun()}>
+                {busy ? '…' : (zh ? '确认删除' : 'Confirm delete')}
+              </button>
+            </>
+          )}
+        >
+          <div style={{ fontSize: '13px', whiteSpace: 'normal' }}>
+            {zh
+              ? `将删除运行明细记录 ${deleteRunTarget.runId}（不影响团队本身配置）。若它关联了对话会话，需同时清理会话请在对话页左侧会话菜单中删除该会话。`
+              : `This deletes run record ${deleteRunTarget.runId}. Associated chat threads are managed from the Chat page.`}
+          </div>
+        </ModalDialog>
+      )}
 
       {detailRunId && (
         <ArenaRunDetailModal
           zh={zh}
           runId={detailRunId}
           onClose={() => setDetailRunId(null)}
-          onChanged={() => { loadRuns(); onRefresh(); }}
+          onChanged={() => { loadRuns(archivedView); onRefresh(); }}
+          {...(onOpenChatThread ? { onOpenThread: (tid: string) => { setDetailRunId(null); onOpenChatThread(tid); } } : {})}
         />
       )}
     </div>

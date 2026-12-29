@@ -156,6 +156,8 @@ export function normalizeTeamRunSummary(input: unknown): TeamRunSummary {
   return {
     runId,
     ...(mode ? { mode, kind: mode } : {}),
+    archived: source['archived'] === true || Number(source['archived'] ?? 0) === 1,
+    ...(text(source['threadId']) ? { threadId: text(source['threadId']) } : {}),
     status: text(source['status']) ?? 'unknown',
     ...(text(source['prompt']) ? { prompt: text(source['prompt']) } : {}),
     ...(text(source['teamId']) ? { teamId: text(source['teamId']) } : {}),
@@ -256,6 +258,23 @@ export function chatAgentCompactLabel(agent: AgentSummary): string {
   const shortName = text(agent.name);
   const candidate = shortName && shortName.length <= 16 ? shortName : agent.id;
   return candidate.length > 24 ? `${candidate.slice(0, 23)}…` : candidate;
+}
+
+export function composerStateForThread(
+  thread: { targetKind?: string | null; targetId?: string | null } | null | undefined,
+): { mode: 'agent' | 'team' | 'arena'; agentId?: string; teamId: string; arenaTeamIds: string[] } {
+  if (thread?.targetKind === 'team') {
+    return { mode: 'team', teamId: thread.targetId ?? '', arenaTeamIds: [] };
+  }
+  if (thread?.targetKind === 'arena') {
+    return {
+      mode: 'arena',
+      teamId: '',
+      arenaTeamIds: (thread.targetId ?? '').split(',').map((s) => s.trim()).filter(Boolean),
+    };
+  }
+  const agentId = thread?.targetId ? thread.targetId : undefined;
+  return { mode: 'agent', ...(agentId ? { agentId } : {}), teamId: '', arenaTeamIds: [] };
 }
 
 export function resolveAppendableThreadId(

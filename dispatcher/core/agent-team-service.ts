@@ -156,6 +156,23 @@ export class AgentTeamService {
     return this.deps.stateStore.deleteTeam(teamId, tenantId);
   }
 
+  public archiveTeamRun(
+    teamRunId: string,
+    archived: boolean,
+    tenantId?: string,
+  ): AgentTeamRunRecord | null {
+    return this.deps.stateStore.updateTeamRun(teamRunId, { archived }, tenantId);
+  }
+
+  public deleteTeamRun(teamRunId: string, tenantId?: string): boolean {
+    const existing = this.getTeamRun(teamRunId, tenantId);
+    if (!existing) return false;
+    if (existing.status === 'running') {
+      throw new Error(`Team run '${teamRunId}' is still running and cannot be deleted`);
+    }
+    return this.deps.stateStore.deleteTeamRun(teamRunId, tenantId);
+  }
+
   public getTeamRun(teamRunId: string, tenantId?: string): AgentTeamRunRecord | null {
     return this.deps.stateStore.getTeamRun(teamRunId, tenantId);
   }

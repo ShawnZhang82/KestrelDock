@@ -54,6 +54,12 @@ interface ConversationStageProps {
   onWorkflowStageDecision?: (runId: string, stageId: string, decision: 'approved' | 'rejected', note: string) => Promise<void>;
   activeThreadId?: string | null;
   onOpenTeamRun?: (teamRunId: string) => void;
+  composerMode: import('../features/chat/OmniComposer').ComposerMode;
+  onComposerModeChange: (mode: import('../features/chat/OmniComposer').ComposerMode) => void;
+  selectedTeamId: string;
+  onSelectTeam: (id: string) => void;
+  arenaTeamIds: string[];
+  onArenaTeamIdsChange: (ids: string[]) => void;
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
   onSubagentProposalDecision?: (proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[]) => Promise<void>;
@@ -90,6 +96,12 @@ export function ConversationStage({
   onWorkflowStageDecision,
   activeThreadId = null,
   onOpenTeamRun,
+  composerMode,
+  onComposerModeChange,
+  selectedTeamId,
+  onSelectTeam,
+  arenaTeamIds,
+  onArenaTeamIdsChange,
   subagentProposals = [],
   subagentBusyId = null,
   onSubagentProposalDecision,
@@ -295,6 +307,12 @@ export function ConversationStage({
         onSelectNode={onSelectNode}
         onSubmit={onSubmitOmni}
         onOpenAgentsManage={() => onSwitchWorkbench('agents')}
+        mode={composerMode}
+        onModeChange={onComposerModeChange}
+        teamId={selectedTeamId}
+        onTeamChange={onSelectTeam}
+        arenaTeamIds={arenaTeamIds}
+        onArenaTeamsChange={onArenaTeamIdsChange}
       />
     </div>
   );

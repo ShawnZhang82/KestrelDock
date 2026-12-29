@@ -173,10 +173,12 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     const modeParam = url.searchParams.get('mode');
     const mode: TeamRunMode | undefined =
       modeParam === 'arena' || modeParam === 'single_team' ? modeParam : undefined;
+    const archivedRaw = url.searchParams.get('archived');
     const runs = dispatcher.agentTeams.listTeamRuns({
       mode,
       tenantId,
       limit: Number(url.searchParams.get('limit') ?? 40),
+      archived: archivedRaw === 'all' ? undefined : archivedRaw === '1' || archivedRaw === 'true',
     });
     sendJson(res, 200, { runs });
     return true;
@@ -244,15 +246,49 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   }
 
   const teamRunItemMatch = pathname.match(/^\/api\/team-runs\/([^/]+)$/);
-  if (method === 'GET' && teamRunItemMatch?.[1]) {
+  if (teamRunItemMatch?.[1]) {
     const teamRunId = safeDecodePathSegment(teamRunItemMatch[1]);
-    const teamRun = dispatcher.agentTeams.getTeamRun(teamRunId, tenantId);
-    if (!teamRun) {
-      sendJson(res, 404, { error: { code: 'team_run_not_found', message: `Team run not found: ${teamRunId}` } });
-    } else {
-      sendJson(res, 200, { teamRun });
+    if (method === 'GET') {
+      const teamRun = dispatcher.agentTeams.getTeamRun(teamRunId, tenantId);
+      if (!teamRun) {
+        sendJson(res, 404, { error: { code: 'team_run_not_found', message: `Team run not found: ${teamRunId}` } });
+      } else {
+        sendJson(res, 200, { teamRun });
+      }
+      return true;
     }
-    return true;
+    if (method === 'PATCH') {
+      const body = (await readJsonBody(req)) as Record<string, unknown>;
+      if (typeof body['archived'] !== 'boolean') {
+        sendJson(res, 400, { error: { code: 'invalid_request', message: 'archived must be a boolean' } });
+        return true;
+      }
+      const updated = dispatcher.agentTeams.archiveTeamRun(teamRunId, body['archived'], tenantId);
+      if (!updated) {
+        sendJson(res, 404, { error: { code: 'team_run_not_found', message: `Team run not found: ${teamRunId}` } });
+      } else {
+        sendJson(res, 200, { teamRun: updated });
+      }
+      return true;
+    }
+    if (method === 'DELETE') {
+      try {
+        const deleted = dispatcher.agentTeams.deleteTeamRun(teamRunId, tenantId);
+        if (!deleted) {
+          sendJson(res, 404, { error: { code: 'team_run_not_found', message: `Team run not found: ${teamRunId}` } });
+        } else {
+          sendJson(res, 200, { deleted: true, teamRunId });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/still running/i.test(msg)) {
+          sendJson(res, 409, { error: { code: 'team_run_still_running', message: msg } });
+        } else {
+          sendJson(res, 400, { error: { code: 'team_run_delete_failed', message: msg } });
+        }
+      }
+      return true;
+    }
   }
 
   // ---- Conversational Agent / Team / Arena Chat Console ----

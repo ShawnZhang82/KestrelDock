@@ -86,6 +86,7 @@ export interface AgentTeamRunRecord {
   createdAt: string;
   updatedAt: string;
   finishedAt: string | null;
+  archived?: boolean;
 }
 
 export interface AgentChatMessageRecord {
@@ -263,6 +264,7 @@ export class TeamRepository {
       updatedAt: String(row['updated_at']),
       finishedAt:
         typeof row['finished_at'] === 'string' && row['finished_at'] ? row['finished_at'] : null,
+      archived: Number(row['archived'] ?? 0) === 1 || row['archived'] === true,
     };
   }
 
@@ -489,13 +491,14 @@ export class TeamRepository {
       humanWinnerTeamId?: string | null;
       humanWinnerNote?: string | null;
       finishedAt?: string | null;
+      archived?: boolean;
     },
     tenantId?: string,
   ): AgentTeamRunRecord | null {
     const existing = this.getTeamRun(teamRunId, tenantId);
     if (!existing) return null;
     const sets: string[] = [];
-    const params: Array<string | null> = [];
+    const params: Array<string | number | null> = [];
     if (patch.status !== undefined) {
       sets.push('status = ?');
       params.push(patch.status);
@@ -522,6 +525,10 @@ export class TeamRepository {
       sets.push('finished_at = ?');
       params.push(patch.finishedAt);
     }
+    if (patch.archived !== undefined) {
+      sets.push('archived = ?');
+      params.push(patch.archived ? 1 : 0);
+    }
     if (sets.length === 0) return existing;
     sets.push('updated_at = ?');
     params.push(new Date().toISOString());
@@ -547,13 +554,17 @@ export class TeamRepository {
   }
 
   public listTeamRuns(
-    filter: { mode?: TeamRunMode; tenantId?: string; limit?: number } = {},
+    filter: { mode?: TeamRunMode; tenantId?: string; limit?: number; archived?: boolean } = {},
   ): AgentTeamRunRecord[] {
     const conditions: string[] = [];
     const params: Array<string | number> = [];
     if (filter.mode) {
       conditions.push('mode = ?');
       params.push(filter.mode);
+    }
+    if (filter.archived !== undefined) {
+      conditions.push('COALESCE(archived, 0) = ?');
+      params.push(filter.archived ? 1 : 0);
     }
     if (filter.tenantId !== undefined) {
       conditions.push('tenant_id = ?');
@@ -565,6 +576,13 @@ export class TeamRepository {
       .prepare(`SELECT * FROM agent_team_runs ${where} ORDER BY created_at DESC LIMIT ?`)
       .all(...params) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapTeamRunRow(r));
+  }
+
+  public deleteTeamRun(teamRunId: string, tenantId?: string): boolean {
+    const whereTenant = tenantId !== undefined ? ' AND tenant_id = ?' : '';
+    const params: string[] = tenantId !== undefined ? [teamRunId, tenantId] : [teamRunId];
+    const res = this.db.prepare(`DELETE FROM agent_team_runs WHERE team_run_id = ?${whereTenant}`).run(...params);
+    return Number(res.changes ?? 0) > 0;
   }
 
   // ---- Chat Messages & Threads ----

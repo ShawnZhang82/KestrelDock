@@ -27,6 +27,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/form-control-height-uniform.test.js',
   'unit/acp-output-filter.test.js',
   'unit/modal-dialog-forms.test.js',
+  'integration/team-run-archive-delete.test.js',
+  'unit/team-chat-navigation-model.test.js',
   'role-policy/policy.test.js',
   'integration/agent-workflow-store.test.js',
   'integration/workflow-hard-delete.test.js',

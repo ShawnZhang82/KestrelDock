@@ -37,6 +37,12 @@ interface OmniComposerProps {
   onSelectNode: (id: string) => void;
   onSubmit: (payload: OmniSubmitPayload) => void;
   onOpenAgentsManage?: () => void;
+  mode: ComposerMode;
+  onModeChange: (mode: ComposerMode) => void;
+  teamId: string;
+  onTeamChange: (id: string) => void;
+  arenaTeamIds: string[];
+  onArenaTeamsChange: (ids: string[]) => void;
 }
 
 interface MentionOption {
@@ -60,11 +66,14 @@ export function OmniComposer({
   onSelectNode,
   onSubmit,
   onOpenAgentsManage,
+  mode,
+  onModeChange: setMode,
+  teamId,
+  onTeamChange: setTeamId,
+  arenaTeamIds,
+  onArenaTeamsChange,
 }: OmniComposerProps) {
-  const [mode, setMode] = useState<ComposerMode>('agent');
   const [draft, setDraft] = useState('');
-  const [teamId, setTeamId] = useState<string>('');
-  const [arenaTeamIds, setArenaTeamIds] = useState<string[]>([]);
   const [workflowId, setWorkflowId] = useState<string>('');
   const [projectPath, setProjectPath] = useState<string>('');
   const [allowRuntimeDelegation, setAllowRuntimeDelegation] = useState(false);
@@ -132,7 +141,7 @@ export function OmniComposer({
   }
 
   function toggleArenaTeam(id: string) {
-    setArenaTeamIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    onArenaTeamsChange(arenaTeamIds.includes(id) ? arenaTeamIds.filter((x) => x !== id) : [...arenaTeamIds, id]);
   }
 
   const canSend =

@@ -1,20 +1,23 @@
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { api, type TeamRunSummary } from '../lib/api';
 import { JsonViewer } from './JsonViewer';
+import { ModalDialog } from './ModalDialog';
 
 interface ArenaRunDetailModalProps {
   zh: boolean;
   runId: string;
   onClose: () => void;
   onChanged?: () => void;
+  onOpenThread?: (threadId: string) => void;
 }
 
-export function ArenaRunDetailModal({ zh, runId, onClose, onChanged }: ArenaRunDetailModalProps) {
+export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThread }: ArenaRunDetailModalProps) {
   const [run, setRun] = useState<TeamRunSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [pickNote, setPickNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -47,20 +50,64 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged }: ArenaRunD
     }
   }
 
+  async function toggleArchive() {
+    if (!run) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateTeamRunArchived(runId, !run.archived);
+      await load();
+      onChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeRun() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteTeamRun(runId);
+      onChanged?.();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const scores = run?.judgeVerdict?.scoresByTeamId ?? {};
 
   return (
-    <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div class="kdk-modal-card" data-team-run-detail={runId} style={{ maxWidth: '980px', width: '96vw', maxHeight: '90vh', overflowY: 'auto' }}>
-        <div class="inline-card-head">
-          <strong class="mono">{zh ? '团队 / 擂台运行详情' : 'Team / Arena Run'} · {runId}</strong>
-          <div style={{ display: 'flex', gap: '6px' }}>
-            <button type="button" class="pill-btn" onClick={() => void load()}>{zh ? '刷新' : 'Refresh'}</button>
-            <button type="button" class="pill-btn" onClick={onClose}>✕</button>
-          </div>
-        </div>
+    <ModalDialog
+      size="xl"
+      testId="arena-run-detail-modal"
+      title={`${zh ? '团队 / 擂台运行详情' : 'Team / Arena Run'} · ${runId}`}
+      onClose={onClose}
+      headerRight={(
+        <>
+          {run && <button type="button" class="pill-btn" disabled={busy} onClick={() => void toggleArchive()}>{run.archived ? (zh ? '取消归档' : 'Unarchive') : (zh ? '归档' : 'Archive')}</button>}
+          {run && <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busy || run.status === 'running'} onClick={() => setConfirmDelete(true)}>{zh ? '删除' : 'Delete'}</button>}
+          {run?.threadId && onOpenThread && <button type="button" class="pill-btn" onClick={() => onOpenThread(run.threadId!)}>{zh ? '查看所属会话' : 'Open thread'}</button>}
+          <button type="button" class="pill-btn" onClick={() => void load()}>{zh ? '刷新' : 'Refresh'}</button>
+        </>
+      )}
+    >
+      <div data-team-run-detail={runId}>
         {loading && <div style={{ marginTop: '10px', color: 'var(--text-muted)' }}>{zh ? '加载中…' : 'Loading…'}</div>}
-        {error && <div class="status-chip" style={{ color: 'var(--err)', margin: '8px 0' }}>{error}</div>}
+        {error && <div class="status-chip" style={{ color: 'var(--err)', margin: '8px 0', whiteSpace: 'normal' }}>{error}</div>}
+        {confirmDelete && (
+          <div class="inline-card warn" style={{ marginTop: '8px' }}>
+            <div style={{ fontSize: '12.5px' }}>{zh ? '确认删除此条团队运行明细记录？此操作不可恢复。' : 'Delete this team run record permanently?'}</div>
+            <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
+              <button type="button" class="pill-btn" disabled={busy} onClick={() => setConfirmDelete(false)}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" class="pill-btn primary" disabled={busy} onClick={() => void removeRun()}>{busy ? '…' : (zh ? '确认删除' : 'Confirm delete')}</button>
+            </div>
+          </div>
+        )}
         {run && !loading && (
           <div class="field-stack" style={{ marginTop: '10px' }}>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -143,6 +190,6 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged }: ArenaRunD
           </div>
         )}
       </div>
-    </div>
+    </ModalDialog>
   );
 }

@@ -532,7 +532,8 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         tenant_id TEXT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        finished_at TEXT NULL
+        finished_at TEXT NULL,
+        archived INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE INDEX IF NOT EXISTS idx_agent_team_runs_tenant
@@ -682,6 +683,10 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     }
     db.exec('CREATE INDEX IF NOT EXISTS idx_workflow_runs_session ON workflow_runs(session_id, created_at DESC)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_workflow_runs_chat_thread ON workflow_runs(chat_thread_id, created_at DESC)');
+    const teamRunCols = db.prepare('PRAGMA table_info(agent_team_runs)').all() as unknown as Array<{ name: string }>;
+    if (teamRunCols.length > 0 && !teamRunCols.some((column) => column.name === 'archived')) {
+      db.exec('ALTER TABLE agent_team_runs ADD COLUMN archived INTEGER NOT NULL DEFAULT 0');
+    }
 
     // BUG-011: Forward-compatible migration for tenant-partitioned agent_memory_entries PK
     const memCols = db.prepare('PRAGMA table_info(agent_memory_entries)').all() as unknown as Array<{ name: string }>;
