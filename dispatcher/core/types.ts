@@ -670,9 +670,11 @@ export interface RoleDefinition {
   skillContents: RoleSkillContent[];
   tools: string[];
   mcp_tools: RoleMcpToolBinding[];
+  /** Role baseline sandbox; overridden only when an Agent explicitly selects permission_profile. */
   sandbox_profile: SandboxProfile;
+  /** Role baseline write mode (also drives CLI ACP plan/auto); overridden by explicit permission_profile except preserved isolated_worktree. */
   write_access: WriteAccess;
-  /** Maximum trusted permission tier granted to this role; omitted legacy roles resolve to read. */
+  /** Role baseline permission tier (fallback when Agent permission_profile is null); omitted legacy roles resolve to read. */
   permission_tier?: PermissionTier;
   /** P28.3: Optional declarative zero-model degradation plan (overrides name-suffix heuristic). */
   fallback_plan?: {

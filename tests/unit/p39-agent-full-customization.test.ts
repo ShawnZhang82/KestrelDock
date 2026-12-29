@@ -337,7 +337,21 @@ test('P41 Permission profile persists on custom and overlay Agents via REST and 
 
     const cleared = await putAgent('pp_test_helper', { role: 'general/researcher', permission_profile: null });
     assert.equal(cleared.statusCode, 200);
-    assert.equal((dispatcher.getAgentConfig('pp_test_helper')?.agent as Record<string, unknown>)?.['permission_profile'], null);
+    const clearedAgent = dispatcher.getAgentConfig('pp_test_helper')?.agent as Record<string, unknown>;
+    assert.equal(clearedAgent?.['permission_profile'], null);
+    assert.equal(clearedAgent?.['effective_permission_profile'], null);
+    assert.equal(typeof clearedAgent?.['recommended_permission_profile'], 'string');
+
+    const unsetAgent = await putAgent('pp_unset_role_baseline', { role: 'general/researcher', chat_exposure: 'assistant' });
+    assert.equal(unsetAgent.statusCode, 200);
+    const unsetDetail = dispatcher.getAgentConfig('pp_unset_role_baseline')?.agent as Record<string, unknown>;
+    assert.equal(unsetDetail?.['permission_profile'], null);
+    const regRole = dispatcher.agentRegistry.getAgent('pp_unset_role_baseline');
+    assert.ok(regRole);
+    const { buildPreQueueEffectiveRole } = await import('../../dispatcher/core/agent-effective-config.js');
+    const preRole = buildPreQueueEffectiveRole(dispatcher.registry.requireEnabled('general/researcher'), regRole!, dispatcher.registry);
+    assert.equal(preRole.permission_tier, dispatcher.registry.requireEnabled('general/researcher').permission_tier);
+    assert.equal(preRole.write_access, dispatcher.registry.requireEnabled('general/researcher').write_access);
 
     const overlay = await putAgent('general-assistant', { permission_profile: 'read_only' });
     assert.equal(overlay.statusCode, 200, JSON.stringify(overlay.body));

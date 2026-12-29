@@ -14,9 +14,8 @@ export function inferPermissionProfileFromLegacy(input: {
   sandbox_profile?: string | null;
 }): PermissionProfileId {
   const tier = input.permission_tier ?? 'read';
-  const writeAccess = input.write_access ?? 'none';
   if (tier === 'admin' || tier === 'deploy' || tier === 'execute') return 'trusted_auto';
-  if (writeAccess === 'none' && tier === 'read') return 'read_only';
+  if (tier === 'read') return 'read_only';
   return 'daily_collab';
 }
 
@@ -34,12 +33,12 @@ export function permissionProfileSummary(id: PermissionProfileId, zh: boolean): 
   }
   if (id === 'trusted_auto') {
     return zh
-      ? '常规执行与子代理委派自动放行；不含 admin 系统管理权限，高危动作仍受底层安全策略约束。'
-      : 'Auto-runs routine execution and allowed subagent delegations; excludes admin tier and stays subject to policy gates.';
+      ? '权限等级 execute：允许文件读写与命令/测试执行，子代理委派自动放行；不含 admin/deploy 系统与部署权限。'
+      : 'Tier execute: file writes and shell/test execution plus automatic subagent delegation; excludes admin/deploy tiers.';
   }
   return zh
-    ? '日常默认档：可读代码与执行受控任务，写入与合并按沙箱基线执行，子代理按安全审查自动分流。'
-    : 'Default tier: read code and run controlled tasks, writes follow sandbox baseline, subagents follow review policy.';
+    ? '权限等级 write：允许读写工作区文件（isolated_worktree 角色保留补丁审批）；不放开 shell_exec 命令执行（execute 级）。'
+    : 'Tier write: workspace file read/write (worktree roles keep patch review); does not grant shell_exec (execute tier).';
 }
 
 export function defaultSubagentPolicyForProfile(id: PermissionProfileId): 'auto_review' | 'always_ask' | 'auto_all' {

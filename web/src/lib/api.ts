@@ -441,7 +441,8 @@ export interface AgentConfigDetail {
   network_scope?: 'local_only' | 'any';
   data_policy?: 'local_only' | 'cloud_allowed';
   permission_profile?: string | null;
-  effective_permission_profile?: string;
+  effective_permission_profile?: string | null;
+  recommended_permission_profile?: string;
   write_access?: string;
   permission_tier?: string;
   sandbox_profile?: string;

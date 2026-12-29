@@ -66,8 +66,6 @@ export function AssistantsPanel({
       initial: tpl
         ? {
             role: tpl.id,
-            write_access: tpl.write_access,
-            permission_tier: tpl.permission_tier,
             data_policy: (tpl.data_policy as 'local_only' | 'cloud_allowed') ?? 'local_only',
             soul: tpl.soulContent ?? '',
             skills: tpl.skills ?? [],

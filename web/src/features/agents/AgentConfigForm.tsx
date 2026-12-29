@@ -256,12 +256,18 @@ export function AgentConfigForm({
                 data-permission-profile
                 value={v.permission_profile}
                 onChange={(e) => {
-                  const p = (e.currentTarget as HTMLSelectElement).value as PermissionProfileId;
+                  const val = (e.currentTarget as HTMLSelectElement).value;
+                  if (val === 'inherit') {
+                    patch({ permission_profile: 'inherit' });
+                    return;
+                  }
+                  const p = val as PermissionProfileId;
                   patch({ permission_profile: p, subagent_policy: defaultSubagentPolicyForProfile(p) });
                 }}
               >
+                <option value="inherit">{zh ? '跟随 Role 基线（默认，推荐）' : 'Follow Role baseline (default)'}</option>
                 {PERMISSION_PROFILE_IDS.map((id) => (
-                  <option key={id} value={id}>{permissionProfileLabel(id, zh)}{id === 'daily_collab' ? (zh ? '（默认）' : ' (default)') : ''}</option>
+                  <option key={id} value={id}>{permissionProfileLabel(id, zh)}</option>
                 ))}
               </select>
             </label>
@@ -285,8 +291,14 @@ export function AgentConfigForm({
             </label>
           </div>
           <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.55 }} data-permission-profile-summary>
-            {permissionProfileSummary(v.permission_profile, zh)}
-            {zh ? ` 联动子代理启动策略：${v.subagent_policy}` : ` Linked subagent policy: ${v.subagent_policy}`}
+            {v.permission_profile === 'inherit'
+              ? (zh ? '默认跟随所选 Role 的权限与沙箱基线执行，不会改动角色原有的写模式（如补丁 worktree）或权限等级。' : 'Follows the selected Role baseline; never overrides role write mode or tier.')
+              : (
+                <>
+                  {permissionProfileSummary(v.permission_profile, zh)}
+                  {zh ? ` 联动子代理启动策略：${v.subagent_policy}` : ` Linked subagent policy: ${v.subagent_policy}`}
+                </>
+              )}
           </div>
           <details style={{ marginTop: '6px' }}>
             <summary style={{ cursor: 'pointer', fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '高级网络范围' : 'Advanced network scope'}</summary>

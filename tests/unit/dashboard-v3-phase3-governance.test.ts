@@ -30,8 +30,9 @@ function loadPureTsModule(relativePath: string): Record<string, any> {
 test('permission profile pure model, form payload roundtrip and simplified permission UI wiring', () => {
   const pm = loadPureTsModule('web/src/features/agents/permission-profile-model.ts');
   assert.equal(pm['inferPermissionProfileFromLegacy']({ write_access: 'none', permission_tier: 'read' }), 'read_only');
+  assert.equal(pm['inferPermissionProfileFromLegacy']({ write_access: 'artifacts_only', permission_tier: 'read' }), 'read_only');
   assert.equal(pm['inferPermissionProfileFromLegacy']({ write_access: 'isolated_worktree', permission_tier: 'write' }), 'daily_collab');
-  assert.equal(pm['inferPermissionProfileFromLegacy']({ write_access: 'none', permission_tier: 'execute' }), 'trusted_auto');
+  assert.equal(pm['inferPermissionProfileFromLegacy']({ write_access: 'none', permission_tier: 'deploy' }), 'trusted_auto');
   assert.equal(pm['defaultSubagentPolicyForProfile']('read_only'), 'always_ask');
   assert.equal(pm['defaultSubagentPolicyForProfile']('daily_collab'), 'auto_review');
   assert.equal(pm['defaultSubagentPolicyForProfile']('trusted_auto'), 'auto_all');
@@ -39,13 +40,16 @@ test('permission profile pure model, form payload roundtrip and simplified permi
 
   const { agentDetailToFormValues, formValuesToUpsertBody } = loadPureTsModule('web/src/features/agents/agent-form-payload.ts');
   const freshVals = agentDetailToFormValues({ role: 'general/researcher' }, 'assistant');
-  assert.equal(freshVals.permission_profile, 'daily_collab');
-  assert.equal(formValuesToUpsertBody(freshVals, false)['permission_profile'], 'daily_collab');
+  assert.equal(freshVals.permission_profile, 'inherit');
+  assert.equal(formValuesToUpsertBody(freshVals, false)['permission_profile'], null);
 
   const tplVals = agentDetailToFormValues({ role: 'general/researcher', write_access: 'none', permission_tier: 'read' }, 'assistant');
-  assert.equal(tplVals.permission_profile, 'read_only');
-  const savedVals = agentDetailToFormValues({ permission_profile: 'trusted_auto', effective_permission_profile: 'daily_collab' }, 'assistant');
+  assert.equal(tplVals.permission_profile, 'inherit');
+  const savedVals = agentDetailToFormValues({ permission_profile: 'trusted_auto', effective_permission_profile: 'trusted_auto' }, 'assistant');
   assert.equal(savedVals.permission_profile, 'trusted_auto');
+  assert.equal(formValuesToUpsertBody(savedVals, true)['permission_profile'], 'trusted_auto');
+  const resetVals = { ...savedVals, permission_profile: 'inherit' };
+  assert.equal(formValuesToUpsertBody(resetVals, true)['permission_profile'], null);
 
   const root = process.cwd();
   const agentForm = fs.readFileSync(path.join(root, 'web/src/features/agents/AgentConfigForm.tsx'), 'utf8');

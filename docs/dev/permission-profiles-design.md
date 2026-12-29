@@ -1,7 +1,7 @@
 # 权限档位（Permission Profile）与分层职责设计
 
 > 目标：权限细节只配置一次，每一层只关心自己的职责；避免 Role、Agent、团队、会话重复配置权限导致用户困惑。
-> 状态：**Phase 1（P46.1）与 Phase 2（P46.2）均已落地**（模型/表单持久化、Role 基线折叠、审批批量处理、运行时权限四元组按 Agent 档位裁决、会话级子代理同类免问授权）；仅剩 Phase 3（存量字段迁移收尾）。
+> 状态：**P46 全部阶段（P46.1–P46.3）已完成**。采用「默认跟随 Role 基线 + 用户显式选择权限档位才覆盖」的安全模型，不做有风险的批量写库迁移。
 
 ## 1. 设计原则
 
@@ -22,10 +22,10 @@
 | `daily_collab` | 日常协作（默认） | `write` | `workspace_direct` | `workspace_test_no_net` | `auto_review` |
 | `trusted_auto` | 可信自动 | `execute` | `workspace_direct` | `workspace_test_no_net` | `auto_all` |
 
-旧配置推断规则（`inferPermissionProfileFromLegacy`）：
-- `permission_tier` 为 `admin` / `deploy` / `execute` → `trusted_auto`；
-- `write_access` 为 `none` 且 `permission_tier` 为 `read`（含缺省） → `read_only`；
-- 其余 → `daily_collab`。
+推荐档位提示规则（`inferPermissionProfileFromLegacy`，**仅用于展示推荐标签，绝不自动覆盖未设档 Agent 的 Role 基线**）：
+- `permission_tier` 为 `admin` / `deploy` / `execute` → 推荐 `trusted_auto`；
+- `permission_tier` 为 `read`（含缺省） → 推荐 `read_only`；
+- `permission_tier` 为 `write` → 推荐 `daily_collab`。
 
 ## 3. Phase 1（已实现）范围与边界
 
@@ -63,6 +63,12 @@
   - 会话删除（`deleteSubagentProposalsByThread`，含 `chatSessionSync` 清理流程）同步删除该 `threadId` 的所有免问授权；过期记录自动清理。
   - `admin`/工作流三门禁审批与 `isolated_worktree` 补丁合并审批不走此免问通道，保留人工把关；工作流审批可在「待我审批」抽屉用批量批准/拒绝一次处理。
 
-## 5. 后续阶段（Phase 3，可选收尾）
+## 5. Phase 3（P46.3，已完成）：默认「跟随 Role 基线」与安全收尾
 
-- **Phase 3（P46.3）**：如需可将存量未显式设置 `permission_profile` 的 Agent 批量落盘为推断值（目前读时推断 `effective_permission_profile` 已足够且无迁移风险）；Role YAML 权限四元组作为未设档 Agent 的兼容回退继续保留。
+- **不做批量写库的原因（往返非无损）**：内置 Role 的权限基线差异很大且与三档 Profile 不是一一映射——例如 `general/researcher`（`permission_tier=read, write_access=artifacts_only`）、`ops/deployer`（`permission_tier=deploy, write_access=none`）、`coding/tester`（`execute` + `artifacts_only`）。若按推断强行落盘为 `daily_collab` 或 `trusted_auto` 并套四元组，会**放宽** researcher/tester 的写模式为 `workspace_direct`，或把 deployer 的 `deploy` **降级**为 `execute`。
+- **解决方案**：`AgentConfigForm` 权限档位下拉增加首选项 **「跟随 Role 基线（默认，推荐）」**（前端值 `'inherit'`，提交时映射为 `permission_profile: null`）。未显式设置 `permission_profile` 的 Agent 打开编辑弹窗直接点保存也会提交 `null`，运行时完全按 Role 基线执行，**绝不隐式改写角色权限**。
+- **三个显式档位只由用户主动选择后生效**，语义清晰递进：
+  - `read_only`（`read` + `none` + `readonly_local_only`）：纯只读，CLI ACP 走 `plan` 模式；
+  - `daily_collab`（`write` + `workspace_direct`）：文件级读写（`isolated_worktree` 保留补丁审批），不放开需要 `execute` 的 `shell_exec`；
+  - `trusted_auto`（`execute` + `workspace_direct`）：允许命令/测试执行（`shell_exec` 为 `execute`），子代理自动委派，仍不含 `admin`/`deploy`。
+- **兼容回退与推荐提示**：`getAgentConfigView` 返回 `permission_profile`（显式值或 `null`）、`effective_permission_profile`（同显式值，`null` 表示跟随 Role 基线）和仅作展示参考的 `recommended_permission_profile`（`read` → `read_only` 推荐、`write` → `daily_collab` 推荐、`execute/deploy/admin` → `trusted_auto` 推荐）。Role 的 `permission_tier` / `write_access` / `sandbox_profile` 在 `types.ts` 与文档中正式定位为「未设档 Agent 的 Role 基线回退」；用户主动编辑保存 Agent 时即按自己选择的档位惰性落盘，无需后台批量迁移。

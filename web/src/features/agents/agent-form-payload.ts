@@ -5,15 +5,8 @@ function parseProfileIdLocal(raw: unknown): PermissionProfileId | null {
   return raw === 'read_only' || raw === 'daily_collab' || raw === 'trusted_auto' ? raw : null;
 }
 
-function inferProfileFromLegacyLocal(input: { write_access?: string | null; permission_tier?: string | null }): PermissionProfileId {
-  const tier = input.permission_tier ?? 'read';
-  if (tier === 'admin' || tier === 'deploy' || tier === 'execute') return 'trusted_auto';
-  if ((input.write_access ?? 'none') === 'none' && tier === 'read') return 'read_only';
-  return 'daily_collab';
-}
-
 export interface AgentFormSubmitValues {
-  permission_profile: PermissionProfileId;
+  permission_profile: PermissionProfileId | 'inherit';
   id: string;
   role: string;
   description: string;
@@ -62,12 +55,7 @@ export function agentDetailToFormValues(
     ? [...detail.allowed_subagents]
     : undefined;
   return {
-    permission_profile:
-      parseProfileIdLocal(detail.permission_profile) ??
-      parseProfileIdLocal(detail.effective_permission_profile) ??
-      (detail.id || detail.write_access !== undefined || detail.permission_tier !== undefined
-        ? inferProfileFromLegacyLocal(detail)
-        : 'daily_collab'),
+    permission_profile: parseProfileIdLocal(detail.permission_profile) ?? 'inherit',
     id: detail.id ?? '',
     role: detail.role || 'general/researcher',
     description: detail.description ?? '',
@@ -134,7 +122,7 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
     skills: v.skills,
     memory_namespace: v.memory_namespace.trim(),
     data_policy: v.data_policy,
-    permission_profile: v.permission_profile,
+    permission_profile: v.permission_profile === 'inherit' ? null : v.permission_profile,
     extra_tools: Array.isArray(v.extra_tools) ? [...v.extra_tools] : [],
     max_turns: v.max_turns !== '' && v.max_turns !== undefined ? v.max_turns : null,
     subagent_policy: v.subagent_policy,
