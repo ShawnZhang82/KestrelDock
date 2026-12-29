@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
+import { WorkbenchHeader, WorkbenchScaffold, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import { confirmAction, showToast } from '../../components/GlobalFeedbackHost';
 import { statusLabel } from '../../lib/labels';
 import {
@@ -279,22 +279,27 @@ export function WorkflowsWorkbench({
   const catalogActive = selectedWf?.activeVersion ?? null;
 
   return (
-    <div class="workbench-frame">
-      <WorkbenchHeader
-        title={zh ? '工作流' : 'Workflows'}
-        subtitle={zh ? '编排与发布版本化工作流，处理运行审批、导入导出与跨节点工具同步' : 'Author and publish versioned workflows, review runs, bundles, and fleet tool sync'}
-      />
-      <WorkbenchTabs
-        active={subTab}
-        onChange={changeSubTab}
-        label={zh ? '工作流功能分类' : 'Workflow sections'}
-        tabs={[
-          { id: 'catalog', label: zh ? '目录与编排' : 'Catalog & Studio' },
-          { id: 'runs', label: zh ? '运行与审批' : 'Runs & Approvals', count: runs.length },
-          { id: 'templates', label: zh ? '模板与导入导出' : 'Templates & Bundles' },
-          { id: 'fleet', label: zh ? '集群与工具' : 'Fleet & Tools' },
-        ]}
-      />
+    <WorkbenchScaffold
+      header={(
+        <WorkbenchHeader
+          title={zh ? '工作流' : 'Workflows'}
+          subtitle={zh ? '编排与发布版本化工作流，处理运行审批、导入导出与跨节点工具同步' : 'Author and publish versioned workflows, review runs, bundles, and fleet tool sync'}
+        />
+      )}
+      tabs={(
+        <WorkbenchTabs
+          active={subTab}
+          onChange={changeSubTab}
+          label={zh ? '工作流功能分类' : 'Workflow sections'}
+          tabs={[
+            { id: 'catalog', label: zh ? '目录与编排' : 'Catalog & Studio' },
+            { id: 'runs', label: zh ? '运行与审批' : 'Runs & Approvals', count: runs.length },
+            { id: 'templates', label: zh ? '模板与导入导出' : 'Templates & Bundles' },
+            { id: 'fleet', label: zh ? '集群与工具' : 'Fleet & Tools' },
+          ]}
+        />
+      )}
+    >
 
       {notice && (
         <div class={`status-chip ${notice.tone}`} style={{ display: 'block', marginBottom: '8px', whiteSpace: 'pre-wrap' }}>
@@ -551,6 +556,6 @@ export function WorkflowsWorkbench({
       )}
 
       {subTab === 'fleet' && <WorkflowFleetPanel zh={zh} workflows={workflows} />}
-    </div>
+    </WorkbenchScaffold>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
+import { WorkbenchHeader, WorkbenchScaffold, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import { statusLabel } from '../../lib/labels';
 import {
   api,
@@ -159,24 +159,30 @@ export function FleetWorkbench({
   };
 
   return (
-    <div class="workbench-frame" data-fleet-workbench>
-      <WorkbenchHeader
-        title={zh ? '节点与运维' : 'Nodes & Operations'}
-        subtitle={zh ? '监控集群三层健康，管理节点接入、版本升级、事件告警与运维自动化' : 'Monitor cluster health, manage node registration, upgrades, incidents, and ops automation'}
-        actions={<button type="button" class="pill-btn" onClick={onRefresh}>↻ {zh ? '刷新状态' : 'Refresh'}</button>}
-      />
-      <WorkbenchTabs<FleetSubTab>
-        active={subTab}
-        onChange={changeSubTab}
-        label={zh ? '运维功能分类' : 'Operations sections'}
-        tabs={[
-          { id: 'nodes', label: zh ? '节点与网关' : 'Nodes & Gateway' },
-          { id: 'upgrade', label: zh ? '升级与同步' : 'Upgrades & Sync' },
-          { id: 'incidents', label: zh ? '告警与事件' : 'Incidents', count: openIncidents.length > 0 ? openIncidents.length : undefined },
-          { id: 'storage', label: zh ? '资源与存储' : 'Resources & Storage' },
-          { id: 'ops_automation', label: zh ? '运维自动化' : 'Ops Automation' },
-        ]}
-      />
+    <WorkbenchScaffold
+      frameAttrs={{ 'data-fleet-workbench': '' }}
+      header={(
+        <WorkbenchHeader
+          title={zh ? '节点与运维' : 'Nodes & Operations'}
+          subtitle={zh ? '监控集群三层健康，管理节点接入、版本升级、事件告警与运维自动化' : 'Monitor cluster health, manage node registration, upgrades, incidents, and ops automation'}
+          actions={<button type="button" class="pill-btn" onClick={onRefresh}>↻ {zh ? '刷新状态' : 'Refresh'}</button>}
+        />
+      )}
+      tabs={(
+        <WorkbenchTabs<FleetSubTab>
+          active={subTab}
+          onChange={changeSubTab}
+          label={zh ? '运维功能分类' : 'Operations sections'}
+          tabs={[
+            { id: 'nodes', label: zh ? '节点与网关' : 'Nodes & Gateway' },
+            { id: 'upgrade', label: zh ? '升级与同步' : 'Upgrades & Sync' },
+            { id: 'incidents', label: zh ? '告警与事件' : 'Incidents', count: openIncidents.length > 0 ? openIncidents.length : undefined },
+            { id: 'storage', label: zh ? '资源与存储' : 'Resources & Storage' },
+            { id: 'ops_automation', label: zh ? '运维自动化' : 'Ops Automation' },
+          ]}
+        />
+      )}
+    >
 
       {subTab === 'nodes' && (
         <NodesGatewaySection
@@ -249,8 +255,7 @@ export function FleetWorkbench({
           )}
         </div>
       )}
-
-    </div>
+    </WorkbenchScaffold>
   );
 }
 

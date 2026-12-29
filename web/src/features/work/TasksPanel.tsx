@@ -90,7 +90,7 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
             <button type="button" class="pill-btn primary" onClick={() => setQuickOpen(true)}>+ {zh ? '快速派发任务' : 'Quick Dispatch'}</button>
           </div>
         </div>
-        <div class="agent-form-grid" style={{ marginTop: '8px' }}>
+        <div class="agent-form-grid wb-compact-filter-grid" style={{ marginTop: '8px' }}>
           <label class="field-group">
             <span class="field-label">{zh ? '角色' : 'Role'}</span>
             <select class="field-select" data-field="task-filter-role" value={roleFilter} onChange={(e) => setRoleFilter((e.currentTarget as HTMLSelectElement).value)}>
@@ -129,7 +129,7 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
         <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? `共筛选出 ${filtered.length} 个任务（最多加载最近 100 个）` : `${filtered.length} tasks matched (up to latest 100 loaded)`}</div>
       </div>
 
-      <details class="inline-card">
+      <details class="inline-card wb-compact-details">
         <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>{zh ? '调度队列公平性' : 'Queue Fairness'}</summary>
         {roleQueues.length === 0 ? (
           <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginTop: '8px' }}>{zh ? `当前调度器未报告按角色队列明细（活动模型槽位 ${String(scheduler['activeModel'] ?? '—')} / ${String(scheduler['effectiveModelLimit'] ?? '—')}）。` : `Scheduler has not reported per-role queue detail (active model slots ${String(scheduler['activeModel'] ?? '—')} / ${String(scheduler['effectiveModelLimit'] ?? '—')}).`}</div>
@@ -144,7 +144,7 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
         )}
       </details>
 
-      <details class="inline-card">
+      <details class="inline-card wb-compact-details">
         <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>{zh ? '执行器扩缩容建议' : 'Worker Scaling Recommendations'}</summary>
         <div style={{ marginTop: '6px' }}>
           <button type="button" class="pill-btn" disabled={scalingBusy} onClick={() => void loadScaling()}>{scalingBusy ? (zh ? '分析中…' : 'Analyzing…') : (zh ? '加载扩缩容建议' : 'Load Scaling Advice')}</button>

@@ -66,3 +66,11 @@ test('Schedule detail and Project detail also use ModalDialog instead of inline 
   assert.equal(proj.includes('<div class="inline-card" data-project-detail-panel'), false);
   assert.ok(proj.includes('data-project-detail-panel'));
 });
+
+test('ProjectsPanel only opens the project detail modal on explicit project click, never auto-selects first project', () => {
+  const proj = read('web/src/features/work/ProjectsPanel.tsx');
+  assert.equal(proj.includes('selectProject(visible[0]'), false, 'ProjectsPanel must not auto-select the first project');
+  assert.equal(/useEffect\(\(\)\s*=>\s*\{\s*(?:void\s+)?(?:selectProject|openDetail)\(/.test(proj), false, 'selectProject/openDetail must not run inside a useEffect');
+  assert.equal(proj.includes('visible[0]'), false, 'ProjectsPanel must not reference the first visible project for auto-selection');
+  assert.match(proj, /onClick=\{\(\) => void selectProject\(p\.id\)\}/, 'project tab click must trigger selectProject');
+});

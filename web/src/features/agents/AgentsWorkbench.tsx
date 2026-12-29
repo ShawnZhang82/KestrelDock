@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
+import { WorkbenchHeader, WorkbenchScaffold, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import type {
   AgentSummary,
   McpServerSummary,
@@ -80,24 +80,29 @@ export function AgentsWorkbench({
   const roleCount = roleGroups.reduce((n, g) => n + (g.roles?.length ?? 0), 0);
 
   return (
-    <div class="workbench-frame">
-      <WorkbenchHeader
-        title={zh ? '智能体与团队' : 'Agents & Teams'}
-        subtitle={zh ? '日常助手负责对话，子 Agent 与团队负责专项执行，Role 蓝图定义底层能力边界' : 'Daily assistants handle conversations; subagents and teams execute; role blueprints define boundaries'}
-      />
-      <WorkbenchTabs<AgentsSubTab>
-        active={subTab}
-        onChange={changeSubTab}
-        label={zh ? '智能体分类' : 'Agent sections'}
-        tabs={[
-          { id: 'assistants', label: zh ? '日常助手' : 'Daily Assistants', count: assistantCount },
-          { id: 'subagents', label: zh ? '子智能体' : 'Subagents', count: subagentCount },
-          { id: 'roles', label: zh ? '角色蓝图' : 'Role Blueprints', count: roleCount },
-          { id: 'teams', label: zh ? '团队' : 'Teams', count: teams.length },
-          { id: 'schedules', label: zh ? '定时任务' : 'Schedules', count: schedules.length },
-          { id: 'ops', label: zh ? '运行与质量' : 'Runs & Quality' },
-        ]}
-      />
+    <WorkbenchScaffold
+      header={(
+        <WorkbenchHeader
+          title={zh ? '智能体与团队' : 'Agents & Teams'}
+          subtitle={zh ? '日常助手负责对话，子 Agent 与团队负责专项执行，Role 蓝图定义底层能力边界' : 'Daily assistants handle conversations; subagents and teams execute; role blueprints define boundaries'}
+        />
+      )}
+      tabs={(
+        <WorkbenchTabs<AgentsSubTab>
+          active={subTab}
+          onChange={changeSubTab}
+          label={zh ? '智能体分类' : 'Agent sections'}
+          tabs={[
+            { id: 'assistants', label: zh ? '日常助手' : 'Daily Assistants', count: assistantCount },
+            { id: 'subagents', label: zh ? '子智能体' : 'Subagents', count: subagentCount },
+            { id: 'roles', label: zh ? '角色蓝图' : 'Role Blueprints', count: roleCount },
+            { id: 'teams', label: zh ? '团队' : 'Teams', count: teams.length },
+            { id: 'schedules', label: zh ? '定时任务' : 'Schedules', count: schedules.length },
+            { id: 'ops', label: zh ? '运行与质量' : 'Runs & Quality' },
+          ]}
+        />
+      )}
+    >
 
       {subTab === 'assistants' && (
         <AssistantsPanel
@@ -163,6 +168,6 @@ export function AgentsWorkbench({
       {subTab === 'ops' && (
         <AgentOpsPanel lang={lang} roleGroups={roleGroups} externalNodeId={externalNodeId} nodeContextNonce={nodeContextNonce} />
       )}
-    </div>
+    </WorkbenchScaffold>
   );
 }

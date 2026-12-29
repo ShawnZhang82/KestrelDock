@@ -415,3 +415,12 @@ test('syncDraftForCapability refreshes only the quick-bound slot draft and prese
   assert.equal(next.coding_deep.backend, 'b9');
   assert.equal(next.coding_deep.reasoning_mode, 'high');
 });
+
+test('ModelsSettingsPanel uses structured sections, aligned binding table and non-redundant pagination/notice', () => {
+  const src = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/settings/models/ModelsSettingsPanel.tsx'), 'utf8');
+  assert.ok(src.includes('WorkbenchSection'), 'ModelsSettingsPanel uses WorkbenchSection layout');
+  assert.ok(src.includes('<table data-capability-bindings-panel') && src.includes('data-capability-row={cap}'), 'Capability bindings render as aligned table rows with scroll anchor');
+  assert.ok(src.includes('data-model-row={row.id}') && src.includes('cap-fallback-input'), 'Model catalog uses table rows and compact fallback inputs');
+  assert.equal(src.includes('PaginatedItems'), false, 'Backend cards do not emit a floating standalone pagination bar');
+  assert.equal(src.includes('setLocalNotice({ tone, text });\n    onNotify?.(tone, text);'), false, 'Notification is not duplicated in both local and parent banners');
+});

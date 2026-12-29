@@ -87,3 +87,33 @@ test('UX-04/UX-05/UX-06: Placement Matcher moved out of UpgradeSyncSection and A
   assert.ok(schedSrc.includes('运维内置'), 'SchedulesPanel badges ops.* schedules');
   assert.ok(autoSrc.includes('onOpenSchedules'), 'OpsAutonomyPanel links to SchedulesPanel');
 });
+
+test('Reusable WorkbenchScaffold keeps header+tabs fixed with natural-height scrolling body across all workbenches', () => {
+  const layout = read('web/src/components/WorkbenchLayout.tsx');
+  assert.ok(layout.includes('export function WorkbenchScaffold'), 'WorkbenchLayout exports WorkbenchScaffold');
+  assert.ok(layout.includes('wb-scaffold-body') && layout.includes('data-workbench-scaffold-body'), 'Scaffold renders a dedicated panel scroll body');
+
+  const css = read('web/src/styles/shell.css');
+  assert.match(css, /\.workbench-frame\.wb-scaffold\s*\{[^}]*overflow:\s*hidden[^}]*\}/, 'Scaffold frame disables outer page scroll');
+  assert.match(css, /\.wb-scaffold-body\s*\{[^}]*overflow-y:\s*auto[^}]*\}/, 'Scaffold body scrolls vertically below fixed header and tabs');
+  assert.match(css, /\.wb-scaffold-body\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0[^}]*\}/, 'Scaffold children keep natural heights without stretching');
+  assert.match(css, /\.wb-scaffold\s+\.entity-tabs\s*\{[^}]*align-content:\s*start[^}]*\}/, 'Entity card grids align to start instead of stretching rows');
+  assert.equal(css.includes('wb-list-fill-card'), false, 'No flex-stretch card class remains');
+
+  for (const rel of [
+    'web/src/features/work/WorkWorkbench.tsx',
+    'web/src/features/workflows/WorkflowsWorkbench.tsx',
+    'web/src/features/agents/AgentsWorkbench.tsx',
+    'web/src/features/settings/SettingsWorkbench.tsx',
+    'web/src/features/fleet/FleetWorkbench.tsx',
+  ]) {
+    const src = read(rel);
+    assert.ok(src.includes('<WorkbenchScaffold') && src.includes('</WorkbenchScaffold>'), `${rel} uses WorkbenchScaffold`);
+    assert.equal(src.includes('class="workbench-frame"'), false, `${rel} delegates root workbench-frame to WorkbenchScaffold`);
+  }
+
+  for (const rel of ['TasksPanel.tsx', 'SessionsPanel.tsx', 'ProjectsPanel.tsx']) {
+    const src = read(`web/src/features/work/${rel}`);
+    assert.equal(src.includes('wb-list-fill-card') || src.includes('wb-table-scroll'), false, `${rel} must not force-stretch list cards`);
+  }
+});

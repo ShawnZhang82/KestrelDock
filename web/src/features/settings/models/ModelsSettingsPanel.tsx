@@ -23,7 +23,8 @@ import {
   type CapabilityBindingDraft,
   type ModelCatalogRow,
 } from './backend-form-model';
-import { PaginatedItems, PaginationControls, usePagination } from '../../../components/PaginationBar';
+import { PaginationControls, usePagination } from '../../../components/PaginationBar';
+import { WorkbenchSection } from '../../../components/WorkbenchLayout';
 
 interface ModelsSettingsPanelProps {
   lang: Lang;
@@ -53,43 +54,58 @@ function ModelCatalogItem(props: {
   const effectiveCap = slots.includes(cap) ? cap : (slots[0] ?? 'coding_fast');
 
   return (
-    <div data-model-row={row.id} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', padding: '7px 10px', borderBottom: '1px solid var(--border-default)', fontSize: '12px' }}>
-      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
-        <input type="checkbox" checked={row.enabled} disabled={busy} title={zh ? '启用/禁用该模型' : 'Enable/disable model'} onChange={(e) => onToggle(row.id, (e.currentTarget as HTMLInputElement).checked)} />
-        <span class="mono" style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{row.id}</span>
-        {row.status && (
-          <span class={`status-chip ${row.status === 'healthy' ? 'ok' : row.status === 'disabled' || row.status === 'untested' ? '' : 'warn'}`}>
-            {row.status}{typeof row.latencyMs === 'number' ? ` ${row.latencyMs}ms` : ''}
-          </span>
-        )}
-        {row.supportsTools === true && <span class="status-chip ok">tools✓</span>}
-        {row.supportsTools === false && <span class="status-chip warn">tools✗</span>}
-        {row.circuitState && row.circuitState !== 'closed' && <span class="status-chip warn">{row.circuitState}</span>}
-      </div>
-      <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-        <button type="button" class="pill-btn" disabled={busy || !row.enabled} onClick={() => onProbe(row.id)}>
-          {zh ? '探测' : 'Probe'}
-        </button>
-        <select class="field-select field-select-sm" value={effectiveCap} onChange={(e) => setCap((e.currentTarget as HTMLSelectElement).value)}>
-          {slots.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
-        <button
-          type="button"
-          class="pill-btn primary"
-          disabled={binding || !effectiveCap}
-          onClick={() => {
-            setBinding(true);
-            setBindRes(null);
-            void onBind(effectiveCap, row.id).then(setBindRes).finally(() => setBinding(false));
-          }}
-        >
-          {binding ? '…' : (zh ? `绑定 ${backendName}` : 'Bind')}
-        </button>
-      </div>
+    <>
+      <tr data-model-row={row.id} style={{ borderBottom: bindRes ? 'none' : undefined }}>
+        <td style={{ textAlign: 'center' }}>
+          <input type="checkbox" checked={row.enabled} disabled={busy} title={zh ? '启用/禁用该模型' : 'Enable/disable model'} onChange={(e) => onToggle(row.id, (e.currentTarget as HTMLInputElement).checked)} />
+        </td>
+        <td class="mono" style={{ fontWeight: 600, fontSize: '12px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{row.id}</td>
+        <td>
+          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+            {row.status && (
+              <span class={`status-chip ${row.status === 'healthy' ? 'ok' : row.status === 'disabled' || row.status === 'untested' ? '' : 'warn'}`}>
+                {row.status}{typeof row.latencyMs === 'number' ? ` ${row.latencyMs}ms` : ''}
+              </span>
+            )}
+            {row.supportsTools === true && <span class="status-chip ok">tools✓</span>}
+            {row.supportsTools === false && <span class="status-chip warn">tools✗</span>}
+            {row.circuitState && row.circuitState !== 'closed' && <span class="status-chip warn">{row.circuitState}</span>}
+          </div>
+        </td>
+        <td>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <select class="field-select field-select-sm" style={{ flex: 1, minWidth: 0 }} value={effectiveCap} onChange={(e) => setCap((e.currentTarget as HTMLSelectElement).value)}>
+              {slots.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+            <button
+              type="button"
+              class="pill-btn primary"
+              style={{ flexShrink: 0 }}
+              disabled={binding || !effectiveCap}
+              onClick={() => {
+                setBinding(true);
+                setBindRes(null);
+                void onBind(effectiveCap, row.id).then(setBindRes).finally(() => setBinding(false));
+              }}
+            >
+              {binding ? '…' : (zh ? `绑定 ${backendName}` : 'Bind')}
+            </button>
+          </div>
+        </td>
+        <td style={{ textAlign: 'right' }}>
+          <button type="button" class="pill-btn" disabled={busy || !row.enabled} onClick={() => onProbe(row.id)}>
+            {zh ? '探测' : 'Probe'}
+          </button>
+        </td>
+      </tr>
       {bindRes && (
-        <div class={`status-chip ${bindRes.tone}`} style={{ width: '100%', marginTop: '4px' }}>{bindRes.text}</div>
+        <tr data-model-bind-result={row.id}>
+          <td colSpan={5} style={{ paddingTop: '4px' }}>
+            <div class={`status-chip ${bindRes.tone}`} style={{ whiteSpace: 'normal' }}>{bindRes.text}</div>
+          </td>
+        </tr>
       )}
-    </div>
+    </>
   );
 }
 
@@ -112,8 +128,8 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
   const [editing, setEditing] = useState<{ backend?: BackendSummary | null; preset?: BackendPreset | null } | null>(null);
 
   function notify(tone: 'ok' | 'err' | 'accent', text: string) {
-    setLocalNotice({ tone, text });
-    onNotify?.(tone, text);
+    if (onNotify) onNotify(tone, text);
+    else setLocalNotice({ tone, text });
   }
 
   function mergeDiscovered(name: string, models: string[]) {
@@ -342,210 +358,282 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
     : [];
   const slots = capabilitySlots(capabilityBindings);
   const catalogPg = usePagination(catalogRows, 10, [catalogBackend?.name ?? '', modelFilter]);
+  const backendsPg = usePagination(backends, 12);
+  const boundSlotCount = Object.values(drafts).filter((d) => d.backend && d.model_id.trim()).length;
+  const totalSlotCount = Object.keys(drafts).length;
 
   return (
     <div class="field-stack" data-models-settings-panel style={{ gap: '14px' }}>
-      {localNotice && <div class={`status-chip ${localNotice.tone}`}>{localNotice.text}</div>}
+      {localNotice && <div class={`status-chip ${localNotice.tone}`} style={{ whiteSpace: 'normal' }}>{localNotice.text}</div>}
 
-      <div class="inline-card">
-        <div class="inline-card-head">
-          <strong>{zh ? '模型后端与预设' : 'Model Backends & Presets'}</strong>
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+      <WorkbenchSection
+        title={zh ? '模型后端' : 'Model Backends'}
+        subtitle={zh
+          ? `共 ${backends.length} 个后端，点击「测试连接」发现模型；密钥池、驱动与接口地址可在编辑中维护。`
+          : `${backends.length} backends. Test a connection to discover models or Edit to manage keys and URLs.`}
+        actions={(
+          <>
             <button type="button" class="pill-btn primary" onClick={() => setEditing({ backend: null, preset: null })}>+ {zh ? '新增后端' : 'New Backend'}</button>
             <button type="button" class="pill-btn" disabled={busyKey === 'probe-all'} onClick={() => void loadAll(true, true)}>
               {busyKey === 'probe-all' ? (zh ? '全探测中…' : 'Probing…') : (zh ? '全部探测' : 'Probe All')}
             </button>
             <button type="button" class="pill-btn" disabled={busyKey !== null} onClick={() => void loadAll(false, true)}>{zh ? '刷新' : 'Refresh'}</button>
+          </>
+        )}
+      >
+        <details class="wb-compact-details inline-card" style={{ padding: '8px 12px', background: 'var(--bg-surface-2)' }}>
+          <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+            {zh ? '从预设快速添加（NVIDIA NIM / OpenAI / DeepSeek / Gemini / 本地 等）' : 'Quick add from preset (NVIDIA NIM, OpenAI, DeepSeek, Gemini, local…)'}
+          </summary>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }} data-backend-presets>
+            {BACKEND_PRESETS.map((p) => (
+              <button key={p.name} type="button" class="pill-btn" data-backend-preset={p.name} onClick={() => setEditing({ backend: null, preset: p })}>
+                + {p.label}
+              </button>
+            ))}
           </div>
-        </div>
-        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }} data-backend-presets>
-          {BACKEND_PRESETS.map((p) => (
-            <button key={p.name} type="button" class="pill-btn" data-backend-preset={p.name} onClick={() => setEditing({ backend: null, preset: p })}>
-              + {p.label}
-            </button>
-          ))}
-        </div>
-        {configPath && <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '8px' }}>{lang === 'zh' ? '配置文件：' : 'Config file: '}{configPath}</div>}
-      </div>
+        </details>
 
-      <div class="wb-card-grid">
-        <PaginatedItems items={backends} renderItem={(bk) => {
-          const bKeys = poolKeys.filter((k) => k.backend === bk.name);
-          const testRes = cardResults[bk.name];
-          const isProfileOnly = bk.source === 'profile';
-          return (
-            <div key={bk.name} class="entity-card" data-backend-card={bk.name}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <strong class="mono">{bk.name}</strong>
-                <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                  <span class={`status-chip ${bk.is_local ? 'ok' : 'accent'}`}>{bk.is_local ? (zh ? '本地' : 'Local') : (zh ? '云端' : 'Cloud')}</span>
-                  {bk.source && <span class="status-chip">{bk.source === 'override' ? (zh ? '已覆盖' : 'Override') : bk.source === 'builtin' ? (zh ? '内置' : 'Built-in') : bk.source}</span>}
-                  {bk.probe?.enabled && <span class="status-chip ok">probe {bk.probe.interval_seconds}s</span>}
-                </div>
-              </div>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }} class="mono">{bk.driver} · {bk.base_url}</div>
-              <div style={{ fontSize: '12px' }} class="mono">
-                {zh ? '健康检查：' : 'Health check: '}{bk.health_check || '/v1/models'}
-              </div>
-              <div style={{ fontSize: '12px' }}>
-                {bk.api_key_env
-                  ? `ENV:${bk.api_key_env} (${bk.api_key_env_set ? (zh ? '已设置' : 'set') : (zh ? '未设置' : 'unset')})`
-                  : bk.has_api_key ? `KEY: ${bk.api_key_masked || '****'}` : (zh ? '未配置密钥' : 'No key')}
-                {bk.api_key_env && bk.api_key_masked ? ` · KEY: ${bk.api_key_masked}` : ''}
-              </div>
-              <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                {zh ? '策略' : 'strategy'}: {bk.key_strategy || 'round_robin'} · {zh ? '模型配置' : 'configured models'}: {bk.models?.length ?? 0}
-              </div>
-              {(bk.api_keys?.length ?? 0) > 0 && (
-                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', fontSize: '11px' }} data-backend-pool-keys={bk.name}>
-                  {bk.api_keys!.map((k) => {
-                    const kh = bKeys.find((x) => x.key_id === k.id);
-                    return (
-                      <span key={k.id} class={`status-chip ${k.enabled === false ? '' : kh?.status === 'healthy' ? 'ok' : kh?.status === 'cooldown' || kh?.status === 'auth_failed' ? 'warn' : ''}`} title={kh?.last_error || ''}>
-                        {k.id}{k.enabled === false ? ' (off)' : kh?.status ? ` ${kh.status}` : ''}
-                      </span>
-                    );
-                  })}
-                </div>
-              )}
-              {testRes && (
-                <div class={`status-chip ${testRes.ok ? 'ok' : 'err'}`} data-backend-test-result={bk.name} style={{ fontSize: '11.5px', whiteSpace: 'normal' }}>{testRes.text}</div>
-              )}
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
-                <button type="button" class="pill-btn" disabled={busyKey === `test:${bk.name}`} onClick={() => void handleTestBackend(bk)}>
-                  {busyKey === `test:${bk.name}` ? '…' : (zh ? '测试连接' : 'Test')}
-                </button>
-                <button type="button" class="pill-btn" onClick={() => setEditing({ backend: bk, preset: null })}>{zh ? '编辑' : 'Edit'}</button>
-                <button
-                  type="button"
-                  class="pill-btn"
-                  disabled={isProfileOnly || busyKey === `del:${bk.name}`}
-                  title={isProfileOnly ? (zh ? '内置 Profile 后端不可直接删除，可点击编辑保存为覆盖配置' : 'Profile backends cannot be deleted directly') : ''}
-                  style={!isProfileOnly ? { color: 'var(--err)' } : undefined}
-                  onClick={() => void handleDeleteBackend(bk)}
-                >
-                  {bk.source === 'override' ? (zh ? '恢复默认' : 'Reset') : (zh ? '删除' : 'Delete')}
-                </button>
-              </div>
-            </div>
-          );
-        }} />
-      </div>
-
-      <div class="inline-card" data-capability-bindings-panel style={{ gap: '10px' }}>
-        <div class="inline-card-head">
-          <div>
-            <strong>{zh ? '能力绑定与云端策略' : 'Capability Bindings & Cloud Policy'}</strong>
-            {highlightCapability && (
-              <div class="status-chip accent" data-highlight-capability={highlightCapability} style={{ marginTop: '4px' }}>
-                {zh ? `目标能力绑定：${highlightCapability}` : `Target capability: ${highlightCapability}`}
-              </div>
-            )}
+        {backends.length === 0 ? (
+          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', padding: '8px 0' }}>
+            {zh ? '尚未配置模型后端，点击右上角「新增后端」或展开上方预设添加。' : 'No model backends configured yet. Use New Backend or a preset above.'}
           </div>
+        ) : (
+          <div class="model-backend-grid">
+            {backendsPg.rows.map((bk) => {
+              const bKeys = poolKeys.filter((k) => k.backend === bk.name);
+              const testRes = cardResults[bk.name];
+              const isProfileOnly = bk.source === 'profile';
+              const keyLabel = bk.api_key_env
+                ? `ENV:${bk.api_key_env} (${bk.api_key_env_set ? (zh ? '已设置' : 'set') : (zh ? '未设置' : 'unset')})`
+                : bk.has_api_key ? (bk.api_key_masked || '****') : (zh ? '未配置密钥' : 'No key');
+              return (
+                <div key={bk.name} class="model-backend-card" data-backend-card={bk.name}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <strong class="mono" style={{ fontSize: '13.5px', overflowWrap: 'anywhere' }}>{bk.name}</strong>
+                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                      <span class={`status-chip ${bk.is_local ? 'ok' : 'accent'}`}>{bk.is_local ? (zh ? '本地' : 'Local') : (zh ? '云端' : 'Cloud')}</span>
+                      {bk.source && <span class="status-chip">{bk.source === 'override' ? (zh ? '已覆盖' : 'Override') : bk.source === 'builtin' ? (zh ? '内置' : 'Built-in') : bk.source}</span>}
+                      {bk.probe?.enabled && <span class="status-chip ok">probe {bk.probe.interval_seconds}s</span>}
+                    </div>
+                  </div>
+
+                  <div class="mono" title={bk.base_url} style={{ fontSize: '12px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {bk.base_url}
+                  </div>
+
+                  <div class="model-backend-meta">
+                    <div title={bk.driver}><span class="k">{zh ? '驱动' : 'Driver'}</span><span class="mono">{bk.driver}</span></div>
+                    <div title={bk.health_check || '/v1/models'}><span class="k">{zh ? '健康检查' : 'Health'}</span><span class="mono">{bk.health_check || '/v1/models'}</span></div>
+                    <div title={keyLabel}><span class="k">{zh ? '密钥' : 'Key'}</span><span class="mono">{keyLabel}{bk.api_key_env && bk.api_key_masked ? ` (${bk.api_key_masked})` : ''}</span></div>
+                    <div title={`${bk.key_strategy || 'round_robin'} · ${bk.models?.length ?? 0}`}><span class="k">{zh ? '策略' : 'Strategy'}</span><span class="mono">{bk.key_strategy || 'round_robin'} · {bk.models?.length ?? 0}{zh ? ' 个模型' : ''}</span></div>
+                  </div>
+
+                  {(bk.api_keys?.length ?? 0) > 0 && (
+                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', fontSize: '11px' }} data-backend-pool-keys={bk.name}>
+                      {bk.api_keys!.map((k) => {
+                        const kh = bKeys.find((x) => x.key_id === k.id);
+                        return (
+                          <span key={k.id} class={`status-chip ${k.enabled === false ? '' : kh?.status === 'healthy' ? 'ok' : kh?.status === 'cooldown' || kh?.status === 'auth_failed' ? 'warn' : ''}`} title={kh?.last_error || ''}>
+                            {k.id}{k.enabled === false ? ' (off)' : kh?.status ? ` ${kh.status}` : ''}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {testRes && (
+                    <div class={`status-chip ${testRes.ok ? 'ok' : 'err'}`} data-backend-test-result={bk.name} style={{ fontSize: '11.5px', whiteSpace: 'normal' }}>{testRes.text}</div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', borderTop: '1px solid var(--border-subtle)', paddingTop: '10px', marginTop: 'auto' }}>
+                    <button type="button" class="pill-btn" disabled={busyKey === `test:${bk.name}`} onClick={() => void handleTestBackend(bk)}>
+                      {busyKey === `test:${bk.name}` ? '…' : (zh ? '测试连接' : 'Test')}
+                    </button>
+                    <button type="button" class="pill-btn" onClick={() => setEditing({ backend: bk, preset: null })}>{zh ? '编辑' : 'Edit'}</button>
+                    <button
+                      type="button"
+                      class="pill-btn"
+                      disabled={isProfileOnly || busyKey === `del:${bk.name}`}
+                      title={isProfileOnly ? (zh ? '内置 Profile 后端不可直接删除，可点击编辑保存为覆盖配置' : 'Profile backends cannot be deleted directly') : ''}
+                      style={{ marginLeft: 'auto', ...(!isProfileOnly ? { color: 'var(--err)' } : {}) }}
+                      onClick={() => void handleDeleteBackend(bk)}
+                    >
+                      {bk.source === 'override' ? (zh ? '恢复默认' : 'Reset') : (zh ? '删除' : 'Delete')}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {backends.length > 12 && (
+          <div style={{ border: '1px solid var(--border-subtle)', borderRadius: '8px' }}>
+            <PaginationControls p={backendsPg} />
+          </div>
+        )}
+        {configPath && (
+          <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', overflowWrap: 'anywhere' }}>
+            {zh ? '配置文件：' : 'Config file: '}{configPath}
+          </div>
+        )}
+      </WorkbenchSection>
+
+      <WorkbenchSection
+        title={zh ? '能力绑定' : 'Capability Bindings'}
+        subtitle={zh
+          ? `为能力槽位指定后端与模型 · 已绑定 ${boundSlotCount}/${totalSlotCount} 个槽位。留空不会解绑已保存的槽位。`
+          : `Map capability slots to backend & model · ${boundSlotCount}/${totalSlotCount} bound. Blank fields do not unbind saved slots.`}
+        actions={(
           <button type="button" class="pill-btn primary" data-save-bindings disabled={busyKey === 'save-bindings'} onClick={() => void handleSaveBindings()}>
             {busyKey === 'save-bindings' ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存能力绑定' : 'Save Bindings')}
           </button>
+        )}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
+            <input type="checkbox" checked={allowCloudDraft} data-allow-cloud onChange={(e) => setAllowCloudDraft((e.currentTarget as HTMLInputElement).checked)} />
+            <span>{zh ? '允许内置角色使用云端模型' : 'Allow built-in roles to use cloud models'}</span>
+            <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>{zh ? '（需与角色的数据策略一致）' : '(Must match role data policy)'}</span>
+          </label>
+          {highlightCapability && (
+            <span class="status-chip accent" data-highlight-capability={highlightCapability}>
+              {zh ? `目标能力绑定：${highlightCapability}` : `Target capability: ${highlightCapability}`}
+            </span>
+          )}
         </div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px' }}>
-          <input type="checkbox" checked={allowCloudDraft} data-allow-cloud onChange={(e) => setAllowCloudDraft((e.currentTarget as HTMLInputElement).checked)} />
-          <span>{zh ? '允许内置角色使用云端模型' : 'Allow built-in roles to use cloud models'}</span>
-          <span style={{ color: 'var(--text-muted)', fontSize: '12px' }}>{zh ? '（需与角色的数据策略一致）' : '(Must match role data policy)'}</span>
-        </label>
-        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-          {zh ? '提示：后端接口按槽位键合并保存，留空不会解绑已存在的槽位；如需更换请改选其它后端/模型。' : 'Note: bindings merge by slot key; leaving a bound slot blank does not unbind it.'}
-        </div>
-        <div class="field-stack" style={{ gap: '8px' }}>
-          {Object.entries(drafts).map(([cap, d]) => {
-            const highlighted = highlightCapability === cap;
-            const backendModels = mergeModelRows(backends.find((b) => b.name === d.backend), poolModels, discoveredExtra[d.backend], '')
-              .map((r) => r.id);
-            const datalistId = `cap-models-${cap.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
-            return (
-              <div
-                key={cap}
-                data-capability-row={cap}
-                data-highlighted={highlighted ? 'true' : undefined}
-                style={{
-                  padding: '10px', borderRadius: '8px', border: highlighted ? '2px solid var(--accent)' : '1px solid var(--border-default)',
-                  background: highlighted ? 'var(--bg-active)' : undefined,
-                }}
-              >
-                <div class="mono" style={{ fontWeight: 600, fontSize: '12.5px', marginBottom: '8px' }}>{cap}</div>
-                <div style={{ display: 'grid', gap: '8px', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', alignItems: 'start' }}>
-                  <label style={{ fontSize: '12px' }}>
-                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>{zh ? '模型后端' : 'Backend'}</span>
-                    <select class="field-select" value={d.backend} onChange={(e) => patchDraft(cap, { backend: (e.currentTarget as HTMLSelectElement).value })}>
-                      <option value="">—</option>
-                      {d.backend && !backends.some((b) => b.name === d.backend) && <option value={d.backend}>{d.backend}</option>}
-                      {backends.map((b) => <option key={b.name} value={b.name}>{b.name}</option>)}
-                    </select>
-                  </label>
-                  <label style={{ fontSize: '12px' }}>
-                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>{zh ? '模型 ID' : 'Model ID'}</span>
-                    <input class="field-input mono" list={datalistId} value={d.model_id} placeholder="model_id" onInput={(e) => patchDraft(cap, { model_id: (e.currentTarget as HTMLInputElement).value })} />
-                    <datalist id={datalistId}>{backendModels.map((m) => <option key={m} value={m} />)}</datalist>
-                  </label>
-                  <label style={{ fontSize: '12px' }}>
-                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>{zh ? '推理强度' : 'Reasoning mode'}</span>
-                    <select class="field-select" value={d.reasoning_mode} onChange={(e) => patchDraft(cap, { reasoning_mode: (e.currentTarget as HTMLSelectElement).value as CapabilityBindingDraft['reasoning_mode'] })}>
-                      <option value="off">off</option>
-                      <option value="low">low</option>
-                      <option value="medium">medium</option>
-                      <option value="high">high</option>
-                    </select>
-                  </label>
-                  <label style={{ fontSize: '12px' }}>
-                    <span style={{ display: 'block', marginBottom: '4px', color: 'var(--text-muted)' }}>{zh ? '备选模型（每行一条：后端 :: 模型 ID）' : 'Fallbacks (one per line: backend :: model_id)'}</span>
-                    <textarea class="field-textarea mono" rows={2} value={d.fallbacksText} placeholder="backend :: model_id" onInput={(e) => patchDraft(cap, { fallbacksText: (e.currentTarget as HTMLTextAreaElement).value })} />
-                  </label>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
 
-      <div class="inline-card" data-model-catalog style={{ gap: '10px' }}>
-        <div class="inline-card-head">
-          <strong>{zh ? '模型目录与探活' : 'Model Catalog & Probing'}</strong>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <select class="field-select" style={{ width: 'auto', minWidth: '160px' }} value={catalogBackend?.name ?? ''} onChange={(e) => setSelectedCatalogBackend((e.currentTarget as HTMLSelectElement).value)}>
+        <div class="wb-scroll-x" style={{ border: '1px solid var(--border-subtle)', borderRadius: '8px' }}>
+          <table data-capability-bindings-panel style={{ minWidth: '980px' }}>
+            <colgroup>
+              <col style={{ width: '16%' }} />
+              <col style={{ width: '17%' }} />
+              <col style={{ width: '31%' }} />
+              <col style={{ width: '11%' }} />
+              <col style={{ width: '25%' }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>{zh ? '能力槽位' : 'Capability'}</th>
+                <th>{zh ? '模型后端' : 'Backend'}</th>
+                <th>{zh ? '模型 ID' : 'Model ID'}</th>
+                <th>{zh ? '推理强度' : 'Reasoning'}</th>
+                <th>{zh ? '备选模型（每行：后端 :: 模型 ID）' : 'Fallbacks (backend :: model_id per line)'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(drafts).map(([cap, d]) => {
+                const highlighted = highlightCapability === cap;
+                const backendModels = mergeModelRows(backends.find((b) => b.name === d.backend), poolModels, discoveredExtra[d.backend], '')
+                  .map((r) => r.id);
+                const datalistId = `cap-models-${cap.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+                return (
+                  <tr
+                    key={cap}
+                    data-capability-row={cap}
+                    data-highlighted={highlighted ? 'true' : undefined}
+                    style={highlighted ? { background: 'var(--bg-active)' } : undefined}
+                  >
+                    <td class="mono" style={{ fontWeight: 600, fontSize: '12px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
+                      {cap}
+                      {highlighted && <span class="status-chip accent" style={{ marginLeft: '6px' }}>{zh ? '目标' : 'Target'}</span>}
+                    </td>
+                    <td>
+                      <select class="field-select" value={d.backend} onChange={(e) => patchDraft(cap, { backend: (e.currentTarget as HTMLSelectElement).value })}>
+                        <option value="">—</option>
+                        {d.backend && !backends.some((b) => b.name === d.backend) && <option value={d.backend}>{d.backend}</option>}
+                        {backends.map((b) => <option key={b.name} value={b.name}>{b.name}</option>)}
+                      </select>
+                    </td>
+                    <td>
+                      <input class="field-input mono" title={d.model_id} list={datalistId} value={d.model_id} placeholder="model_id" onInput={(e) => patchDraft(cap, { model_id: (e.currentTarget as HTMLInputElement).value })} />
+                      <datalist id={datalistId}>{backendModels.map((m) => <option key={m} value={m} />)}</datalist>
+                    </td>
+                    <td>
+                      <select class="field-select" value={d.reasoning_mode} onChange={(e) => patchDraft(cap, { reasoning_mode: (e.currentTarget as HTMLSelectElement).value as CapabilityBindingDraft['reasoning_mode'] })}>
+                        <option value="off">off</option>
+                        <option value="low">low</option>
+                        <option value="medium">medium</option>
+                        <option value="high">high</option>
+                      </select>
+                    </td>
+                    <td>
+                      <textarea class="field-textarea mono cap-fallback-input" rows={1} value={d.fallbacksText} placeholder="backend :: model_id" onInput={(e) => patchDraft(cap, { fallbacksText: (e.currentTarget as HTMLTextAreaElement).value })} />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </WorkbenchSection>
+
+      <WorkbenchSection
+        title={zh ? '模型目录与探活' : 'Model Catalog & Probing'}
+        subtitle={zh
+          ? (catalogBackend ? `当前后端：${catalogBackend.name} · 共 ${catalogPg.total} 个模型，可直接启停、探测或快速绑定到能力槽位。` : '选择后端查看已发现的模型')
+          : (catalogBackend ? `Backend: ${catalogBackend.name} · ${catalogPg.total} models` : 'Select a backend to view discovered models')}
+        actions={(
+          <>
+            <select class="field-select" style={{ width: 'auto', minWidth: '150px' }} value={catalogBackend?.name ?? ''} onChange={(e) => setSelectedCatalogBackend((e.currentTarget as HTMLSelectElement).value)}>
               {backends.map((b) => <option key={b.name} value={b.name}>{b.name}</option>)}
             </select>
-            <input type="search" class="field-input" style={{ maxWidth: '220px' }} value={modelFilter} placeholder={zh ? '搜索过滤模型' : 'Filter models'} onInput={(e) => setModelFilter((e.currentTarget as HTMLInputElement).value)} />
+            <input type="search" class="field-input" style={{ width: '200px' }} value={modelFilter} placeholder={zh ? '搜索过滤模型' : 'Filter models'} onInput={(e) => setModelFilter((e.currentTarget as HTMLInputElement).value)} />
             <button
               type="button"
               class="pill-btn"
               disabled={!catalogBackend || busyKey === `probe-enabled:${catalogBackend.name}`}
               onClick={() => { if (catalogBackend) void handleProbeEnabled(catalogBackend.name); }}
             >
-              {zh ? '探测全部已启用模型' : 'Probe Enabled Models'}
+              {zh ? '探测已启用模型' : 'Probe Enabled'}
             </button>
-          </div>
-        </div>
-        {catalogPg.total === 0 ? (
-          <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', padding: '10px 0' }}>
-            {zh ? '暂无已发现模型。点击后端卡片「测试连接」发现模型，或点击上方「探测全部已启用模型」/「全部探测」。' : 'No discovered models yet. Use Test on a backend card or Probe Enabled Models.'}
-          </div>
-        ) : (
-          <div style={{ border: '1px solid var(--border-default)', borderRadius: '8px', overflow: 'hidden' }}>
-            {catalogPg.rows.map((row) => (
-              <ModelCatalogItem
-                key={row.id}
-                zh={zh}
-                row={row}
-                backendName={catalogBackend!.name}
-                slots={slots}
-                busy={busyKey === `toggle-model:${catalogBackend!.name}:${row.id}` || busyKey === `probe-one:${catalogBackend!.name}:${row.id}`}
-                onToggle={(mid, en) => { if (catalogBackend) void handleToggleModel(catalogBackend.name, mid, en); }}
-                onProbe={(mid) => { if (catalogBackend) void handleProbeOne(catalogBackend.name, mid); }}
-                onBind={(cap, mid) => (catalogBackend ? handleQuickBind(cap, mid, catalogBackend.name) : Promise.resolve({ tone: 'err', text: 'no backend' }))}
-              />
-            ))}
-            <PaginationControls p={catalogPg} />
-          </div>
+          </>
         )}
-      </div>
+      >
+        <div data-model-catalog>
+          {catalogPg.total === 0 ? (
+            <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', padding: '8px 0' }}>
+              {zh ? '暂无已发现模型。点击后端卡片「测试连接」发现模型，或点击右上角「探测已启用模型」/「全部探测」。' : 'No discovered models yet. Use Test on a backend card or Probe Enabled Models.'}
+            </div>
+          ) : (
+            <div class="wb-scroll-x" style={{ border: '1px solid var(--border-subtle)', borderRadius: '8px' }}>
+              <table style={{ minWidth: '920px' }}>
+                <colgroup>
+                  <col style={{ width: '52px' }} />
+                  <col />
+                  <col style={{ width: '230px' }} />
+                  <col style={{ width: '310px' }} />
+                  <col style={{ width: '90px' }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'center' }}>{zh ? '启用' : 'On'}</th>
+                    <th>{zh ? '模型 ID' : 'Model ID'}</th>
+                    <th>{zh ? '状态' : 'Status'}</th>
+                    <th>{zh ? '快速绑定到能力' : 'Quick Bind to Capability'}</th>
+                    <th style={{ textAlign: 'right' }}>{zh ? '操作' : 'Actions'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {catalogPg.rows.map((row) => (
+                    <ModelCatalogItem
+                      key={row.id}
+                      zh={zh}
+                      row={row}
+                      backendName={catalogBackend!.name}
+                      slots={slots}
+                      busy={busyKey === `toggle-model:${catalogBackend!.name}:${row.id}` || busyKey === `probe-one:${catalogBackend!.name}:${row.id}`}
+                      onToggle={(mid, en) => { if (catalogBackend) void handleToggleModel(catalogBackend.name, mid, en); }}
+                      onProbe={(mid) => { if (catalogBackend) void handleProbeOne(catalogBackend.name, mid); }}
+                      onBind={(cap, mid) => (catalogBackend ? handleQuickBind(cap, mid, catalogBackend.name) : Promise.resolve({ tone: 'err', text: 'no backend' }))}
+                    />
+                  ))}
+                </tbody>
+              </table>
+              <PaginationControls p={catalogPg} />
+            </div>
+          )}
+        </div>
+      </WorkbenchSection>
 
       {editing && (
         <BackendEditorModal

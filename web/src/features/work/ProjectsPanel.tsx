@@ -89,7 +89,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
       setFormMode(null);
       setNotice({ tone: 'ok', text: `已${formMode === 'attach' ? '关联' : '创建'}项目: ${res.project?.id ?? ''}` });
       await load();
-      if (res.project?.id) await openDetail(res.project.id);
+      if (res.project?.id) await selectProject(res.project.id);
     } catch (err) {
       setFormErr(err instanceof Error ? err.message : String(err));
     } finally {
@@ -155,19 +155,6 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
     await openDetail(id);
   }
 
-  useEffect(() => {
-    if (visible.length === 0) {
-      if (selectedId) {
-        setSelectedId('');
-        setDetail(null);
-      }
-      return;
-    }
-    if (!visible.some((proj) => proj.id === selectedId)) {
-      void selectProject(visible[0]!.id);
-    }
-  }, [visible, selectedId]);
-
   return (
     <div class="field-stack" data-projects-panel style={{ gap: '12px' }}>
       <div class="inline-card">
@@ -196,7 +183,7 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
           <div class="field-label">{zh ? `选择项目（${visible.length}）` : `Projects (${visible.length})`}</div>
           <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '选择项目查看或编辑配置' : 'Select a project to view or edit'}</div>
         </div>
-        <div role="tablist" data-project-tabs class="entity-tabs" style={{ maxHeight: '230px', overflowY: 'auto' }}>
+        <div role="tablist" data-project-tabs class="entity-tabs">
           {visible.map((p) => {
             const isSel = selectedId === p.id;
             return (

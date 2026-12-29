@@ -2417,3 +2417,86 @@ select.field-input {
 .kdk-json-code.wrap { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden; }
 .kdk-json-code.nowrap { white-space: pre; overflow-x: auto; overflow-wrap: normal; word-break: normal; }
 .kdk-json-code.plain { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-primary, inherit); overflow-x: hidden; }
+
+/* Reusable WorkbenchScaffold: fixed header + tabs with natural-height scrolling panel body */
+.workbench-frame.wb-scaffold {
+  block-size: 100%;
+  max-block-size: 100%;
+  min-block-size: 0;
+  overflow: hidden;
+}
+
+.wb-scaffold-body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-gutter: stable;
+}
+
+.wb-scaffold-body > * {
+  flex-shrink: 0;
+}
+
+.wb-scaffold .entity-tabs {
+  align-content: start;
+}
+
+.wb-scaffold .wb-compact-filter-grid {
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+
+.wb-scaffold details.wb-compact-details {
+  padding: 8px 12px;
+}
+
+.wb-scaffold details.wb-compact-details > summary {
+  line-height: 1.3;
+}
+
+.model-backend-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 14px;
+}
+
+.model-backend-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  min-width: 0;
+}
+
+.model-backend-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+  font-size: 12px;
+}
+
+.model-backend-meta > div {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-backend-meta .k {
+  color: var(--text-muted);
+  margin-right: 6px;
+}
+
+.cap-fallback-input {
+  min-height: 36px;
+  resize: vertical;
+  line-height: 20px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}

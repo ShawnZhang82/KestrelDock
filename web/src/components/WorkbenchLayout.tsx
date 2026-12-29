@@ -51,6 +51,30 @@ export function WorkbenchTabs<T extends string>({ tabs, active, onChange, small 
   );
 }
 
+export function WorkbenchScaffold({
+  header,
+  tabs,
+  className = '',
+  frameAttrs,
+  children,
+}: {
+  header: ComponentChildren;
+  tabs: ComponentChildren;
+  className?: string;
+  frameAttrs?: Record<string, string>;
+  children: ComponentChildren;
+}) {
+  return (
+    <div class={`workbench-frame wb-scaffold${className ? ` ${className}` : ''}`} data-workbench-scaffold {...frameAttrs}>
+      {header}
+      {tabs}
+      <div class="wb-scaffold-body" data-workbench-scaffold-body>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function WorkbenchSection({ title, subtitle, actions, children, className = '' }: {
   title?: string;
   subtitle?: string;
