@@ -50,10 +50,10 @@ export const HUB_ROLLOUT_REMEDIATE_TIMEOUT_MS = 480_000;
 /** MCP timeout budget for mutating ops_remediate calls, bounded well inside workflow stage timeouts. */
 
 /**
- * Sub-threshold patrol restart suggestions (anomaly_threshold_not_met) route to
- * the observe-only noop branch (empty=true); policy-approved auto restarts stay
- * executable. Explicit single-node ops.node-remediate has no suggestion_source and
- * is never altered.
+ * Non-auto patrol restart advisories (sub-threshold, circuit_open, cooldown, daily
+ * cap, require_approval) route to the observe-only noop branch (empty=true) with
+ * original reasons preserved; policy-approved `auto` restarts stay executable.
+ * Explicit single-node ops.node-remediate has no suggestion_source and is never altered.
  */
 export function applyPatrolAdvisoryFilter(
   args: { action_kind: string; params?: Record<string, unknown> },
@@ -63,11 +63,11 @@ export function applyPatrolAdvisoryFilter(
   if (
     args.action_kind === 'restart_managed_node_service' &&
     params['suggestion_source'] === 'fleet_patrol_snapshot' &&
-    preview.reasons.includes('anomaly_threshold_not_met')
+    preview.decision !== 'auto'
   ) {
-    const reasons = preview.reasons.includes('patrol_subthreshold_observe_only')
+    const reasons = preview.reasons.includes('patrol_advisory_observe_only')
       ? preview.reasons
-      : [...preview.reasons, 'patrol_subthreshold_observe_only'];
+      : [...preview.reasons, 'patrol_advisory_observe_only'];
     return { ...preview, empty: true, reasons };
   }
   return preview;

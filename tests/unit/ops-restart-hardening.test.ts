@@ -308,7 +308,7 @@ test('C: fleet snapshot derives truthful offline_seconds and consecutive failure
   }
 });
 
-test('patrol advisory filter routes sub-threshold patrol restart suggestions to noop while leaving auto and explicit restarts intact', async () => {
+test('patrol advisory filter routes non-auto patrol restart advisories to noop while leaving auto and explicit restarts intact', async () => {
   const { applyPatrolAdvisoryFilter } = await import('../../dispatcher/core/ops-tool-runtime.js');
   const basePreview = {
     decision: 'require_approval' as const,
@@ -323,7 +323,7 @@ test('patrol advisory filter routes sub-threshold patrol restart suggestions to 
     basePreview,
   );
   assert.equal(patrolOut.empty, true, 'patrol-suggested restart must mark empty=true to hit cond_rem_noop');
-  assert.ok(patrolOut.reasons.includes('patrol_subthreshold_observe_only'));
+  assert.ok(patrolOut.reasons.includes('patrol_advisory_observe_only'));
   assert.ok(patrolOut.reasons.includes('anomaly_threshold_not_met'));
   assert.equal(patrolOut.decision, basePreview.decision, 'decision field shape preserved');
 
@@ -333,6 +333,12 @@ test('patrol advisory filter routes sub-threshold patrol restart suggestions to 
     { ...basePreview, decision: 'auto', reasons: ['whitelist_auto_allowed'] },
   );
   assert.equal(patrolAuto.empty, false);
+  const patrolCircuitOpen = applyPatrolAdvisoryFilter(
+    { action_kind: 'restart_managed_node_service', params: { suggestion_source: 'fleet_patrol_snapshot' } },
+    { ...basePreview, reasons: ['circuit_open'] },
+  );
+  assert.equal(patrolCircuitOpen.empty, true, 'circuit_open non-auto patrol advisory also defers to noop report');
+  assert.ok(patrolCircuitOpen.reasons.includes('circuit_open'), 'original circuit_open reason preserved in report');
 
   // Explicit ops.node-remediate suggestion has no suggestion_source -> preview unchanged
   const explicitOut = applyPatrolAdvisoryFilter(

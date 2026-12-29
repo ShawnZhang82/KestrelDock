@@ -613,6 +613,7 @@
   2. `executeRemediate` 外层容错包装：仅对带 `suggestion_source: 'fleet_patrol_snapshot'` 的巡检来源重启遇到 `restart_node_unreachable` 时返回非抛错的「未投递重启、目标 HTTP 不可达」结构化修复建议（`advisory_only: true`、中文 `summary`、归档进报告），让巡检整体以 `succeeded` 收尾；显式运维调用与非不可达类错误仍严格抛错。
   3. 快照多节点探测改为 `Promise.all` 并行执行（排序仍按 id 确定性输出），耗时从多节点串行叠加降到单节点最大值。
 - **验证**：`ops-restart-hardening.test.ts` 新增 3 个用例（策略分流不影响 auto/显式、并行快照耗时与来源字段、`executeRemediate` 对巡检不可达容错与显式/其他错误响亮失败）；全量 `npm test` **1516 pass / 0 fail**、`test:security` **1253 pass / 0 fail**。
+- **Computer Use 实机验证（本机 `8787` + 更新后的 Hub）**：① 通过页面原生点击启动 `ops.fleet-patrol`（`wfr_my83ke5n_8f6c8ab8`），点击「批准」后 `exec_rem_manual` 捕获 Hub 返回的 `restart_node_unreachable` 并转为非抛错建议报告，`exec_rem_manual`/`rem_manual_report`/整段运行均为 **`succeeded`**；② 非 `auto` 决策（实测触发 `circuit_open`，因实机验证后将过滤条件从单一 `anomaly_threshold_not_met` 扩展为所有 `decision !== 'auto'` 的非自动巡检建议）再启动一次（`wfr_my83ntmc_1a27872e`），`empty: true` 直接分流到 `rem_noop_report`，`rem_human_gate`/`exec_rem_manual` 自动 `skipped`，无需审批直接 **`succeeded`**；③ 随后用新增的行内「删除 → 确认删除」按钮在页面将这两条测试运行记录删除，接口查询均返回 404、列表与计数恢复，用户原有 2 条历史运行未动。
 ---
 
 ## 3. 验证记录
