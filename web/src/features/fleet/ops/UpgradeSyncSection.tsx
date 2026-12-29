@@ -14,7 +14,7 @@ import {
   upgradeStepLabel,
 } from '../upgrade-job-model';
 import { CapabilityMatchCard } from './CapabilityMatchCard';
-import { PaginatedItems, PaginationControls, usePagination } from '../../../components/PaginationBar';
+import { PaginationControls, usePagination } from '../../../components/PaginationBar';
 import { JsonViewer } from '../../../components/JsonViewer';
 
 function rec(v: unknown): Record<string, unknown> {
@@ -146,7 +146,6 @@ export function UpgradeSyncSection({
       const res = await api.getUpgradeStatus(jobId);
       if (res.job) {
         setDetailJob(res.job);
-        onUpgradeJobChange(res.job);
       } else {
         notify('err', zh ? `未找到任务 ${jobId} 的详情记录（可能已被清理）。` : `Job ${jobId} not found.`);
       }
@@ -434,60 +433,7 @@ export function UpgradeSyncSection({
           </div>
         )}
 
-        {(upgradeJob || upgradeTrackingLost) && (
-          <div class="inline-card" style={{ marginTop: '10px', maxWidth: '100%' }} data-upgrade-job-panel>
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-              <span class="mono">{upgradeJob?.job_id ?? ''}</span>
-              {upgradeJob && (
-                <span class={`status-chip ${upgradeJobChipTone(upgradeJob.state)}`}>
-                  {upgradeJobStateLabel(upgradeJob.state, zh)}{upgradeJob.target_tag ? ` · ${upgradeJob.target_tag}` : ''}
-                </span>
-              )}
-              {upgradeJob?.cancel_requested && upgradeJob.state === 'running' && (
-                <span class="status-chip warn">{zh ? '已请求取消（等待当前步骤完成）' : 'Cancel requested'}</span>
-              )}
-              {upgradeJob?.current_step && (
-                <span style={{ fontSize: '12px' }}>{zh ? '当前阶段：' : 'Step: '}{upgradeStepLabel(upgradeJob.current_step, zh)}</span>
-              )}
-            </div>
-            {upgradeJob?.hub_result && (
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'baseline', marginTop: '6px', fontSize: '12px', whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
-                <span style={{ color: 'var(--text-muted)' }}>{zh ? 'Hub 自升级：' : 'Hub self-upgrade:'}</span>
-                <span class={`status-chip ${upgradeJob.hub_result.status === 'succeeded' ? 'ok' : upgradeJob.hub_result.status === 'failed' ? 'err' : 'accent'}`}>
-                  {upgradeNodeStatusLabel(upgradeJob.hub_result.status, zh)}
-                </span>
-                <span style={{ flex: '1 1 260px', minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{upgradeJob.hub_result.message}</span>
-              </div>
-            )}
-            {jobBanner?.showLogTail && upgradeJob?.logs && upgradeJob.logs.length > 0 && (
-              <pre
-                class="mono"
-                style={{ marginTop: '8px', fontSize: '11.5px', padding: '8px', borderRadius: '6px', background: 'var(--bg-base)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', overflowX: 'hidden', maxWidth: '100%' }}
-              >
-                {upgradeJob.logs.slice(-8).join('\n')}
-              </pre>
-            )}
-            {upgradeJob?.node_results && upgradeJob.node_results.length > 0 && (
-              <div class="field-stack" style={{ marginTop: '8px', gap: '4px' }}>
-                <PaginatedItems items={upgradeJob.node_results} renderItem={(nr) => (
-                  <div key={nr.node_id} class="node-health-row" style={{ flexWrap: 'wrap' }}>
-                    <span class="mono">{nr.node_id}</span>
-                    <span class={`status-chip ${nr.status === 'succeeded' ? 'ok' : nr.status === 'failed' ? 'err' : nr.status === 'running' ? 'accent' : nr.status === 'skipped' ? 'warn' : ''}`}>
-                      {upgradeNodeStatusLabel(nr.status, zh)}
-                    </span>
-                    {nr.message && <span style={{ fontSize: '12px', flex: '1 1 240px', minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{nr.message}</span>}
-                  </div>
-                )} />
-              </div>
-            )}
-            {upgradeJob?.logs && upgradeJob.logs.length > 0 && (
-              <details style={{ marginTop: '8px' }}>
-                <summary style={{ fontSize: '12px', cursor: 'pointer' }}>{zh ? `查看完整升级日志（${upgradeJob.logs.length} 条）` : 'Full logs'}</summary>
-                <pre class="mono" style={{ fontSize: '11px', maxHeight: '240px', overflowY: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', overflowX: 'hidden' }}>{upgradeJob.logs.slice(-100).join('\n')}</pre>
-              </details>
-            )}
-          </div>
-        )}
+
 
         <div class="inline-card" style={{ marginTop: '10px' }} data-upgrade-history>
           <div class="inline-card-head">
@@ -527,7 +473,7 @@ export function UpgradeSyncSection({
                               disabled={isLoading}
                               onClick={() => void viewHistoryJob(j.job_id ?? '')}
                             >
-                              {isLoading ? (zh ? '加载中…' : 'Loading…') : isSelected ? (zh ? '查看中' : 'Viewing') : (zh ? '查看' : 'View')}
+                              {isLoading ? (zh ? '加载中…' : 'Loading…') : (zh ? '查看' : 'View')}
                             </button>
                           </td>
                         </tr>

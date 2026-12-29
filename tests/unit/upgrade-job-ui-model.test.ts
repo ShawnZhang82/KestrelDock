@@ -113,4 +113,5 @@ test('UpgradeSyncSection renders error banners, cancel control, and paginated hi
   assert.ok(src.includes('hub_proxy'));
   assert.ok(src.includes('data-upgrade-detail-modal'), 'clicking history 查看 must open a visible detail modal');
   assert.ok(src.includes('viewingJobId'), 'history view button must show loading state per clicked job');
+  assert.equal(src.includes('data-upgrade-job-panel'), false, 'inline duplicate job detail card above history must be removed');
 });
