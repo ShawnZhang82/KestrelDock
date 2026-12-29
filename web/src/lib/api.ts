@@ -1916,6 +1916,30 @@ export const api = {
   getScalingRecommendations: () => apiJson<Record<string, unknown>>('/api/scaling/recommendations'),
   getStoragePlan: () => apiJson<Record<string, unknown>>('/api/storage/plan'),
   getStorageGrowth: (query = '') => apiJson<Record<string, unknown>>(`/api/storage/growth${query}`),
+  getStorageQuarantine: () =>
+    apiJson<{
+      jobs?: Array<{
+        jobId: string;
+        createdAt: string;
+        quarantineUntil: string;
+        status: string;
+        totalEntries: number;
+        quarantinedCount: number;
+        quarantinedBytes: number;
+        expired: boolean;
+      }>;
+      quarantineDays?: number;
+    }>('/api/storage/quarantine'),
+  applyStorageRetention: () =>
+    apiJson<{ ok: boolean; applied?: Record<string, unknown> }>('/api/storage/retention/apply', {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true }),
+    }),
+  restoreStorageQuarantine: (jobId: string) =>
+    apiJson<{ ok: boolean; restored?: { jobId: string; restoredCount: number; failures: Array<{ path: string; error: string }> } }>(
+      `/api/storage/quarantine/${encodeURIComponent(jobId)}/restore`,
+      { method: 'POST', body: JSON.stringify({ confirm: true }) },
+    ),
   createStorageSnapshot: () =>
     apiJson<{ written?: boolean }>('/api/storage/snapshot', { method: 'POST', body: JSON.stringify({}) }),
   getAssets: (query = '') => apiJson<Record<string, unknown>>(`/api/assets${query}`),

@@ -2,6 +2,8 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import { ensureOpsBuiltinAssets } from '../core/ops-builtin-assets.js';
+import { LifecycleManager } from '../core/lifecycle-manager.js';
+import { StorageSnapshotStore } from '../core/storage-snapshot.js';
 import { redactSensitiveText } from '../core/secret-hygiene.js';
 import { GatewayAuthStore } from '../core/remote-server.js';
 import { ScalingRecommendationManager } from '../core/scaling-recommendations.js';
@@ -63,6 +65,8 @@ export class KestrelDockWebServer {
   private readonly sse: SseStreamManager;
   private readonly server: http.Server;
   private readonly dashboardDistDir?: string;
+  private autoSnapshotInitialTimer: NodeJS.Timeout | null = null;
+  private autoSnapshotIntervalTimer: NodeJS.Timeout | null = null;
 
   constructor(dispatcher: KestrelDockDispatcher, options: WebServerOptions = {}) {
     this.dispatcher = dispatcher;
@@ -113,6 +117,7 @@ export class KestrelDockWebServer {
     });
     const addr = this.server.address() as AddressInfo;
     const actualPort = addr?.port ?? this.port;
+    this.scheduleAutoStorageSnapshots();
     return {
       host: this.host,
       port: actualPort,
@@ -120,7 +125,47 @@ export class KestrelDockWebServer {
     };
   }
 
+  private scheduleAutoStorageSnapshots(): void {
+    if (process.env['KESTRELDOCK_DISABLE_AUTO_SNAPSHOT'] === '1') return;
+    const captureOnce = async () => {
+      try {
+        const manager = new LifecycleManager({
+          config: this.dispatcher.config,
+          stateStore: this.dispatcher.stateStore,
+          projectManager: this.dispatcher.projectManager,
+        });
+        const status = await manager.status();
+        const store = new StorageSnapshotStore({
+          userDataDir: this.dispatcher.config.paths.userDataDir,
+          nodeId: this.dispatcher.nodeFederation.localNodeId,
+        });
+        await store.appendWithResult(status);
+      } catch {
+        // best-effort silent daily storage snapshot
+      }
+    };
+    // Delayed initial capture (5 min) avoids mutating fresh test/short-lived workspaces,
+    // then captures once every 24h idempotently while the daemon stays up.
+    this.autoSnapshotInitialTimer = setTimeout(() => {
+      this.autoSnapshotInitialTimer = null;
+      void captureOnce();
+      this.autoSnapshotIntervalTimer = setInterval(() => {
+        void captureOnce();
+      }, 24 * 60 * 60_000);
+      this.autoSnapshotIntervalTimer.unref();
+    }, 5 * 60_000);
+    this.autoSnapshotInitialTimer.unref();
+  }
+
   public async close(): Promise<void> {
+    if (this.autoSnapshotInitialTimer) {
+      clearTimeout(this.autoSnapshotInitialTimer);
+      this.autoSnapshotInitialTimer = null;
+    }
+    if (this.autoSnapshotIntervalTimer) {
+      clearInterval(this.autoSnapshotIntervalTimer);
+      this.autoSnapshotIntervalTimer = null;
+    }
     this.sse.closeAll();
     this.auth.clearSessions();
     await new Promise<void>((resolve) => {

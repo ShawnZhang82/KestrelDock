@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { LifecycleFleetManager } from '../../core/lifecycle-fleet-manager.js';
 import { LifecycleManager } from '../../core/lifecycle-manager.js';
 import { buildOperationProposals } from '../../core/operation-proposals.js';
@@ -6,6 +8,7 @@ import { RunAssetRegistry, type RunAssetKind } from '../../core/run-asset-regist
 import { StorageAlertManager } from '../../core/storage-alert-manager.js';
 import { StorageFleetGrowthManager } from '../../core/storage-fleet-growth.js';
 import {
+  calculateStorageForecast,
   DEFAULT_STORAGE_FORECAST_HORIZON_DAYS,
   MAX_STORAGE_FORECAST_HORIZON_DAYS,
   MIN_STORAGE_FORECAST_HORIZON_DAYS,
@@ -16,7 +19,62 @@ import {
   MIN_GROWTH_DAYS,
   StorageSnapshotStore,
 } from '../../core/storage-snapshot.js';
-import { sendJson, type WebRouteContext } from '../http.js';
+import { readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
+
+async function safeDirUsage(targetPath: string): Promise<{ files: number; bytes: number }> {
+  let files = 0;
+  let bytes = 0;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 8) return;
+    let stat;
+    try {
+      stat = await fs.lstat(dir);
+    } catch {
+      return;
+    }
+    if (stat.isSymbolicLink()) return;
+    if (stat.isFile()) {
+      files += 1;
+      bytes += stat.size;
+      return;
+    }
+    if (!stat.isDirectory()) return;
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        const st = await fs.lstat(full).catch(() => null);
+        if (st && st.isFile() && !st.isSymbolicLink()) {
+          files += 1;
+          bytes += st.size;
+        }
+      }
+    }
+  };
+  await walk(targetPath, 0);
+  return { files, bytes };
+}
+
+async function safeDatabaseUsage(dbFile: string): Promise<{ files: number; bytes: number }> {
+  let files = 0;
+  let bytes = 0;
+  for (const suffix of ['', '-wal', '-shm']) {
+    const st = await fs.lstat(`${dbFile}${suffix}`).catch(() => null);
+    if (st && st.isFile() && !st.isSymbolicLink()) {
+      files += 1;
+      bytes += st.size;
+    }
+  }
+  return { files, bytes };
+}
 
 export async function handleObservabilityRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { res, method, url, pathname, apiPrincipal, dispatcher, scalingRecommendationManager } = ctx;
@@ -169,7 +227,105 @@ export async function handleObservabilityRoutes(ctx: WebRouteContext): Promise<b
       stateStore: dispatcher.stateStore,
       projectManager: dispatcher.projectManager,
     });
-    sendJson(res, 200, await manager.status());
+    const status = await manager.status();
+    const userDataDir = dispatcher.config.paths.userDataDir;
+    const workspacesDir = dispatcher.config.paths.workspacesDir;
+    const releaseCacheDir = path.join(userDataDir, 'release-cache');
+    const quarantineDir = path.join(userDataDir, 'quarantine');
+    const dbFile = dispatcher.config.paths.sqliteDb;
+    const [workspaces, releaseCache, quarantine, database] = await Promise.all([
+      safeDirUsage(workspacesDir),
+      safeDirUsage(releaseCacheDir),
+      safeDirUsage(quarantineDir),
+      safeDatabaseUsage(dbFile),
+    ]);
+    const breakdown = [
+      { key: 'runs', path: status.roots.runs.path, files: status.roots.runs.files, bytes: status.roots.runs.bytes },
+      { key: 'outputs', path: status.roots.outputs.path, files: status.roots.outputs.files, bytes: status.roots.outputs.bytes },
+      { key: 'conversations', path: status.roots.conversations.path, files: status.roots.conversations.files, bytes: status.roots.conversations.bytes },
+      { key: 'workspaces', path: workspacesDir, files: workspaces.files, bytes: workspaces.bytes },
+      { key: 'release_cache', path: releaseCacheDir, files: releaseCache.files, bytes: releaseCache.bytes },
+      { key: 'quarantine', path: quarantineDir, files: quarantine.files, bytes: quarantine.bytes },
+      { key: 'database', path: dbFile, files: database.files, bytes: database.bytes },
+    ];
+    sendJson(res, 200, { ...status, breakdown });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/storage/quarantine') {
+    const manager = new LifecycleManager({
+      config: dispatcher.config,
+      stateStore: dispatcher.stateStore,
+      projectManager: dispatcher.projectManager,
+    });
+    const jobs = await manager.listQuarantineJobs();
+    sendJson(res, 200, { jobs, quarantineDays: dispatcher.config.lifecycle.quarantine_days });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/storage/retention/apply') {
+    if (apiPrincipal && (!apiPrincipal.platformWide || apiPrincipal.readOnly)) {
+      sendJson(res, 403, { error: { code: 'platform_operator_required', message: 'Platform operator write privileges are required' } });
+      return true;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(ctx.req);
+    } catch {
+      sendJson(res, 400, { error: { code: 'invalid_json', message: 'Request body must be a JSON object' } });
+      return true;
+    }
+    if (body['confirm'] !== true) {
+      sendJson(res, 400, { error: { code: 'confirmation_required', message: 'confirm: true is required to move candidates to quarantine' } });
+      return true;
+    }
+    const manager = new LifecycleManager({
+      config: dispatcher.config,
+      stateStore: dispatcher.stateStore,
+      projectManager: dispatcher.projectManager,
+    });
+    try {
+      const result = await manager.run({ apply: true });
+      sendJson(res, 200, { ok: true, applied: result });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'retention_apply_failed', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  const restoreQuarantineMatch = pathname.match(/^\/api\/storage\/quarantine\/([^/]+)\/restore$/);
+  if (method === 'POST' && restoreQuarantineMatch?.[1]) {
+    if (apiPrincipal && (!apiPrincipal.platformWide || apiPrincipal.readOnly)) {
+      sendJson(res, 403, { error: { code: 'platform_operator_required', message: 'Platform operator write privileges are required' } });
+      return true;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(ctx.req);
+    } catch {
+      sendJson(res, 400, { error: { code: 'invalid_json', message: 'Request body must be a JSON object' } });
+      return true;
+    }
+    if (body['confirm'] !== true) {
+      sendJson(res, 400, { error: { code: 'confirmation_required', message: 'confirm: true is required to restore quarantined files' } });
+      return true;
+    }
+    const jobId = safeDecodePathSegment(restoreQuarantineMatch[1]);
+    const manager = new LifecycleManager({
+      config: dispatcher.config,
+      stateStore: dispatcher.stateStore,
+      projectManager: dispatcher.projectManager,
+    });
+    try {
+      const result = await manager.restore(jobId);
+      sendJson(res, 200, { ok: true, restored: result });
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'quarantine_restore_failed', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
     return true;
   }
 
@@ -196,12 +352,36 @@ export async function handleObservabilityRoutes(ctx: WebRouteContext): Promise<b
       });
       return true;
     }
+    if (!Number.isInteger(horizonDays)
+      || horizonDays < MIN_STORAGE_FORECAST_HORIZON_DAYS
+      || horizonDays > MAX_STORAGE_FORECAST_HORIZON_DAYS) {
+      sendJson(res, 400, {
+        error: 'Forecast horizon must be an integer between '
+          + MIN_STORAGE_FORECAST_HORIZON_DAYS + ' and ' + MAX_STORAGE_FORECAST_HORIZON_DAYS,
+      });
+      return true;
+    }
     const store = new StorageSnapshotStore({
       userDataDir: dispatcher.config.paths.userDataDir,
       nodeId: dispatcher.nodeFederation.localNodeId,
     });
     try {
-      sendJson(res, 200, await store.readGrowth(days));
+      const report = await store.readGrowth(days);
+      const localFleetPoints = report.points.map((pt) => ({
+        utcDate: pt.localDate,
+        complete: true,
+        expectedNodeCount: 1,
+        observedNodeCount: 1,
+        observedManagedBytes: pt.totalBytes,
+        filesystemCapacityNodeCount: pt.filesystemTotalBytes !== null ? 1 : 0,
+        observedFilesystemCapacityBytes: pt.filesystemTotalBytes,
+        observedFilesystemAvailableBytes: pt.filesystemAvailableBytes,
+        observedFilesystemUsedBytes: pt.filesystemCapacityUsedBytes,
+        deltaBytes: pt.deltaBytes,
+        growthPercent: pt.growthPercent,
+      }));
+      const forecast = calculateStorageForecast(localFleetPoints as never, horizonDays);
+      sendJson(res, 200, { ...report, horizonDays, forecast });
     } catch {
       sendJson(res, 500, {
         error: { code: 'storage_growth_read_failed', message: 'Storage growth report failed' },

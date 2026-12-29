@@ -1109,6 +1109,63 @@ export class LifecycleManager {
     return { jobDir, manifest };
   }
 
+  async listQuarantineJobs(): Promise<Array<{
+    jobId: string;
+    createdAt: string;
+    quarantineUntil: string;
+    status: QuarantineManifest['status'];
+    totalEntries: number;
+    quarantinedCount: number;
+    quarantinedBytes: number;
+    expired: boolean;
+  }>> {
+    const quarantineStat = await fs.lstat(this.quarantineDir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!quarantineStat || quarantineStat.isSymbolicLink() || !quarantineStat.isDirectory()) return [];
+    const entries = await fs.readdir(this.quarantineDir, { withFileTypes: true });
+    const now = this.now();
+    const jobs: Array<{
+      jobId: string;
+      createdAt: string;
+      quarantineUntil: string;
+      status: QuarantineManifest['status'];
+      totalEntries: number;
+      quarantinedCount: number;
+      quarantinedBytes: number;
+      expired: boolean;
+    }> = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^cleanup_[A-Za-z0-9_-]+$/.test(entry.name)) continue;
+      try {
+        const { manifest } = await this.readManifest(entry.name);
+        let quarantinedCount = 0;
+        let quarantinedBytes = 0;
+        for (const item of manifest.entries) {
+          if (item.status === 'quarantined' || item.status === 'pending') {
+            quarantinedCount += 1;
+            quarantinedBytes += item.sizeBytes;
+          }
+        }
+        jobs.push({
+          jobId: manifest.jobId,
+          createdAt: manifest.createdAt,
+          quarantineUntil: manifest.quarantineUntil,
+          status: manifest.status,
+          totalEntries: manifest.entries.length,
+          quarantinedCount,
+          quarantinedBytes,
+          expired: Date.parse(manifest.quarantineUntil) <= now,
+        });
+      } catch {
+        // skip corrupted or foreign directories
+      }
+    }
+    jobs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return jobs;
+  }
+
   async restore(jobId: string): Promise<{ jobId: string; restoredCount: number; failures: Array<{ path: string; error: string }> }> {
     const { jobDir, manifest } = await this.readManifest(jobId);
     const failures: Array<{ path: string; error: string }> = [];

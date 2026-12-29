@@ -6,10 +6,8 @@ import {
   type IncidentSummary,
   type NodeSummary,
   type StatusSnapshot,
-  type StorageStatusSummary,
   type UpgradeJobStatus,
 } from '../../lib/api';
-import { normalizeStorageStatus } from '../../lib/dashboard-data';
 import {
   isUpgradeJobActive,
   nextUpgradePollDelayMs,
@@ -53,29 +51,25 @@ export function FleetWorkbench({
 }: FleetWorkbenchProps) {
   const zh = lang === 'zh';
   const [subTab, setSubTab] = useState<FleetSubTab>('nodes');
-  const [storageView, setStorageView] = useState<'metrics' | 'storage' | 'growth' | 'assets'>('metrics');
+  const [storageView, setStorageView] = useState<'metrics' | 'storage'>('metrics');
   const [upgradeJob, setUpgradeJob] = useState<UpgradeJobStatus | null>(null);
   const [upgradePollError, setUpgradePollError] = useState<string | null>(null);
   const [upgradeTrackingLost, setUpgradeTrackingLost] = useState<string | null>(null);
   const [isHubNode, setIsHubNode] = useState<boolean | undefined>(undefined);
   const [upgradeMode, setUpgradeMode] = useState<string | undefined>(undefined);
   const [proxyHubUrl, setProxyHubUrl] = useState<string | null>(null);
-  const [storage, setStorage] = useState<StorageStatusSummary | null>(null);
   const refreshRef = useRef(onRefresh);
   refreshRef.current = onRefresh;
 
   useEffect(() => {
     let alive = true;
-    void Promise.allSettled([api.getUpgradeStatus(), api.getStorageStatus()]).then(([up, st]) => {
+    void api.getUpgradeStatus().then((up) => {
       if (!alive) return;
-      if (up.status === 'fulfilled') {
-        setUpgradeJob(up.value.job ?? null);
-        if (typeof up.value.is_hub_node === 'boolean') setIsHubNode(up.value.is_hub_node);
-        if (up.value.upgrade_mode) setUpgradeMode(up.value.upgrade_mode);
-        if (up.value.proxy_hub_url !== undefined) setProxyHubUrl(up.value.proxy_hub_url);
-      }
-      if (st.status === 'fulfilled') setStorage(normalizeStorageStatus(st.value));
-    });
+      setUpgradeJob(up.job ?? null);
+      if (typeof up.is_hub_node === 'boolean') setIsHubNode(up.is_hub_node);
+      if (up.upgrade_mode) setUpgradeMode(up.upgrade_mode);
+      if (up.proxy_hub_url !== undefined) setProxyHubUrl(up.proxy_hub_url);
+    }).catch(() => {});
     return () => { alive = false; };
   }, []);
 
@@ -164,7 +158,7 @@ export function FleetWorkbench({
           { id: 'nodes', label: zh ? '节点与网关' : 'Nodes & Gateway' },
           { id: 'upgrade', label: zh ? '升级与同步' : 'Upgrades & Sync' },
           { id: 'incidents', label: zh ? '告警与事件' : 'Incidents', count: openIncidents.length > 0 ? openIncidents.length : undefined },
-          { id: 'storage', label: zh ? '指标与存储' : 'Metrics & Storage' },
+          { id: 'storage', label: zh ? '资源与存储' : 'Resources & Storage' },
           { id: 'ops_automation', label: zh ? '运维自动化' : 'Ops Automation' },
         ]}
       />
@@ -220,23 +214,24 @@ export function FleetWorkbench({
 
       {subTab === 'storage' && (
         <div class="field-stack" style={{ gap: '16px' }}>
-          <WorkbenchTabs<'metrics' | 'storage' | 'growth' | 'assets'>
+          <WorkbenchTabs<'metrics' | 'storage'>
             small
             active={storageView}
             onChange={setStorageView}
-            label={zh ? '指标与存储子分类' : 'Metrics and storage sections'}
+            label={zh ? '资源与存储视图' : 'Resources and storage views'}
             tabs={[
-              { id: 'metrics', label: zh ? '指标监控' : 'Metrics' },
-              { id: 'storage', label: zh ? '存储与清理' : 'Storage & Cleanup' },
-              { id: 'growth', label: zh ? '容量增长' : 'Capacity Growth' },
-              { id: 'assets', label: zh ? '数据资产' : 'Data Assets' },
+              { id: 'metrics', label: zh ? '运行监控' : 'Resource Monitor' },
+              { id: 'storage', label: zh ? '磁盘与清理' : 'Disk & Cleanup' },
             ]}
           />
-          {storageView === 'metrics' && <MetricsSection zh={zh} />}
-          <StorageSection
-            zh={zh}
-            activeView={storageView === 'metrics' ? null : storageView}
-          />
+          {storageView === 'metrics' && <MetricsSection zh={zh} nodes={nodes} />}
+          {storageView === 'storage' && (
+            <StorageSection
+              zh={zh}
+              activeView="storage"
+              onOpenOpsAutomation={() => setSubTab('ops_automation')}
+            />
+          )}
         </div>
       )}
 
