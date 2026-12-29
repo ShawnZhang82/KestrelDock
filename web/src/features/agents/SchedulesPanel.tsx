@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 import {
   api,
   type AgentSummary,
@@ -314,6 +315,9 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <span class={`dot ${sc.enabled ? 'ok' : ''}`} />
                   <strong>{sc.name}</strong>
+                  {sc.targetKind === 'workflow' && sc.targetId.startsWith('ops.') && (
+                    <span class="status-chip accent">{zh ? '运维内置' : 'Ops Built-in'}</span>
+                  )}
                   <span class="status-chip">{sc.targetKind}:{sc.targetId}</span>
                   <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                     {sc.triggerKind === 'event' ? `event:${sc.eventType ?? ''}` : sc.triggerKind === 'interval' ? `${sc.intervalSeconds ?? ''}s` : sc.cronExpr || ''} · {sc.enabled ? (zh ? '启用' : 'enabled') : (zh ? '暂停' : 'paused')} · {zh ? '下次' : 'next'}: {sc.nextRunAt || '-'} · {zh ? '最近' : 'last'}: {sc.lastStatus || '-'}
@@ -334,8 +338,13 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
                   type="button"
                   class="pill-btn"
                   style={{ color: 'var(--err)' }}
-                  onClick={() => {
-                    if (!window.confirm(zh ? `确定删除定时任务 ${sc.name}？` : `Delete schedule ${sc.name}?`)) return;
+                  onClick={async () => {
+                    if (!(await confirmAction({
+                      title: zh ? '删除定时任务' : 'Delete schedule',
+                      message: zh ? `确定删除定时任务 ${sc.name}？` : `Delete schedule ${sc.name}?`,
+                      confirmText: zh ? '删除' : 'Delete',
+                      cancelText: zh ? '取消' : 'Cancel',
+                    }))) return;
                     void runAction('已删除定时任务', () => api.deleteSchedule(sc.scheduleId));
                     if (detail?.schedule.scheduleId === sc.scheduleId) setDetail(null);
                   }}

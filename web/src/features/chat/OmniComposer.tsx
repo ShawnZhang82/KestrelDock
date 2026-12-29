@@ -35,6 +35,7 @@ interface OmniComposerProps {
   selectedAgentId: string;
   selectedNodeId: string;
   sending: boolean;
+  onCancelSending?: () => void;
   onSelectAgent: (id: string) => void;
   onSelectNode: (id: string) => void;
   onSubmit: (payload: OmniSubmitPayload) => void;
@@ -65,6 +66,7 @@ export function OmniComposer({
   selectedAgentId,
   selectedNodeId,
   sending,
+  onCancelSending,
   onSelectAgent,
   onSelectNode,
   onSubmit,
@@ -264,7 +266,9 @@ export function OmniComposer({
           value={draft}
           onInput={(e) => setDraft((e.currentTarget as HTMLTextAreaElement).value)}
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === 'Enter' && !e.shiftKey) {
+              if (!e.metaKey && !e.ctrlKey && mentionState && mentionState.options.length > 0) return;
               e.preventDefault();
               handleSend();
             }
@@ -378,18 +382,31 @@ export function OmniComposer({
             )}
           </div>
 
-          <button
-            type="button"
-            class="pill-btn primary"
-            disabled={!canSend}
-            onClick={handleSend}
-          >
-            {sending
-              ? t(lang, 'sending')
-              : mode === 'workflow'
-                ? t(lang, 'launchWorkflow')
-                : t(lang, 'send')}
-          </button>
+          {sending && onCancelSending ? (
+            <button
+              type="button"
+              class="pill-btn"
+              data-cancel-sending
+              style={{ borderColor: 'var(--err, #dc2626)', color: 'var(--err, #dc2626)' }}
+              onClick={onCancelSending}
+            >
+              ■ {lang === 'zh' ? '停止' : 'Stop'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              class="pill-btn primary"
+              disabled={!canSend}
+              onClick={handleSend}
+              title={lang === 'zh' ? 'Enter 发送 · Shift+Enter 换行' : 'Enter to send · Shift+Enter for newline'}
+            >
+              {sending
+                ? t(lang, 'sending')
+                : mode === 'workflow'
+                  ? t(lang, 'launchWorkflow')
+                  : t(lang, 'send')}
+            </button>
+          )}
         </div>
       </div>
     </div>

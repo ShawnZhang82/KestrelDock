@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'preact/hooks';
 import { api, type TeamRunSummary } from '../lib/api';
 import { JsonViewer } from './JsonViewer';
 import { ModalDialog } from './ModalDialog';
+import { confirmAction, showToast } from './GlobalFeedbackHost';
 
 interface ArenaRunDetailModalProps {
   zh: boolean;
@@ -36,7 +37,12 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
   }, [load]);
 
   async function pickWinner(winnerTeamId: string) {
-    if (!window.confirm(zh ? `确定将 ${winnerTeamId} 设为本次优胜团队？` : `Pick ${winnerTeamId} as winner?`)) return;
+    if (!(await confirmAction({
+      title: zh ? '确认优胜团队' : 'Pick winner',
+      message: zh ? `确定将 ${winnerTeamId} 设为本次优胜团队？` : `Pick ${winnerTeamId} as winner?`,
+      confirmText: zh ? '确认' : 'Confirm',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusy(true);
     setError(null);
     try {

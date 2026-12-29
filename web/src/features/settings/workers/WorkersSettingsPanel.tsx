@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { confirmAction } from '../../../components/GlobalFeedbackHost';
 import {
   api,
   type BackendSummary,
@@ -90,7 +91,12 @@ export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelPro
   }
 
   async function handleDelete(w: WorkerSummary) {
-    if (!window.confirm(zh ? `确定删除 Worker ${w.id}？（不会删除已绑定它的 Role 配置，但建议先在绑定中解绑）` : `Delete worker ${w.id}?`)) return;
+    if (!(await confirmAction({
+      title: zh ? '删除外部执行器' : 'Delete worker',
+      message: zh ? `确定删除 Worker ${w.id}？（不会删除已绑定它的 Role 配置，但建议先在绑定中解绑）` : `Delete worker ${w.id}?`,
+      confirmText: zh ? '删除' : 'Delete',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusyKey(`del:${w.id}`);
     try {
       await api.deleteWorker(w.id);

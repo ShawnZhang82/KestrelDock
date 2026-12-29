@@ -29,6 +29,9 @@ interface FleetWorkbenchProps {
   onRefresh: () => void;
   activeHubContextNodeId?: string | null;
   onSetHubContextNode?: (nodeId: string | null) => void;
+  initialSubTab?: FleetSubTab | null;
+  onSubTabChange?: (tab: FleetSubTab) => void;
+  onOpenSchedules?: () => void;
 }
 
 type FleetSubTab = 'nodes' | 'upgrade' | 'incidents' | 'storage' | 'ops_automation';
@@ -48,9 +51,19 @@ export function FleetWorkbench({
   onRefresh,
   activeHubContextNodeId = null,
   onSetHubContextNode,
+  initialSubTab,
+  onSubTabChange,
+  onOpenSchedules,
 }: FleetWorkbenchProps) {
   const zh = lang === 'zh';
-  const [subTab, setSubTab] = useState<FleetSubTab>('nodes');
+  const [subTab, setSubTab] = useState<FleetSubTab>(initialSubTab ?? 'nodes');
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
+  const changeSubTab = (next: FleetSubTab) => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  };
   const [storageView, setStorageView] = useState<'metrics' | 'storage'>('metrics');
   const [upgradeJob, setUpgradeJob] = useState<UpgradeJobStatus | null>(null);
   const [upgradePollError, setUpgradePollError] = useState<string | null>(null);
@@ -69,7 +82,9 @@ export function FleetWorkbench({
       if (typeof up.is_hub_node === 'boolean') setIsHubNode(up.is_hub_node);
       if (up.upgrade_mode) setUpgradeMode(up.upgrade_mode);
       if (up.proxy_hub_url !== undefined) setProxyHubUrl(up.proxy_hub_url);
-    }).catch(() => {});
+    }).catch((err) => {
+      if (alive) setUpgradePollError(err instanceof Error ? err.message : String(err));
+    });
     return () => { alive = false; };
   }, []);
 
@@ -152,7 +167,7 @@ export function FleetWorkbench({
       />
       <WorkbenchTabs<FleetSubTab>
         active={subTab}
-        onChange={setSubTab}
+        onChange={changeSubTab}
         label={zh ? '运维功能分类' : 'Operations sections'}
         tabs={[
           { id: 'nodes', label: zh ? '节点与网关' : 'Nodes & Gateway' },
@@ -209,7 +224,7 @@ export function FleetWorkbench({
       )}
 
       {subTab === 'ops_automation' && (
-        <OpsAutonomyPanel lang={lang} />
+        <OpsAutonomyPanel lang={lang} onOpenSchedules={onOpenSchedules} />
       )}
 
       {subTab === 'storage' && (

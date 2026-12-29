@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
+import { confirmAction, showToast } from '../../components/GlobalFeedbackHost';
 import { statusLabel } from '../../lib/labels';
 import {
   api,
@@ -30,6 +31,8 @@ interface WorkflowsWorkbenchProps {
   onPreviewArtifact: (art: ArtifactPreviewTarget) => void;
   onOpenRunDetail?: (runId: string) => void;
   onRefresh: () => void;
+  initialSubTab?: WorkflowSubTab | null;
+  onSubTabChange?: (tab: WorkflowSubTab) => void;
 }
 
 type WorkflowSubTab = 'catalog' | 'runs' | 'templates' | 'fleet';
@@ -51,9 +54,18 @@ export function WorkflowsWorkbench({
   agents = [],
   onOpenRunDetail,
   onRefresh,
+  initialSubTab,
+  onSubTabChange,
 }: WorkflowsWorkbenchProps) {
   const zh = lang === 'zh';
-  const [subTab, setSubTab] = useState<WorkflowSubTab>('catalog');
+  const [subTab, setSubTab] = useState<WorkflowSubTab>(initialSubTab ?? 'catalog');
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
+  const changeSubTab = (next: WorkflowSubTab) => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  };
   const [query, setQuery] = useState('');
   const [stateFilter, setStateFilter] = useState('all');
   const [selectedWfId, setSelectedWfId] = useState('');
@@ -185,9 +197,14 @@ export function WorkflowsWorkbench({
 
   async function handleDeleteWorkflow() {
     if (!selectedWfId) return;
-    if (!window.confirm(zh
-      ? `确定从目录中永久删除工作流 ${selectedWfId} 的全部版本？\n\n规则：存在未结束运行（queued/running/awaiting_approval/partial）或被其他工作流 subworkflow 引用时会被拒绝；已完成的历史运行与产物保留可查。`
-      : `Delete all catalog versions of ${selectedWfId}? Historical runs are kept.`)) return;
+    if (!(await confirmAction({
+      title: zh ? '永久删除工作流' : 'Delete workflow',
+      message: zh
+        ? `确定从目录中永久删除工作流 ${selectedWfId} 的全部版本？\n\n规则：存在未结束运行（queued/running/awaiting_approval/partial）或被其他工作流 subworkflow 引用时会被拒绝；已完成的历史运行与产物保留可查。`
+        : `Delete all catalog versions of ${selectedWfId}? Historical runs are kept.`,
+      confirmText: zh ? '永久删除' : 'Delete',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -269,7 +286,7 @@ export function WorkflowsWorkbench({
       />
       <WorkbenchTabs
         active={subTab}
-        onChange={setSubTab}
+        onChange={changeSubTab}
         label={zh ? '工作流功能分类' : 'Workflow sections'}
         tabs={[
           { id: 'catalog', label: zh ? '目录与编排' : 'Catalog & Studio' },
@@ -470,8 +487,13 @@ export function WorkflowsWorkbench({
                                 style={{ color: 'var(--err)' }}
                                 disabled={Boolean(v.active) || isActive || busy}
                                 title={isActive ? (zh ? '当前 active 版本不可单独删除，请先回滚或删除整个工作流' : 'Active version cannot be deleted alone') : ''}
-                                onClick={() => {
-                                  if (!window.confirm(zh ? `确定删除版本 ${selectedWfId}@${v.version}？` : `Delete version ${v.version}?`)) return;
+                                onClick={async () => {
+                                  if (!(await confirmAction({
+                                    title: zh ? '删除工作流版本' : 'Delete workflow version',
+                                    message: zh ? `确定删除版本 ${selectedWfId}@${v.version}？` : `Delete version ${v.version}?`,
+                                    confirmText: zh ? '删除' : 'Delete',
+                                    cancelText: zh ? '取消' : 'Cancel',
+                                  }))) return;
                                   void runVersionAction(`已删除版本 ${v.version}`, () => api.deleteWorkflowVersion(selectedWfId, v.version!));
                                 }}
                               >

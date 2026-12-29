@@ -69,7 +69,7 @@ function scheduleTriggerLabel(s: ScheduleSummary, zh: boolean): string {
   return zh ? `每 ${s.intervalSeconds ?? '?'} 秒` : `every ${s.intervalSeconds ?? '?'}s`;
 }
 
-export function OpsAutonomyPanel({ lang }: { lang: Lang }) {
+export function OpsAutonomyPanel({ lang, onOpenSchedules }: { lang: Lang; onOpenSchedules?: () => void }) {
   const zh = lang === 'zh';
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -439,7 +439,14 @@ export function OpsAutonomyPanel({ lang }: { lang: Lang }) {
       <div class="inline-card">
         <div class="inline-card-head">
           <strong>⏱ {zh ? '运维定时计划与专属工作流' : 'Ops Schedules & Exclusive Workflows'}</strong>
-          <span class="status-chip">{zh ? '默认关闭，确认白名单策略后再手动开启' : 'Disabled by default; enable after reviewing the whitelist'}</span>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span class="status-chip">{zh ? '默认关闭，确认白名单策略后再手动开启' : 'Disabled by default; enable after reviewing the whitelist'}</span>
+            {onOpenSchedules && (
+              <button type="button" class="pill-btn" onClick={onOpenSchedules}>
+                {zh ? '在定时任务中管理 ↗' : 'Manage in Schedules ↗'}
+              </button>
+            )}
+          </div>
         </div>
         {opsSchedules.length === 0 ? (
           <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', marginTop: '8px' }}>

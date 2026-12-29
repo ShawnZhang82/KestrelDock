@@ -13,7 +13,6 @@ import {
   upgradeNodeStatusLabel,
   upgradeStepLabel,
 } from '../upgrade-job-model';
-import { CapabilityMatchCard } from './CapabilityMatchCard';
 import { PaginationControls, usePagination } from '../../../components/PaginationBar';
 import { JsonViewer } from '../../../components/JsonViewer';
 
@@ -518,18 +517,20 @@ export function UpgradeSyncSection({
         </div>
       </div>
 
-      <div class="inline-card" style={{ gap: '8px' }}>
-        <strong>{zh ? '节点能力快照' : 'Capability Snapshots'}</strong>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <input class="field-input mono" style={{ maxWidth: '200px' }} value={snapNodeId} onInput={(e) => setSnapNodeId((e.currentTarget as HTMLInputElement).value)} placeholder="可选 node_id（留空本机）" />
-          <button type="button" class="pill-btn" onClick={() => void api.getCapabilitySnapshot(snapNodeId.trim() || undefined).then(setLocalSnap).catch((e) => notify('err', String(e)))}>查询本地/指定节点快照</button>
-          <button type="button" class="pill-btn" onClick={() => void api.getFederatedCapabilities(25).then(setFedCaps).catch((e) => notify('err', String(e)))}>查询联邦能力快照</button>
+      <details class="inline-card" style={{ padding: '12px 14px' }}>
+        <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}>
+          {zh ? '高级诊断：节点能力快照查询' : 'Advanced Diagnostics: Node Capability Snapshots'}
+        </summary>
+        <div class="field-stack" style={{ gap: '8px', marginTop: '10px' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <input class="field-input mono" style={{ maxWidth: '200px' }} value={snapNodeId} onInput={(e) => setSnapNodeId((e.currentTarget as HTMLInputElement).value)} placeholder={zh ? '可选 node_id（留空本机）' : 'Optional node_id (blank = local)'} />
+            <button type="button" class="pill-btn" onClick={() => void api.getCapabilitySnapshot(snapNodeId.trim() || undefined).then(setLocalSnap).catch((e) => notify('err', String(e)))}>{zh ? '查询本地/指定节点快照' : 'Query node snapshot'}</button>
+            <button type="button" class="pill-btn" onClick={() => void api.getFederatedCapabilities(25).then(setFedCaps).catch((e) => notify('err', String(e)))}>{zh ? '查询联邦能力快照' : 'Query federated snapshot'}</button>
+          </div>
+          {localSnap && <JsonViewer value={localSnap} zh={zh} />}
+          {fedCaps && <JsonViewer value={fedCaps} zh={zh} />}
         </div>
-        {localSnap && <JsonViewer value={localSnap} zh={zh} />}
-        {fedCaps && <JsonViewer value={fedCaps} zh={zh} />}
-      </div>
-
-      <CapabilityMatchCard zh={zh} />
+      </details>
 
       {detailJob && (() => {
         const modalBanner = describeUpgradeJobBanner(detailJob, { zh });

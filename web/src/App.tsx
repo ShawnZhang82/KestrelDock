@@ -65,6 +65,9 @@ import {
   type ToolProgressInfo,
 } from './lib/chat-workflow-launch';
 import { detectLang, type Lang, t } from './lib/i18n';
+import { formatHashRoute, parseHashRoute } from './lib/hash-route';
+import { WorkbenchErrorBoundary } from './components/WorkbenchErrorBoundary';
+import { GlobalFeedbackHost, showToast } from './components/GlobalFeedbackHost';
 
 type ThemeMode = 'system' | 'light' | 'dark';
 type WorkbenchId = 'chat' | 'work' | 'workflows' | 'agents' | 'fleet' | 'settings';
@@ -80,10 +83,25 @@ function readInitialTheme(): ThemeMode {
 }
 
 export function App() {
+  const initialHash = useMemo(() => (typeof window !== 'undefined' ? parseHashRoute(window.location.hash) : null), []);
   const [lang, setLang] = useState<Lang>(detectLang);
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [railCollapsed, setRailCollapsed] = useState(false);
-  const [workbench, setWorkbench] = useState<WorkbenchId>('chat');
+  const [workbench, setWorkbench] = useState<WorkbenchId>(initialHash?.workbench ?? 'chat');
+  const [subTabs, setSubTabs] = useState<Partial<Record<Exclude<WorkbenchId, 'chat'>, string>>>(() =>
+    initialHash && initialHash.workbench !== 'chat' && initialHash.subTab
+      ? { [initialHash.workbench]: initialHash.subTab }
+      : {},
+  );
+  const pendingHashThreadRef = useRef<string | null>(initialHash?.workbench === 'chat' ? initialHash.threadId : null);
+  const [sseDisconnectedBanner, setSseDisconnectedBanner] = useState(false);
+  const wasSseConnectedRef = useRef(false);
+  const navigateTo = useCallback((wb: WorkbenchId, subTab?: string | null) => {
+    setWorkbench(wb);
+    if (wb !== 'chat' && subTab) {
+      setSubTabs((prev) => (prev[wb] === subTab ? prev : { ...prev, [wb]: subTab }));
+    }
+  }, []);
   const [hubContextNode, setHubContextNode] = useState<{ nodeId: string | null; nonce: number }>({ nodeId: null, nonce: 0 });
   const [settingsTabRequest, setSettingsTabRequest] = useState<{ tab: SettingsTab; nonce: number; highlightCapability?: string } | undefined>(undefined);
   const [activeTeamRunId, setActiveTeamRunId] = useState<string | null>(null);
@@ -274,13 +292,33 @@ export function App() {
     if (!auth?.authenticated) return;
     let es: EventSource | null = null;
     let unsubscribeSnapshots: (() => void) | null = null;
+    let disconnectTimer: number | null = null;
     let lastRefreshAt = 0;
+    const markConnected = () => {
+      if (disconnectTimer !== null) {
+        window.clearTimeout(disconnectTimer);
+        disconnectTimer = null;
+      }
+      const recovered = wasSseConnectedRef.current && sseDisconnectedBanner;
+      wasSseConnectedRef.current = true;
+      setSseConnected(true);
+      setSseDisconnectedBanner(false);
+      if (recovered) void refreshAll();
+    };
+    const markDisconnected = () => {
+      setSseConnected(false);
+      if (disconnectTimer === null) {
+        disconnectTimer = window.setTimeout(() => {
+          setSseDisconnectedBanner(true);
+        }, 3500);
+      }
+    };
     try {
       es = new EventSource('/api/stream');
-      es.onopen = () => setSseConnected(true);
-      es.onerror = () => setSseConnected(false);
+      es.onopen = markConnected;
+      es.onerror = markDisconnected;
       unsubscribeSnapshots = subscribeStatusSnapshots(es, (data) => {
-        setSseConnected(true);
+        markConnected();
         if (data.status) setStatus((current) => mergeStatusSnapshot(current, data.status!));
 
           const now = Date.now();
@@ -298,15 +336,54 @@ export function App() {
           }
       });
     } catch {
-      setSseConnected(false);
+      markDisconnected();
     }
     const timer = window.setInterval(() => void refreshAll(), 20000);
     return () => {
+      if (disconnectTimer !== null) window.clearTimeout(disconnectTimer);
       unsubscribeSnapshots?.();
       es?.close();
       window.clearInterval(timer);
     };
   }, [auth?.authenticated, refreshAll]);
+
+  // Sync workbench / subTab / activeThreadId with URL Hash so refresh & browser Back/Forward preserve location
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const desired = formatHashRoute({
+      workbench,
+      subTab: workbench === 'chat' ? null : (subTabs[workbench] ?? null),
+      threadId: workbench === 'chat' ? activeThreadId : null,
+    });
+    if (window.location.hash !== desired) {
+      window.history.replaceState(null, '', desired);
+    }
+  }, [workbench, subTabs, activeThreadId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onHash = () => {
+      const parsed = parseHashRoute(window.location.hash);
+      if (!parsed) return;
+      setWorkbench(parsed.workbench);
+      if (parsed.workbench !== 'chat' && parsed.subTab) {
+        setSubTabs((prev) => ({ ...prev, [parsed.workbench]: parsed.subTab! }));
+      } else if (parsed.workbench === 'chat' && parsed.threadId && parsed.threadId !== activeThreadIdRef.current) {
+        void selectThread(parsed.threadId);
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [threads, archivedThreads]);
+
+  // Restore initial #/chat/<threadId> once authenticated
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const tid = pendingHashThreadRef.current;
+    if (!tid) return;
+    pendingHashThreadRef.current = null;
+    void selectThread(tid);
+  }, [auth?.authenticated]);
 
   const openWorkflowRunId = drawer?.kind === 'workflow_run' ? drawer.run.runId : null;
   useEffect(() => {
@@ -707,6 +784,34 @@ export function App() {
     }
   }
 
+  async function handleCancelSending() {
+    if (groupChat.isRunning) {
+      await groupChat.cancelActiveTurn();
+      showToast('accent', lang === 'zh' ? '已请求停止当前群聊轮次' : 'Group turn cancellation requested');
+      return;
+    }
+    const tid = workingThreadRef.current ?? activeThreadIdRef.current;
+    setSending(false);
+    setWorkingProgress(null);
+    if (!tid) return;
+    try {
+      const res = await api.cancelChatThreadTasks(tid);
+      showToast(
+        'accent',
+        lang === 'zh'
+          ? `已请求停止当前对话任务（已取消 ${res.cancelled ?? 0} 个运行中任务）`
+          : `Stop requested (${res.cancelled ?? 0} active tasks cancelled)`,
+      );
+      const reloaded = await api.getChatMessages(tid, { limit: 200 }).catch(() => null);
+      if (activeThreadIdRef.current === tid && reloaded?.messages) {
+        setMessages(normalizeChatMessages(reloaded.messages));
+      }
+      void refreshAll();
+    } catch (err) {
+      showToast('err', err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function inspectRunById(runId: string) {
     const cached = runs.find((r) => r.runId === runId);
     if (cached) {
@@ -941,11 +1046,21 @@ export function App() {
         group: 'Action',
         onSelect: openInboxDrawer,
       },
-      { id: 'nav-work', label: t(lang, 'wbWork'), group: 'Workbench', onSelect: () => setWorkbench('work') },
-      { id: 'nav-wf', label: t(lang, 'wbWorkflows'), group: 'Workbench', onSelect: () => setWorkbench('workflows') },
-      { id: 'nav-ag', label: t(lang, 'wbAgents'), group: 'Workbench', onSelect: () => setWorkbench('agents') },
-      { id: 'nav-fl', label: t(lang, 'wbFleet'), group: 'Workbench', onSelect: () => setWorkbench('fleet') },
-      { id: 'nav-st', label: t(lang, 'wbSettings'), group: 'Workbench', onSelect: () => setWorkbench('settings') },
+      { id: 'nav-work', label: t(lang, 'wbWork'), group: 'Workbench', onSelect: () => navigateTo('work') },
+      { id: 'nav-wf', label: t(lang, 'wbWorkflows'), group: 'Workbench', onSelect: () => navigateTo('workflows') },
+      { id: 'nav-ag', label: t(lang, 'wbAgents'), group: 'Workbench', onSelect: () => navigateTo('agents') },
+      { id: 'nav-fl', label: t(lang, 'wbFleet'), group: 'Workbench', onSelect: () => navigateTo('fleet') },
+      { id: 'nav-st', label: t(lang, 'wbSettings'), group: 'Workbench', onSelect: () => navigateTo('settings') },
+      { id: 'sub-upgrade', label: lang === 'zh' ? '节点升级与同步' : 'Node Upgrades & Sync', sub: 'Fleet', group: 'Quick Jump', onSelect: () => navigateTo('fleet', 'upgrade') },
+      { id: 'sub-storage', label: lang === 'zh' ? '资源监控与磁盘清理' : 'Resource Monitor & Disk Cleanup', sub: 'Fleet', group: 'Quick Jump', onSelect: () => navigateTo('fleet', 'storage') },
+      { id: 'sub-ops', label: lang === 'zh' ? '运维自动化与白名单' : 'Ops Automation & Whitelist', sub: 'Fleet', group: 'Quick Jump', onSelect: () => navigateTo('fleet', 'ops_automation') },
+      { id: 'sub-sched', label: lang === 'zh' ? '定时任务管理' : 'Schedules', sub: 'Agents', group: 'Quick Jump', onSelect: () => navigateTo('agents', 'schedules') },
+      { id: 'sub-teams', label: lang === 'zh' ? '团队与群聊配置' : 'Teams & Group Chat', sub: 'Agents', group: 'Quick Jump', onSelect: () => navigateTo('agents', 'teams') },
+      { id: 'sub-models', label: lang === 'zh' ? '模型池与密钥配置' : 'Model Pools & Keys', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'models') },
+      { id: 'sub-workers', label: lang === 'zh' ? '外部执行器 (Workers)' : 'External Workers', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'workers') },
+      { id: 'sub-mcp', label: lang === 'zh' ? 'MCP 服务管理' : 'MCP Servers', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'mcp') },
+      { id: 'sub-sessions', label: lang === 'zh' ? '会话管理' : 'Sessions', sub: 'Work', group: 'Quick Jump', onSelect: () => navigateTo('work', 'sessions') },
+      { id: 'sub-projects', label: lang === 'zh' ? '项目工作区管理' : 'Projects', sub: 'Work', group: 'Quick Jump', onSelect: () => navigateTo('work', 'projects') },
       {
         id: 'act-theme',
         label: `Theme: ${theme === 'dark' ? 'Light' : 'Dark'}`,
@@ -1202,6 +1317,29 @@ export function App() {
           onClose={() => setFleetPopoverOpen(false)}
         />
 
+        {sseDisconnectedBanner && (
+          <div
+            data-sse-reconnect-banner
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              padding: '7px 16px',
+              fontSize: '12.5px',
+              background: 'rgba(245, 158, 11, 0.14)',
+              borderBottom: '1px solid rgba(245, 158, 11, 0.35)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <span>⚠ {lang === 'zh' ? '与服务端的实时连接已中断，正在自动重连…' : 'Live connection to server interrupted; reconnecting automatically…'}</span>
+            <button type="button" class="pill-btn" style={{ fontSize: '11.5px' }} onClick={() => void refreshAll()}>
+              {lang === 'zh' ? '立即刷新' : 'Refresh now'}
+            </button>
+          </div>
+        )}
+
         <div class={`kdk-stage-wrap ${drawer ? 'drawer-open' : ''}`}>
           {workbench === 'chat' && (
             <ConversationStage
@@ -1218,6 +1356,7 @@ export function App() {
               selectedAgentId={selectedAgentId}
               selectedNodeId={selectedNodeId}
               sending={sending || groupChat.isRunning}
+              onCancelSending={() => void handleCancelSending()}
               workingProgressDetail={workingProgress ? formatWorkingProgressDetail(lang === 'zh' ? 'zh' : 'en', workingProgress.info, '', workingProgress.actor) : null}
               sendError={sendError}
               onSelectAgent={setSelectedAgentId}
@@ -1267,6 +1406,7 @@ export function App() {
             />
           )}
 
+          <WorkbenchErrorBoundary zh={lang === 'zh'} resetKey={workbench}>
           <Suspense fallback={<div class="empty-state" style={{ padding: '24px' }}>{lang === 'zh' ? '正在加载工作台…' : 'Loading workbench…'}</div>}>
           {workbench === 'workflows' && (
             <WorkflowsWorkbench
@@ -1280,6 +1420,8 @@ export function App() {
               onPreviewArtifact={(artifact) => setDrawer({ kind: 'artifact', artifact })}
               onOpenRunDetail={(runId) => { setDrawer(null); setActiveWorkflowRunDetailId(runId); }}
               onRefresh={() => void refreshAll()}
+              initialSubTab={(subTabs.workflows as 'catalog' | 'runs' | 'templates' | 'fleet' | undefined) ?? null}
+              onSubTabChange={(next) => setSubTabs((prev) => ({ ...prev, workflows: next }))}
             />
           )}
 
@@ -1330,26 +1472,38 @@ export function App() {
               onRefresh={() => void refreshAll()}
               onOpenCapabilityBinding={(capability) => {
                 setSettingsTabRequest((prev) => ({ tab: 'models', nonce: (prev?.nonce ?? 0) + 1, highlightCapability: capability }));
-                setWorkbench('settings');
+                navigateTo('settings', 'models');
               }}
               externalNodeId={hubContextNode.nodeId}
               nodeContextNonce={hubContextNode.nonce}
+              initialSubTab={(subTabs.agents as 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules' | 'ops' | undefined) ?? null}
+              onSubTabChange={(next) => setSubTabs((prev) => ({ ...prev, agents: next }))}
             />
           )}
 
           {hubContextNode.nodeId && (
             <div class="status-chip accent" data-hub-context-banner style={{ marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-              <span>节点上下文过滤已激活：{hubContextNode.nodeId === 'all' ? '全部节点' : hubContextNode.nodeId}（会话管理与 Agent Runs 自动按此过滤）</span>
+              <span>
+                {lang === 'zh'
+                  ? `节点上下文过滤已激活：${hubContextNode.nodeId === 'all' ? '全部节点' : hubContextNode.nodeId}（会话管理与 Agent Runs 自动按此过滤）`
+                  : `Node filter active: ${hubContextNode.nodeId === 'all' ? 'All nodes' : hubContextNode.nodeId} (applied to Sessions & Agent Runs)`}
+              </span>
               <span style={{ display: 'flex', gap: '6px' }}>
-                <button type="button" class="pill-btn" onClick={() => setWorkbench('work')}>去会话管理</button>
-                <button type="button" class="pill-btn" onClick={() => setWorkbench('agents')}>去 Agent Runs</button>
-                <button type="button" class="pill-btn" data-clear-hub-context onClick={() => setHubContextNode({ nodeId: null, nonce: Date.now() })}>清除过滤</button>
+                <button type="button" class="pill-btn" onClick={() => navigateTo('work', 'sessions')}>{lang === 'zh' ? '去会话管理' : 'Sessions'}</button>
+                <button type="button" class="pill-btn" onClick={() => navigateTo('agents', 'ops')}>{lang === 'zh' ? '去运行记录' : 'Agent Runs'}</button>
+                <button type="button" class="pill-btn" data-clear-hub-context onClick={() => setHubContextNode({ nodeId: null, nonce: Date.now() })}>{lang === 'zh' ? '清除过滤' : 'Clear filter'}</button>
               </span>
             </div>
           )}
 
           {workbench === 'work' && (
-            <WorkWorkbench lang={lang} externalNodeId={hubContextNode.nodeId} nodeContextNonce={hubContextNode.nonce} />
+            <WorkWorkbench
+              lang={lang}
+              externalNodeId={hubContextNode.nodeId}
+              nodeContextNonce={hubContextNode.nonce}
+              initialSubTab={(subTabs.work as 'tasks' | 'sessions' | 'projects' | undefined) ?? null}
+              onSubTabChange={(next) => setSubTabs((prev) => ({ ...prev, work: next }))}
+            />
           )}
 
           {workbench === 'fleet' && (
@@ -1361,6 +1515,9 @@ export function App() {
               onRefresh={() => void refreshAll()}
               activeHubContextNodeId={hubContextNode.nodeId}
               onSetHubContextNode={(nodeId) => setHubContextNode({ nodeId, nonce: Date.now() })}
+              initialSubTab={(subTabs.fleet as 'nodes' | 'upgrade' | 'incidents' | 'storage' | 'ops_automation' | undefined) ?? null}
+              onSubTabChange={(next) => setSubTabs((prev) => ({ ...prev, fleet: next }))}
+              onOpenSchedules={() => navigateTo('agents', 'schedules')}
             />
           )}
 
@@ -1370,9 +1527,12 @@ export function App() {
               mcpServers={mcpServers}
               onRefresh={() => void refreshAll()}
               requestedTab={settingsTabRequest}
+              initialSubTab={(subTabs.settings as SettingsTab | undefined) ?? null}
+              onSubTabChange={(next) => setSubTabs((prev) => ({ ...prev, settings: next }))}
             />
           )}
           </Suspense>
+          </WorkbenchErrorBoundary>
 
           <InspectorDrawer
             lang={lang}
@@ -1564,6 +1724,8 @@ export function App() {
         actions={commandActions}
         onClose={() => setCmdOpen(false)}
       />
+
+      <GlobalFeedbackHost zh={lang === 'zh'} />
     </div>
   );
 }

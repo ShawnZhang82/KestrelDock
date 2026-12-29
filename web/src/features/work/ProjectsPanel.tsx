@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type NodeSummary, type ProjectSummary } from '../../lib/api';
 import { QuickDispatchModal } from './QuickDispatchModal';
 import { ModalDialog } from '../../components/ModalDialog';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 import { buildProjectPatchBody, buildProjectSaveBody, canDeleteProjectFiles } from './work-models';
 
 export function ProjectsPanel({ zh }: { zh: boolean }) {
@@ -116,9 +117,18 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
   async function removeDetail(deleteFiles: boolean) {
     if (!detail) return;
     const msg = deleteFiles
-      ? `危险操作：确认永久删除项目 ${detail.id} 及其磁盘目录 ${detail.root_path || detail.path}？`
-      : `确认从注册表移除/解绑项目 ${detail.id}（不会删除磁盘目录文件）？`;
-    if (!window.confirm(msg)) return;
+      ? (zh
+          ? `危险操作：确认永久删除项目 ${detail.id} 及其磁盘目录 ${detail.root_path || detail.path}？`
+          : `Dangerous action: permanently delete project ${detail.id} and its directory ${detail.root_path || detail.path}?`)
+      : (zh
+          ? `确认从注册表移除/解绑项目 ${detail.id}（不会删除磁盘目录文件）？`
+          : `Unregister project ${detail.id} (files on disk will not be deleted)?`);
+    if (!(await confirmAction({
+      title: deleteFiles ? (zh ? '永久删除项目' : 'Delete project files') : (zh ? '移除项目注册' : 'Unregister project'),
+      message: msg,
+      confirmText: deleteFiles ? (zh ? '永久删除' : 'Delete permanently') : (zh ? '确认移除' : 'Remove'),
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setDetailBusy(true);
     setDetailErr(null);
     try {

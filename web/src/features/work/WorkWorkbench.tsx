@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { Lang } from '../../lib/i18n';
 import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import { ProjectsPanel } from './ProjectsPanel';
@@ -7,13 +7,28 @@ import { TasksPanel } from './TasksPanel';
 
 type WorkSubTab = 'tasks' | 'sessions' | 'projects';
 
-export function WorkWorkbench({ lang, externalNodeId = null, nodeContextNonce = 0 }: {
+export function WorkWorkbench({
+  lang,
+  externalNodeId = null,
+  nodeContextNonce = 0,
+  initialSubTab,
+  onSubTabChange,
+}: {
   lang: Lang;
   externalNodeId?: string | null;
   nodeContextNonce?: number;
+  initialSubTab?: WorkSubTab | null;
+  onSubTabChange?: (tab: WorkSubTab) => void;
 }) {
   const zh = lang === 'zh';
-  const [tab, setTab] = useState<WorkSubTab>('tasks');
+  const [tab, setTab] = useState<WorkSubTab>(initialSubTab ?? 'tasks');
+  useEffect(() => {
+    if (initialSubTab) setTab(initialSubTab);
+  }, [initialSubTab]);
+  const changeTab = (next: WorkSubTab) => {
+    setTab(next);
+    onSubTabChange?.(next);
+  };
 
   return (
     <div class="workbench-frame" data-work-workbench>
@@ -23,7 +38,7 @@ export function WorkWorkbench({ lang, externalNodeId = null, nodeContextNonce = 
       />
       <WorkbenchTabs<WorkSubTab>
         active={tab}
-        onChange={setTab}
+        onChange={changeTab}
         label={zh ? '任务与工作分类' : 'Work & Tasks sections'}
         tabs={[
           { id: 'tasks', label: zh ? '任务监控' : 'Tasks' },

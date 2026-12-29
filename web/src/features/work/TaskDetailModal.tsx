@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, artifactDownloadUrl, type TaskSummary } from '../../lib/api';
 import { ColoredDiff } from '../../components/InspectorDrawer';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 import {
   buildTaskApproveRejectBody,
   extractTaskDiffPreview,
@@ -101,7 +102,12 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
   }, [runId, detailTab]);
 
   async function doCancel() {
-    if (!window.confirm(zh ? `确认取消任务 ${runId}？` : `Cancel task ${runId}?`)) return;
+    if (!(await confirmAction({
+      title: zh ? '取消任务' : 'Cancel task',
+      message: zh ? `确认取消任务 ${runId}？` : `Cancel task ${runId}?`,
+      confirmText: zh ? '确认取消' : 'Cancel task',
+      cancelText: zh ? '返回' : 'Back',
+    }))) return;
     setBusyKey('cancel');
     try {
       await api.cancelTask(runId);
@@ -129,7 +135,14 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
   }
 
   async function doDecision(kind: 'approve' | 'reject') {
-    if (!window.confirm(kind === 'approve' ? `确认批准并合并补丁 ${runId}？` : `确认拒绝并丢弃补丁 ${runId}？`)) return;
+    if (!(await confirmAction({
+      title: kind === 'approve' ? (zh ? '批准并合并补丁' : 'Approve & merge patch') : (zh ? '拒绝补丁' : 'Reject patch'),
+      message: kind === 'approve'
+        ? (zh ? `确认批准并合并补丁 ${runId}？` : `Approve and merge patch for ${runId}?`)
+        : (zh ? `确认拒绝并丢弃补丁 ${runId}？` : `Reject and discard patch for ${runId}?`),
+      confirmText: kind === 'approve' ? (zh ? '批准合并' : 'Approve') : (zh ? '拒绝丢弃' : 'Reject'),
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusyKey(kind);
     try {
       const body = buildTaskApproveRejectBody(note, kind);

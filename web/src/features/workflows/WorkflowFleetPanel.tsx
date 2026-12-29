@@ -3,6 +3,7 @@ import { api, type NodeSummary, type WorkflowCatalogSummary } from '../../lib/ap
 import { resolveWorkflowRunVersion } from './workflow-actions';
 import { bumpPatchSemver, collectRecordTables } from './workflow-model';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 import { JsonViewer } from '../../components/JsonViewer';
 
 interface WorkflowFleetPanelProps {
@@ -67,7 +68,12 @@ export function WorkflowFleetPanel({ zh, workflows }: WorkflowFleetPanelProps) {
 
   async function runSync() {
     if (!wfId) return;
-    if (!syncDryRun && !window.confirm(zh ? '确认将自定义工具实际同步到集群节点？' : 'Sync custom tools to fleet now?')) return;
+    if (!syncDryRun && !(await confirmAction({
+      title: zh ? '同步自定义工具到集群' : 'Sync tools to fleet',
+      message: zh ? '确认将自定义工具实际同步到集群节点？' : 'Sync custom tools to fleet now?',
+      confirmText: zh ? '确认同步' : 'Sync now',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusy(true);
     setNotice(null);
     try {

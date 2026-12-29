@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type AgentMemoryEntry } from '../../lib/api';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
 import { JsonViewer } from '../../components/JsonViewer';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 
 interface MemoryPanelProps {
   namespace: string;
@@ -72,7 +73,13 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
 
   async function clearAll() {
     const ns = namespace.trim();
-    if (!ns || !window.confirm(zh ? `确定清空命名空间 ${ns} 的全部记忆？` : `Clear all memory in ${ns}?`)) return;
+    if (!ns) return;
+    if (!(await confirmAction({
+      title: zh ? '清空记忆命名空间' : 'Clear memory namespace',
+      message: zh ? `确定清空命名空间 ${ns} 的全部记忆？` : `Clear all memory in ${ns}?`,
+      confirmText: zh ? '确认清空' : 'Clear all',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusy(true);
     try {
       await api.clearAgentMemory(ns);

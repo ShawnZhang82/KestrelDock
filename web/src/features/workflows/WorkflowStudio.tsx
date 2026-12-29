@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 import {
   api,
   type AgentSummary,
@@ -469,8 +470,13 @@ export function WorkflowStudio({
     setDirty(true);
   }
 
-  function tryClose() {
-    if (dirty && !window.confirm(zh ? '有未保存的修改，确定退出 Studio？' : 'You have unsaved changes. Exit Studio?')) return;
+  async function tryClose() {
+    if (dirty && !(await confirmAction({
+      title: zh ? '放弃未保存的修改？' : 'Discard unsaved changes?',
+      message: zh ? '有未保存的修改，确定退出 Studio？' : 'You have unsaved changes. Exit Studio?',
+      confirmText: zh ? '确认退出' : 'Exit Studio',
+      cancelText: zh ? '继续编辑' : 'Keep editing',
+    }))) return;
     onClose();
   }
 

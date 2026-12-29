@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 import {
   api,
   parseArtifactUri,
@@ -203,7 +204,12 @@ export function WorkflowRunDetailModal({
   }
 
   async function doCancel() {
-    if (!window.confirm(zh ? `确定取消运行 ${runId}？` : `Cancel run ${runId}?`)) return;
+    if (!(await confirmAction({
+      title: zh ? '取消工作流运行' : 'Cancel workflow run',
+      message: zh ? `确定取消运行 ${runId}？` : `Cancel run ${runId}?`,
+      confirmText: zh ? '确认取消' : 'Cancel run',
+      cancelText: zh ? '返回' : 'Back',
+    }))) return;
     setBusy(true);
     setError(null);
     try {

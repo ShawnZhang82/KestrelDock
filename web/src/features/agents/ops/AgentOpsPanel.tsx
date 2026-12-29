@@ -8,7 +8,7 @@ import { AgentRouteSection } from './AgentRouteSection';
 import { AgentRunDetailModal } from './AgentRunDetailModal';
 import { AgentRunsSection, DEFAULT_RUNS_FILTER, type AgentRunsFilterState } from './AgentRunsSection';
 
-type OpsSubTab = 'runs' | 'catalog' | 'quality' | 'route';
+type OpsSubTab = 'runs' | 'quality';
 
 export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeContextNonce = 0 }: {
   lang: Lang;
@@ -18,6 +18,7 @@ export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeCon
 }) {
   const zh = lang === 'zh';
   const [subTab, setSubTab] = useState<OpsSubTab>('runs');
+  const [diagOpen, setDiagOpen] = useState(false);
   const [runsFilter, setRunsFilter] = useState<AgentRunsFilterState>(() => ({ ...DEFAULT_RUNS_FILTER, ...(externalNodeId && externalNodeId !== 'all' ? { node_id: externalNodeId } : {}) }));
   const [runsQueryNonce, setRunsQueryNonce] = useState(1);
   const [qualityAgentId, setQualityAgentId] = useState('');
@@ -54,9 +55,7 @@ export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeCon
         label={zh ? '运行与质量子分类' : 'Ops quality sections'}
         tabs={[
           { id: 'runs', label: zh ? '运行记录' : 'Runs' },
-          { id: 'catalog', label: zh ? '目录就绪度' : 'Catalog' },
           { id: 'quality', label: zh ? '质量报告' : 'Quality' },
-          { id: 'route', label: zh ? '路由模拟' : 'Route Simulation' },
         ]}
       />
 
@@ -69,13 +68,6 @@ export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeCon
           onOpenRun={(id) => setViewingRunId(id)}
         />
       )}
-      {subTab === 'catalog' && (
-        <AgentCatalogSection
-          zh={zh}
-          onShowRuns={handleShowRuns}
-          onShowQuality={handleShowQuality}
-        />
-      )}
       {subTab === 'quality' && (
         <AgentQualitySection
           zh={zh}
@@ -84,7 +76,26 @@ export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeCon
           queryNonce={qualityQueryNonce}
         />
       )}
-      {subTab === 'route' && <AgentRouteSection zh={zh} roleGroups={roleGroups} />}
+
+      <details
+        class="inline-card"
+        style={{ padding: '12px 14px' }}
+        onToggle={(e) => setDiagOpen((e.currentTarget as HTMLDetailsElement).open)}
+      >
+        <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}>
+          {zh ? '高级诊断：目录就绪度与路由模拟器' : 'Advanced Diagnostics: Catalog Readiness & Route Simulator'}
+        </summary>
+        {diagOpen && (
+          <div class="field-stack" style={{ gap: '14px', marginTop: '14px' }}>
+            <AgentCatalogSection
+              zh={zh}
+              onShowRuns={handleShowRuns}
+              onShowQuality={handleShowQuality}
+            />
+            <AgentRouteSection zh={zh} roleGroups={roleGroups} />
+          </div>
+        )}
+      </details>
 
       {viewingRunId && (
         <AgentRunDetailModal

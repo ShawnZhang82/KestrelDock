@@ -3,6 +3,7 @@ import { api, type McpServerPresetSummary, type McpServerSummary } from '../../.
 import type { Lang } from '../../../lib/i18n';
 import { McpServerFormModal } from '../../agents/McpServerFormModal';
 import { PaginatedItems } from '../../../components/PaginationBar';
+import { confirmAction, showToast } from '../../../components/GlobalFeedbackHost';
 
 interface McpServersManagerProps {
   lang: Lang;
@@ -67,7 +68,12 @@ export function McpServersManager({ lang, onRefresh }: McpServersManagerProps) {
   }
 
   async function handleDelete(s: McpServerSummary) {
-    if (!window.confirm(zh ? `确定删除 MCP Server ${s.id}？绑定它的 Role 需先移除对应 mcp_tools。` : `Delete MCP server ${s.id}?`)) return;
+    if (!(await confirmAction({
+      title: zh ? '删除 MCP Server' : 'Delete MCP Server',
+      message: zh ? `确定删除 MCP Server ${s.id}？绑定它的 Role 需先移除对应 mcp_tools。` : `Delete MCP server ${s.id}?`,
+      confirmText: zh ? '删除' : 'Delete',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusyKey(`del:${s.id}`);
     try {
       await api.deleteMcpServer(s.id);

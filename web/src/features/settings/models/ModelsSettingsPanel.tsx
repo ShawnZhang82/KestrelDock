@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { confirmAction } from '../../../components/GlobalFeedbackHost';
 import {
   api,
   type BackendSummary,
@@ -227,7 +228,12 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
 
   async function handleDeleteBackend(bk: BackendSummary) {
     const label = bk.source === 'override' ? (zh ? `恢复 ${bk.name} 到 Profile 默认？` : `Reset ${bk.name} to profile default?`) : (zh ? `确定删除后端 ${bk.name}？` : `Delete backend ${bk.name}?`);
-    if (!window.confirm(label)) return;
+    if (!(await confirmAction({
+      title: bk.source === 'override' ? (zh ? '恢复默认后端' : 'Reset backend') : (zh ? '删除模型后端' : 'Delete backend'),
+      message: label,
+      confirmText: zh ? '确认' : 'Confirm',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusyKey(`del:${bk.name}`);
     try {
       const res = await api.deleteBackend(bk.name);

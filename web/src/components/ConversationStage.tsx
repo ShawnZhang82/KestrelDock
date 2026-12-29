@@ -42,6 +42,7 @@ interface ConversationStageProps {
   selectedAgentId: string;
   selectedNodeId: string;
   sending: boolean;
+  onCancelSending?: () => void;
   workingProgressDetail?: string | null;
   sendError: string | null;
   onSelectAgent: (id: string) => void;
@@ -88,6 +89,7 @@ export function ConversationStage({
   selectedAgentId,
   selectedNodeId,
   sending,
+  onCancelSending,
   workingProgressDetail,
   sendError,
   onSelectAgent,
@@ -318,12 +320,24 @@ export function ConversationStage({
 
           {sending && (
             <div class="msg-list" style={{ marginTop: '14px' }}>
-              <div class="msg-bubble assistant working-bubble" role="status" aria-live="polite">
-                <span class="working-spinner" aria-hidden="true" />
-                <div>
-                  <strong>{working.title}</strong>
-                  <div class="msg-body">{workingProgressDetail || working.detail}</div>
+              <div class="msg-bubble assistant working-bubble" role="status" aria-live="polite" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                  <span class="working-spinner" aria-hidden="true" />
+                  <div>
+                    <strong>{working.title}</strong>
+                    <div class="msg-body">{workingProgressDetail || working.detail}</div>
+                  </div>
                 </div>
+                {onCancelSending && (
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    style={{ flexShrink: 0, borderColor: 'var(--err, #dc2626)', color: 'var(--err, #dc2626)', fontSize: '12px' }}
+                    onClick={onCancelSending}
+                  >
+                    ■ {lang === 'zh' ? '停止任务' : 'Stop'}
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -346,6 +360,7 @@ export function ConversationStage({
         selectedAgentId={selectedAgentId}
         selectedNodeId={selectedNodeId}
         sending={sending}
+        onCancelSending={onCancelSending}
         onSelectAgent={onSelectAgent}
         onSelectNode={onSelectNode}
         onSubmit={onSubmitOmni}

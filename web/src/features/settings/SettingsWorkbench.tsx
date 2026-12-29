@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type BackendSummary, type McpServerSummary, type WorkerSummary } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
 import { WorkbenchHeader, WorkbenchTabs } from '../../components/WorkbenchLayout';
+import { showToast } from '../../components/GlobalFeedbackHost';
 import { ModelsSettingsPanel } from './models/ModelsSettingsPanel';
 import { WorkersSettingsPanel } from './workers/WorkersSettingsPanel';
 import { McpServersManager } from './mcp/McpServersManager';
@@ -11,6 +12,8 @@ interface SettingsWorkbenchProps {
   mcpServers: McpServerSummary[];
   onRefresh: () => void;
   requestedTab?: { tab: SettingsTab; nonce: number; highlightCapability?: string };
+  initialSubTab?: SettingsTab | null;
+  onSubTabChange?: (tab: SettingsTab) => void;
 }
 
 export type SettingsTab = 'models' | 'workers' | 'mcp';
@@ -20,9 +23,18 @@ export function SettingsWorkbench({
   mcpServers,
   onRefresh,
   requestedTab,
+  initialSubTab,
+  onSubTabChange,
 }: SettingsWorkbenchProps) {
   const zh = lang === 'zh';
-  const [tab, setTab] = useState<SettingsTab>('models');
+  const [tab, setTab] = useState<SettingsTab>(initialSubTab ?? 'models');
+  useEffect(() => {
+    if (initialSubTab) setTab(initialSubTab);
+  }, [initialSubTab]);
+  const changeTab = (next: SettingsTab) => {
+    setTab(next);
+    onSubTabChange?.(next);
+  };
   const [highlightCapability, setHighlightCapability] = useState('');
   const [backends, setBackends] = useState<BackendSummary[]>([]);
   const [workers, setWorkers] = useState<WorkerSummary[]>([]);
@@ -53,7 +65,7 @@ export function SettingsWorkbench({
       />
       <WorkbenchTabs<SettingsTab>
         active={tab}
-        onChange={setTab}
+        onChange={changeTab}
         label={zh ? '设置分类' : 'Settings sections'}
         tabs={[
           { id: 'models', label: zh ? '模型池' : 'Model Pools', count: backends.length },
@@ -68,12 +80,12 @@ export function SettingsWorkbench({
         <ModelsSettingsPanel
           lang={lang}
           highlightCapability={highlightCapability}
-          onNotify={(tone, text) => setNotice({ tone, text })}
+          onNotify={(tone, text) => { setNotice({ tone, text }); showToast(tone, text); }}
         />
       )}
 
       {tab === 'workers' && (
-        <WorkersSettingsPanel lang={lang} onNotify={(tone, text) => setNotice({ tone, text })} />
+        <WorkersSettingsPanel lang={lang} onNotify={(tone, text) => { setNotice({ tone, text }); showToast(tone, text); }} />
       )}
 
       {tab === 'mcp' && <McpServersManager lang={lang} onRefresh={onRefresh} />}

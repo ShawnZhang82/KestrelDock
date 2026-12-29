@@ -2,6 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type NodeSummary, type StatusSnapshot } from '../../../lib/api';
 import { HealthMatrixCard } from '../HealthMatrixCard';
 import { NodeFormModal } from './NodeFormModal';
+import { CapabilityMatchCard } from '../ops/CapabilityMatchCard';
+import { confirmAction, showToast } from '../../../components/GlobalFeedbackHost';
 import { buildClientCreateBody, buildGatewayServeCommand, buildPairBody, readFleetSummaryCounts } from '../fleet-models';
 import { PaginatedItems } from '../../../components/PaginationBar';
 
@@ -167,7 +169,12 @@ export function NodesGatewaySection({
   }
 
   async function handleDeleteNode(n: NodeSummary) {
-    if (!window.confirm(`确认删除远端节点 ${n.id}（${n.url}）的注册配置？`)) return;
+    if (!(await confirmAction({
+      title: zh ? '删除远端节点' : 'Delete remote node',
+      message: zh ? `确认删除远端节点 ${n.id}（${n.url}）的注册配置？` : `Delete remote node ${n.id} (${n.url}) registration?`,
+      confirmText: zh ? '删除' : 'Delete',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusyKey(`del:${n.id}`);
     try {
       await api.deleteNode(n.id);
@@ -230,7 +237,12 @@ export function NodesGatewaySection({
   }
 
   async function handleRevokeClient(clientId: string) {
-    if (!window.confirm(`确认撤销 OAuth 客户端 ${clientId}？使用它的应用将立即失去访问权限。`)) return;
+    if (!(await confirmAction({
+      title: zh ? '撤销 OAuth 客户端' : 'Revoke OAuth client',
+      message: zh ? `确认撤销 OAuth 客户端 ${clientId}？使用它的应用将立即失去访问权限。` : `Revoke OAuth client ${clientId}? Connected apps will lose access immediately.`,
+      confirmText: zh ? '确认撤销' : 'Revoke',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusyKey(`client-del:${clientId}`);
     try {
       await api.deleteGatewayClient(clientId);
@@ -465,6 +477,15 @@ export function NodesGatewaySection({
           onSaved={async () => { await loadNodes(true); onRefreshStatus?.(); }}
         />
       )}
+
+      <details class="inline-card" style={{ padding: '12px 14px' }}>
+        <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: '13px' }}>
+          {zh ? '高级诊断：节点调度能力匹配测试 (Placement Matcher)' : 'Advanced Diagnostics: Node Placement Matcher'}
+        </summary>
+        <div style={{ marginTop: '12px' }}>
+          <CapabilityMatchCard zh={zh} />
+        </div>
+      </details>
 
       {rotateOpen && (
         <div class="kdk-modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setRotateOpen(false); }}>

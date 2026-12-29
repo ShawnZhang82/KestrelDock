@@ -5,6 +5,7 @@ import { PaginationControls, usePagination } from '../../../components/Paginatio
 import { statusLabel } from '../../../lib/labels';
 import { WorkbenchSection } from '../../../components/WorkbenchLayout';
 import { JsonViewer } from '../../../components/JsonViewer';
+import { showToast } from '../../../components/GlobalFeedbackHost';
 
 function rec(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -169,14 +170,13 @@ export function StorageSection({
       const movedCount = Number(applied['movedCount'] ?? 0);
       const movedBytes = Number(applied['movedBytes'] ?? 0);
       setConfirmCleanup(false);
-      setNotice({
-        tone: 'ok',
-        text: movedCount > 0
-          ? (zh
-              ? `已将 ${movedCount} 个过期文件（共 ${fmtBytes(movedBytes)}）安全移入隔离区，${quarantineDays} 天内随时可恢复。`
-              : `Moved ${movedCount} expired files (${fmtBytes(movedBytes)}) to recoverable quarantine (${quarantineDays}d retention).`)
-          : (zh ? '当前没有满足过期条件的可清理文件。' : 'No expired files eligible for quarantine.'),
-      });
+      const msg = movedCount > 0
+        ? (zh
+            ? `已将 ${movedCount} 个过期文件（共 ${fmtBytes(movedBytes)}）安全移入隔离区，${quarantineDays} 天内随时可恢复。`
+            : `Moved ${movedCount} expired files (${fmtBytes(movedBytes)}) to recoverable quarantine (${quarantineDays}d retention).`)
+        : (zh ? '当前没有满足过期条件的可清理文件。' : 'No expired files eligible for quarantine.');
+      setNotice({ tone: 'ok', text: msg });
+      showToast('ok', msg);
       await loadCore();
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
@@ -193,12 +193,11 @@ export function StorageSection({
       const count = res.restored?.restoredCount ?? 0;
       const fails = res.restored?.failures?.length ?? 0;
       setConfirmRestoreId(null);
-      setNotice({
-        tone: fails > 0 ? 'accent' : 'ok',
-        text: zh
-          ? `已从隔离批次 ${jobId} 恢复 ${count} 个文件${fails > 0 ? `（${fails} 个文件因目标已存在等原因跳过）` : ''}。`
-          : `Restored ${count} files from ${jobId}${fails > 0 ? ` (${fails} skipped)` : ''}.`,
-      });
+      const restoreMsg = zh
+        ? `已从隔离批次 ${jobId} 恢复 ${count} 个文件${fails > 0 ? `（${fails} 个文件因目标已存在等原因跳过）` : ''}。`
+        : `Restored ${count} files from ${jobId}${fails > 0 ? ` (${fails} skipped)` : ''}.`;
+      setNotice({ tone: fails > 0 ? 'accent' : 'ok', text: restoreMsg });
+      showToast(fails > 0 ? 'accent' : 'ok', restoreMsg);
       await loadCore();
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });

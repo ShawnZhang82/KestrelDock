@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, type SharedSkillSummary } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 
 interface SkillEditorModalProps {
   zh: boolean;
@@ -65,7 +66,13 @@ export function SkillEditorModal({ zh, initialSkillId, skills, onClose, onSaved 
 
   async function deleteUserSkill(id: string) {
     const [d, n] = id.split('/');
-    if (!d || !n || !window.confirm(zh ? `确定删除用户 Skill ${id}？` : `Delete user skill ${id}?`)) return;
+    if (!d || !n) return;
+    if (!(await confirmAction({
+      title: zh ? '删除用户 Skill' : 'Delete user skill',
+      message: zh ? `确定删除用户 Skill ${id}？` : `Delete user skill ${id}?`,
+      confirmText: zh ? '删除' : 'Delete',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setError(null);
     try {
       await api.deleteSkill(d, n);

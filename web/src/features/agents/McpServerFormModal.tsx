@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import { api, type McpServerSummary } from '../../lib/api';
 import { buildMcpServerSaveBody, mcpFormStateFromPreset, mcpServerToFormState, type McpPresetLike } from './mcp-server-form-model';
 import { ModalDialog } from '../../components/ModalDialog';
+import { confirmAction } from '../../components/GlobalFeedbackHost';
 
 interface McpServerFormModalProps {
   zh: boolean;
@@ -62,7 +63,13 @@ export function McpServerFormModal({ zh, serverId, preset, mcpServers, onClose, 
   }
 
   async function remove() {
-    if (!form.id.trim() || !window.confirm(zh ? `确定删除 MCP Server ${form.id}？` : `Delete MCP server ${form.id}?`)) return;
+    if (!form.id.trim()) return;
+    if (!(await confirmAction({
+      title: zh ? '删除 MCP Server' : 'Delete MCP Server',
+      message: zh ? `确定删除 MCP Server ${form.id}？` : `Delete MCP server ${form.id}?`,
+      confirmText: zh ? '删除' : 'Delete',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusy(true);
     try {
       await api.deleteMcpServer(form.id.trim());

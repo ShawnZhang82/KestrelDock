@@ -34,6 +34,8 @@ interface AgentsWorkbenchProps {
   onOpenCapabilityBinding?: (capability: string) => void;
   externalNodeId?: string | null;
   nodeContextNonce?: number;
+  initialSubTab?: AgentsSubTab | null;
+  onSubTabChange?: (tab: AgentsSubTab) => void;
 }
 
 type AgentsSubTab = 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules' | 'ops';
@@ -55,11 +57,20 @@ export function AgentsWorkbench({
   onOpenCapabilityBinding,
   externalNodeId = null,
   nodeContextNonce = 0,
+  initialSubTab,
+  onSubTabChange,
 }: AgentsWorkbenchProps) {
   const zh = lang === 'zh';
-  const [subTab, setSubTab] = useState<AgentsSubTab>('assistants');
+  const [subTab, setSubTab] = useState<AgentsSubTab>(initialSubTab ?? 'assistants');
   useEffect(() => {
-    if (externalNodeId && nodeContextNonce) setSubTab('ops');
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
+  const changeSubTab = (next: AgentsSubTab) => {
+    setSubTab(next);
+    onSubTabChange?.(next);
+  };
+  useEffect(() => {
+    if (externalNodeId && nodeContextNonce) changeSubTab('ops');
   }, [nodeContextNonce]);
   const [subPrefill, setSubPrefill] = useState<{ roleId?: string; nonce: number }>({ nonce: 0 });
   const [asstTemplate, setAsstTemplate] = useState<{ roleId?: string; nonce: number }>({ nonce: 0 });
@@ -76,7 +87,7 @@ export function AgentsWorkbench({
       />
       <WorkbenchTabs<AgentsSubTab>
         active={subTab}
-        onChange={setSubTab}
+        onChange={changeSubTab}
         label={zh ? '智能体分类' : 'Agent sections'}
         tabs={[
           { id: 'assistants', label: zh ? '日常助手' : 'Daily Assistants', count: assistantCount },

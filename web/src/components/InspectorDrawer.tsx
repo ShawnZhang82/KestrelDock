@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { confirmAction } from './GlobalFeedbackHost';
 import { ArtifactPreviewBody } from '../features/artifacts/ArtifactPreviewDrawer';
 import type { ArtifactPreviewTarget } from '../features/chat/InlineCards';
 import {
@@ -145,11 +146,14 @@ export function InspectorDrawer({
   ) {
     if (batchBusy || items.length === 0) return;
     const zh = lang === 'zh';
-    const confirmed = window.confirm(
-      zh
+    const confirmed = await confirmAction({
+      title: zh ? '批量工作流审批' : 'Batch workflow approvals',
+      message: zh
         ? `确认批量${status === 'approved' ? '批准' : '拒绝'}选中的 ${items.length} 个工作流审批项？`
         : `Confirm ${status} for ${items.length} selected workflow approvals?`,
-    );
+      confirmText: zh ? (status === 'approved' ? '批量批准' : '批量拒绝') : (status === 'approved' ? 'Approve all' : 'Reject all'),
+      cancelText: zh ? '取消' : 'Cancel',
+    });
     if (!confirmed) return;
     setBatchBusy(true);
     setFeedback(null);
