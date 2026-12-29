@@ -124,7 +124,7 @@ export function buildChatTree(input: {
     const all = threadsByAgent.get(agent.id) ?? [];
     if (input.showArchived && all.length === 0) continue;
     const label = chatAgentCompactLabel(agent);
-    const selfHaystack = `${agent.id} ${agent.name ?? ''} ${agent.description ?? ''} ${label}`.toLowerCase();
+    const selfHaystack = `${agent.id} ${agent.nickname ?? ''} ${agent.display_name ?? ''} ${agent.name ?? ''} ${agent.description ?? ''} ${label}`.toLowerCase();
     const selfMatch = !q || selfHaystack.includes(q);
     const matchedThreads = q ? all.filter((th) => matchesThreadQuery(th, q)) : all;
     if (q && !selfMatch && matchedThreads.length === 0) continue;

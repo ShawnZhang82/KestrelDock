@@ -43,7 +43,7 @@ import {
   type SaveWorkerInput,
   type WorkerRegistry,
 } from '../worker-registry.js';
-import { GENERAL_ASSISTANT_DEFAULT_SOUL, getEffectiveDelegationConfig } from '../agent-effective-config.js';
+import { GENERAL_ASSISTANT_DEFAULT_SOUL, buildAgentEffectivePreview, getEffectiveDelegationConfig } from '../agent-effective-config.js';
 
 export interface AgentCatalogEntryView {
   id: string;
@@ -538,6 +538,11 @@ export class AgentOperationsService {
     return this.agentRegistry.upsertAgent(input);
   }
 
+  public updateAgentPersona(id: string, patch: Record<string, unknown>): { agent: Record<string, unknown> } {
+    this.agentRegistry.updateAgentPersona(id, patch);
+    return this.getAgentConfigView(id)!;
+  }
+
   public deleteAgent(id: string): { deleted: boolean; id: string; tombstoned?: boolean } {
     return this.agentRegistry.deleteAgent(id);
   }
@@ -548,6 +553,23 @@ export class AgentOperationsService {
     const d = full.definition;
     const role = this.getRegistry().get(d.role);
     const delegation = getEffectiveDelegationConfig(d);
+    const entry = this.agentRegistry.getAgent(id);
+    const chatExposure = d.chat_exposure ?? (full.source === 'local_registry' ? 'assistant' : 'subagent');
+    const independent = full.source === 'local_registry' || chatExposure === 'assistant' || full.has_local_override;
+    const effective = role
+      ? buildAgentEffectivePreview({
+          role,
+          agent: d,
+          chatExposure,
+          independent,
+          subjectId: id,
+          roleRegistry: this.getRegistry(),
+        })
+      : undefined;
+    if (effective && entry) {
+      effective.display_name = entry.display_name ?? effective.display_name;
+      if (entry.avatar) effective.avatar = entry.avatar;
+    }
     return {
       agent: {
         id: d.id,
@@ -571,6 +593,10 @@ export class AgentOperationsService {
         ...(d.model_backend ? { model_backend: d.model_backend } : {}),
         ...(d.model_id ? { model_id: d.model_id } : {}),
         ...(d.extra_tools ? { extra_tools: [...d.extra_tools] } : {}),
+        ...(d.tools !== undefined ? { tools: [...d.tools] } : {}),
+        ...(entry?.nickname ? { nickname: entry.nickname } : {}),
+        ...(entry?.avatar ? { avatar: entry.avatar } : {}),
+        ...(entry?.display_name ? { display_name: entry.display_name, name: entry.display_name } : {}),
         ...(d.max_turns !== undefined ? { max_turns: d.max_turns } : {}),
         subagent_policy: d.subagent_policy ?? (d.id === 'general-assistant' || (d.chat_exposure ?? (full.source === 'local_registry' ? 'assistant' : 'subagent')) === 'assistant' ? 'auto_review' : 'auto_all'),
         ...(d.allowed_workflows !== undefined ? { allowed_workflows: [...d.allowed_workflows] } : {}),
@@ -587,6 +613,7 @@ export class AgentOperationsService {
         }),
         effective_data_policy: d.data_policy ?? role?.data_policy,
         effective_soul: d.soul ?? (d.id === 'general-assistant' ? GENERAL_ASSISTANT_DEFAULT_SOUL : (role?.soulContent ?? '')),
+        ...(effective ? { effective } : {}),
         source: full.source,
         has_local_override: full.has_local_override,
       },

@@ -122,13 +122,16 @@ describe('P33 tighten-only MCP scoping and runtime call guards', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-p33-reg-'));
     try {
       const role = makeRole({
-        mcp_tools: [{ server: 'context7', allow: ['query-docs'] }],
+        mcp_tools: [
+          { server: 'context7', allow: ['query-docs'] },
+          { server: 'pool_broken_srv', allow: ['*'] },
+        ],
       });
       const roleRegistry = new RoleRegistry(new Map([[role.id, role]]), new Map(), 'p33-hash');
       const agentRegistry = new AgentRegistry(roleRegistry, path.join(tmpDir, 'agents.yaml'), {
         validateMcpBindings: (_id, _dp, binds) => {
           for (const b of binds) {
-            if (b.server !== 'context7' && b.server !== 'fetch') throw new Error('mcp_server_not_found');
+            if (b.server === 'pool_broken_srv') throw new Error('mcp_server_not_found');
           }
         },
       });
@@ -141,14 +144,22 @@ describe('P33 tighten-only MCP scoping and runtime call guards', () => {
       assert.deepEqual(fast.mcp_tools, []);
 
       assert.throws(() => narrowRoleMcpTools(role.mcp_tools, [{ server: 'fetch', allow: ['fetch'] }]), /not authorized by its role/i);
-      const wider = agentRegistry.upsertAgent({
-        id: 'independent_drafter',
-        role: role.id,
-        mcp_tools: [{ server: 'fetch', allow: ['fetch'] }],
-      });
-      assert.equal(wider.mcp_tools?.[0]?.server, 'fetch');
       assert.throws(
-        () => agentRegistry.upsertAgent({ id: 'unknown_mcp_agent', role: role.id, mcp_tools: [{ server: 'unknown_srv', allow: ['*'] }] }),
+        () => agentRegistry.upsertAgent({
+          id: 'independent_drafter',
+          role: role.id,
+          mcp_tools: [{ server: 'fetch', allow: ['fetch'] }],
+        }),
+        /cannot widen mcp_tools/,
+      );
+      const narrowed = agentRegistry.upsertAgent({
+        id: 'narrowed_drafter',
+        role: role.id,
+        mcp_tools: [{ server: 'context7', allow: ['query-docs'] }],
+      });
+      assert.deepEqual(narrowed.mcp_tools, [{ server: 'context7', allow: ['query-docs'] }]);
+      assert.throws(
+        () => agentRegistry.upsertAgent({ id: 'unknown_mcp_agent', role: role.id, mcp_tools: [{ server: 'pool_broken_srv', allow: ['*'] }] }),
         /mcp_server_not_found/,
       );
     } finally {

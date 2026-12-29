@@ -7,6 +7,12 @@ import { RoleRegistry } from './registry.js';
 import type { RoleMcpToolBinding } from './types.js';
 import { AGENT_WORKSPACE_EXTRA_TOOLS, isSystemOverlayAgentId, resolveEffectiveAgentRuntime } from './agent-effective-config.js';
 import { PERMISSION_PROFILE_IDS, type PermissionProfileId } from './permission-profile.js';
+import {
+  computeAgentDisplayName,
+  hasRuntimeOverlayFields,
+  validateAvatarValue,
+  validateNickname,
+} from './agent-display.js';
 export { isSystemOverlayAgentId } from './agent-effective-config.js';
 
 const AGENT_ID_RE = /^(?:[a-z][a-z0-9_-]{0,47}|(?:builtin|role):[a-z][a-z0-9_-]{0,47}\/[a-z][a-z0-9_-]{0,47})$/;
@@ -109,6 +115,8 @@ function assertModelOverridePair(obj: { model_backend?: string | null; model_id?
   }
 }
 
+const AgentBuiltinToolsSchema = z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).max(64);
+
 export const AgentDefinitionSchema = z.object({
   id: z.string().regex(AGENT_ID_RE),
   version: z.string().regex(SEMVER_RE),
@@ -145,6 +153,8 @@ export const AgentDefinitionSchema = z.object({
   model_backend: z.string().trim().min(1).max(128).optional(),
   model_id: z.string().trim().min(1).max(256).optional(),
   extra_tools: z.array(AgentExtraToolSchema).max(10).optional(),
+  /** Explicit builtin tool subset; when present (including []) extra_tools is ignored. */
+  tools: AgentBuiltinToolsSchema.optional(),
   max_turns: z.number().int().min(1).max(40).optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).optional(),
   permission_profile: z.enum(PERMISSION_PROFILE_IDS).optional(),
@@ -154,6 +164,8 @@ const AgentOverlayEntrySchema = z.object({
   hidden: z.boolean().optional(),
   enabled: z.boolean().optional(),
   description: z.string().max(512).optional(),
+  nickname: z.string().trim().min(1).max(32).optional(),
+  avatar: z.string().trim().min(1).max(512).optional(),
   preferred_worker: z.string().regex(AGENT_WORKER_REF_RE).optional(),
   network_scope: z.enum(['local_only', 'any']).optional(),
   mcp_tools: z.array(AgentMcpToolBindingSchema).optional(),
@@ -171,6 +183,7 @@ const AgentOverlayEntrySchema = z.object({
   model_backend: z.string().trim().min(1).max(128).optional(),
   model_id: z.string().trim().min(1).max(256).optional(),
   extra_tools: z.array(AgentExtraToolSchema).max(10).optional(),
+  tools: AgentBuiltinToolsSchema.optional(),
   max_turns: z.number().int().min(1).max(40).optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).optional(),
   permission_profile: z.enum(PERMISSION_PROFILE_IDS).optional(),
@@ -182,6 +195,8 @@ const AgentOverlayPatchSchema = z.object({
   hidden: z.boolean().optional(),
   enabled: z.boolean().optional(),
   description: z.string().max(512).optional(),
+  nickname: z.string().trim().max(32).nullable().optional(),
+  avatar: z.string().max(512).nullable().optional(),
   preferred_worker: z.string().regex(AGENT_WORKER_REF_RE).nullable().optional(),
   network_scope: z.enum(['local_only', 'any']).nullable().optional(),
   mcp_tools: z.array(AgentMcpToolBindingSchema).nullable().optional(),
@@ -199,6 +214,7 @@ const AgentOverlayPatchSchema = z.object({
   model_backend: z.string().trim().min(1).max(128).nullable().optional(),
   model_id: z.string().trim().min(1).max(256).nullable().optional(),
   extra_tools: z.array(AgentExtraToolSchema).max(10).nullable().optional(),
+  tools: AgentBuiltinToolsSchema.nullable().optional(),
   max_turns: z.number().int().min(1).max(40).nullable().optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).nullable().optional(),
   permission_profile: z.enum(PERMISSION_PROFILE_IDS).nullable().optional(),
@@ -345,6 +361,10 @@ export interface AgentVersionView {
   owner?: string;
 }
 export interface AgentRegistryEntry extends AgentDefinition {
+  nickname?: string;
+  avatar?: string;
+  name?: string;
+  display_name?: string;
   source: 'builtin_role' | 'role_alias' | 'local_registry' | 'ephemeral_instance';
   role_enabled: boolean;
   compatible: boolean;
@@ -530,7 +550,13 @@ export class AgentRegistry {
   private buildEntry(
     definition: AgentDefinition | AgentReleaseDefinition,
     source: AgentRegistryEntry['source'],
-    metadata: { activeVersion?: string; rollout?: AgentRolloutPolicy | null; hasLocalOverride?: boolean } = {},
+    metadata: {
+      activeVersion?: string;
+      rollout?: AgentRolloutPolicy | null;
+      hasLocalOverride?: boolean;
+      nickname?: string;
+      avatar?: string;
+    } = {},
   ): AgentRegistryEntry {
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) {
@@ -547,9 +573,20 @@ export class AgentRegistry {
     const roleEnabled = role.enabled && role.groupEnabled;
     const compatible = compatibilityReason === null;
     const deprecated = 'deprecated' in definition ? definition.deprecated : false;
+    const chatExposure = definition.chat_exposure ?? (source === 'local_registry' ? 'assistant' : 'subagent');
+    const displayName = computeAgentDisplayName({
+      id: definition.id,
+      nickname: metadata.nickname ?? null,
+      description: definition.description,
+      chat_exposure: chatExposure,
+    });
     return {
       ...definition,
-      chat_exposure: definition.chat_exposure ?? (source === 'local_registry' ? 'assistant' : 'subagent'),
+      ...(metadata.nickname ? { nickname: metadata.nickname } : {}),
+      ...(metadata.avatar ? { avatar: metadata.avatar } : {}),
+      display_name: displayName,
+      name: displayName,
+      chat_exposure: chatExposure,
       source,
       role_enabled: roleEnabled,
       compatible,
@@ -647,7 +684,7 @@ export class AgentRegistry {
   private mergeOverlayFields(base: AgentDefinition, overlay: Record<string, unknown>): AgentDefinition {
     const merged: Record<string, unknown> = { ...base };
     for (const [k, v] of Object.entries(overlay)) {
-      if (k === 'hidden' || v === undefined) continue;
+      if (k === 'hidden' || k === 'nickname' || k === 'avatar' || v === undefined) continue;
       merged[k] = v;
     }
     merged['id'] = base.id;
@@ -696,7 +733,9 @@ export class AgentRegistry {
         }
         next.set(id, this.buildEntry(definition, base.source, {
           activeVersion: '1.0.0',
-          hasLocalOverride: applied && Boolean(ov && Object.keys(ov).length > 0),
+          hasLocalOverride: applied && hasRuntimeOverlayFields(ov),
+          ...(ov?.nickname ? { nickname: ov.nickname } : {}),
+          ...(ov?.avatar ? { avatar: ov.avatar } : {}),
         }));
       }
       for (const sysId of ['general-assistant', 'ops-assistant'] as const) {
@@ -727,7 +766,9 @@ export class AgentRegistry {
         }
         next.set(sysDef.id, this.buildEntry(sysDef, 'builtin_role', {
           activeVersion: '1.0.0',
-          hasLocalOverride: sysApplied,
+          hasLocalOverride: sysApplied && hasRuntimeOverlayFields(sysOv),
+          ...(sysOv?.nickname ? { nickname: sysOv.nickname } : {}),
+          ...(sysOv?.avatar ? { avatar: sysOv.avatar } : {}),
         }));
       }
       for (const [id, catalog] of this.readLocalCatalogs()) {
@@ -737,9 +778,12 @@ export class AgentRegistry {
         try {
           const active = catalog.releases[catalog.active_version];
           if (!active) throw new Error(`Agent '${id}' active release is missing`);
+          const localIdOv = overlays[id];
           next.set(id, this.buildEntry(active, 'local_registry', {
             activeVersion: catalog.active_version,
             rollout: catalog.rollout,
+            ...(localIdOv?.nickname ? { nickname: localIdOv.nickname } : {}),
+            ...(localIdOv?.avatar ? { avatar: localIdOv.avatar } : {}),
           }));
         } catch (err) {
           console.warn(`Skipping local Agent '${id}' on reload: ${err instanceof Error ? err.message : String(err)}`);
@@ -807,9 +851,12 @@ export class AgentRegistry {
     const catalog = this.catalogs.get(id);
     const release = catalog?.releases[version];
     if (!release || !catalog) return undefined;
+    const versionIdOv = this.readOverlays()[id];
     return this.cloneEntry(this.buildEntry(release, 'local_registry', {
       activeVersion: catalog.active_version,
       rollout: catalog.rollout,
+      ...(versionIdOv?.nickname ? { nickname: versionIdOv.nickname } : {}),
+      ...(versionIdOv?.avatar ? { avatar: versionIdOv.avatar } : {}),
     }));
   }
 
@@ -901,6 +948,7 @@ export class AgentRegistry {
       independent: true,
       subjectId: definition.id,
       roleRegistry: this.roleRegistry,
+      strictCapabilityCeiling: true,
       validateMcpBindings: this.runtime.validateMcpBindings,
     });
     const next = new Map(this.catalogs);
@@ -923,7 +971,18 @@ export class AgentRegistry {
    */
   public upsertAgentOverlay(id: string, patch: unknown): AgentRegistryEntry | null {
     if (!isSystemOverlayAgentId(id)) {
-      throw new Error(`Agent '${id}' is a local Agent; update it via upsertAgent without system prefix`);
+      const localKeys = patch && typeof patch === 'object' && !Array.isArray(patch)
+        ? Object.keys(patch as Record<string, unknown>)
+        : [];
+      if (localKeys.every((k) => k === 'nickname' || k === 'avatar')) {
+        const p = (patch ?? {}) as { nickname?: string | null; avatar?: string | null };
+        const updatedIdentity = this.updateAgentIdentity(id, {
+          ...(p.nickname !== undefined ? { nickname: p.nickname } : {}),
+          ...(p.avatar !== undefined ? { avatar: p.avatar } : {}),
+        });
+        return updatedIdentity;
+      }
+      throw new Error(`Local Agent '${id}' overlay only supports nickname and avatar (identity overlay), not runtime or hidden keys`);
     }
     const normalizedPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
       ? { ...(patch as Record<string, unknown>) }
@@ -943,10 +1002,12 @@ export class AgentRegistry {
       if (v === undefined) continue;
       if (
         v === null ||
-        ((k === 'soul' || k === 'persona_overlay' || k === 'memory_namespace') && v === '')
+        ((k === 'soul' || k === 'persona_overlay' || k === 'memory_namespace' || k === 'nickname' || k === 'avatar') && v === '')
       ) {
         delete nextEntry[k];
       } else {
+        if (k === 'nickname') validateNickname(v);
+        if (k === 'avatar') validateAvatarValue(v);
         nextEntry[k] = v;
       }
     }
@@ -955,7 +1016,7 @@ export class AgentRegistry {
     if (!base && cleanPatch.hidden !== true) {
       throw new Error(`System Agent '${id}' base role is not available`);
     }
-    if (cleanPatch.hidden !== true && base) {
+    if (cleanPatch.hidden !== true && base && hasRuntimeOverlayFields(cleanPatch)) {
       const merged = this.mergeOverlayFields(base.definition, nextEntry);
       const role = this.roleRegistry.get(merged.role);
       if (!role) throw new Error(`Agent '${id}' references unknown canonical role '${merged.role}'`);
@@ -966,6 +1027,14 @@ export class AgentRegistry {
         independent: true,
         subjectId: id,
         roleRegistry: this.roleRegistry,
+        strictCapabilityCeiling: true,
+        relaxedFields: [
+          ...('mcp_tools' in cleanPatch ? [] : (['mcp_tools'] as const)),
+          ...(!('skills' in cleanPatch) && !('tools' in cleanPatch) && !('extra_tools' in cleanPatch)
+            ? (['skills'] as const)
+            : []),
+          ...(!('extra_tools' in cleanPatch) && !('tools' in cleanPatch) ? (['extra_tools'] as const) : []),
+        ],
         validateMcpBindings: this.runtime.validateMcpBindings,
       });
     }
@@ -974,6 +1043,189 @@ export class AgentRegistry {
     this.writeOverlays(overlays);
     this.reload();
     return this.getAgent(id) ?? null;
+  }
+
+  public updateAgentIdentity(
+    id: string,
+    patch: { nickname?: string | null; avatar?: string | null },
+  ): AgentRegistryEntry {
+    if (!this.getAgent(id)) throw new Error(`Agent '${id}' not found`);
+    const overlays = this.readOverlays();
+    const nextEntry: Record<string, unknown> = { ...(overlays[id] ?? {}) };
+    if ('nickname' in patch) {
+      const nn = validateNickname(patch.nickname);
+      if (nn) nextEntry['nickname'] = nn;
+      else delete nextEntry['nickname'];
+    }
+    if ('avatar' in patch) {
+      const av = validateAvatarValue(patch.avatar);
+      if (av) nextEntry['avatar'] = av;
+      else delete nextEntry['avatar'];
+    }
+    const nextOverlays = { ...overlays };
+    if (Object.keys(nextEntry).length === 0) delete nextOverlays[id];
+    else nextOverlays[id] = AgentOverlayEntrySchema.parse(nextEntry);
+    this.writeOverlays(nextOverlays);
+    this.reload();
+    const updated = this.getAgent(id);
+    if (!updated) throw new Error(`Agent '${id}' not visible after identity update`);
+    return updated;
+  }
+
+  public updateAgentPersona(id: string, patch: Record<string, unknown>): AgentRegistryEntry {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new Error('Persona patch must be a JSON object');
+    }
+    const runtimeKeys = [
+      'soul', 'persona_overlay', 'skills', 'tools', 'extra_tools', 'mcp_tools',
+      'reasoning_style', 'model_tier', 'focus_bias',
+    ] as const;
+    const allowed = new Set<string>(['nickname', 'avatar', 'description', ...runtimeKeys]);
+    for (const k of Object.keys(patch)) {
+      if (!allowed.has(k)) throw new Error(`Unknown persona field '${k}'`);
+    }
+    if (!this.getAgent(id)) throw new Error(`Agent '${id}' not found`);
+
+    const canon = (k: string, v: unknown): string => {
+      if (v === undefined || v === null || v === '') return 'undef';
+      if (k === 'soul' || k === 'persona_overlay') return typeof v === 'string' && v.trim() ? v.trim() : 'undef';
+      if ((k === 'skills' || k === 'focus_bias') && Array.isArray(v) && v.length === 0) return 'undef';
+      if (k === 'mcp_tools') {
+        if (!Array.isArray(v)) return JSON.stringify(v);
+        const rows = v
+          .map((r) => ({
+            server: String((r as { server?: unknown })?.server ?? ''),
+            allow: Array.from(new Set(((r as { allow?: unknown[] })?.allow ?? []).map((x) => String(x)))).sort(),
+          }))
+          .sort((a, b) => a.server.localeCompare(b.server));
+        return JSON.stringify(rows);
+      }
+      if (Array.isArray(v)) return JSON.stringify(Array.from(new Set(v.map((x) => String(x)))).sort());
+      return JSON.stringify(v);
+    };
+    const currentDef: Record<string, unknown> = isSystemOverlayAgentId(id)
+      ? (() => {
+          const base = this.computeBaseSystemDefinition(id);
+          return base ? (this.mergeOverlayFields(base.definition, this.readOverlays()[id] ?? {}) as unknown as Record<string, unknown>) : {};
+        })()
+      : ((this.catalogs.get(id)?.releases[this.catalogs.get(id)!.active_version] ?? {}) as unknown as Record<string, unknown>);
+    const isUnchanged = (k: string): boolean => k in patch && canon(k, patch[k]) === canon(k, currentDef[k]);
+    const isRelaxed = (k: 'skills' | 'mcp_tools' | 'extra_tools'): boolean => {
+      if (k === 'mcp_tools') return !('mcp_tools' in patch) || isUnchanged('mcp_tools');
+      const toolsUntouched = !('tools' in patch) || isUnchanged('tools');
+      const extraUntouched = !('extra_tools' in patch) || isUnchanged('extra_tools');
+      if (k === 'skills') return (!('skills' in patch) && toolsUntouched && extraUntouched) || (isUnchanged('skills') && toolsUntouched && extraUntouched);
+      return (!('extra_tools' in patch) && toolsUntouched) || (isUnchanged('extra_tools') && toolsUntouched);
+    };
+    const relaxedFields: Array<'skills' | 'mcp_tools' | 'extra_tools'> = [
+      ...(isRelaxed('mcp_tools') ? (['mcp_tools'] as const) : []),
+      ...(isRelaxed('skills') ? (['skills'] as const) : []),
+      ...(isRelaxed('extra_tools') ? (['extra_tools'] as const) : []),
+    ];
+
+    const applyRuntimeToRecord = (rec: Record<string, unknown>): void => {
+      for (const k of runtimeKeys) {
+        if (!(k in patch) || isUnchanged(k)) continue;
+        const v = patch[k];
+        if (v === null || ((k === 'soul' || k === 'persona_overlay') && typeof v === 'string' && v.trim() === '')) {
+          delete rec[k];
+          continue;
+        }
+        if ((k === 'skills' || k === 'focus_bias') && Array.isArray(v) && v.length === 0) {
+          delete rec[k];
+          continue;
+        }
+        rec[k] = v;
+      }
+    };
+
+    const overlays = this.readOverlays();
+    const nextOverlays: Record<string, StoredAgentOverlay> = { ...overlays };
+    const currentOv: Record<string, unknown> = { ...(overlays[id] ?? {}) };
+    if ('nickname' in patch) {
+      const nn = validateNickname(patch.nickname);
+      if (nn) currentOv['nickname'] = nn;
+      else delete currentOv['nickname'];
+    }
+    if ('avatar' in patch) {
+      const av = validateAvatarValue(patch.avatar);
+      if (av) currentOv['avatar'] = av;
+      else delete currentOv['avatar'];
+    }
+
+    let nextCatalogs: Map<string, AgentCatalogRecord> | null = null;
+    if (isSystemOverlayAgentId(id)) {
+      const base = this.computeBaseSystemDefinition(id);
+      if (!base) throw new Error(`System Agent '${id}' base role is not available`);
+      applyRuntimeToRecord(currentOv);
+      if ('description' in patch) currentOv['description'] = String(patch.description ?? '').trim();
+      const parsedOv = AgentOverlayEntrySchema.parse(currentOv);
+      const candidate = this.mergeOverlayFields(base.definition, parsedOv);
+      const role = this.roleRegistry.get(candidate.role);
+      if (!role) throw new Error(`Agent '${id}' references unknown canonical role '${candidate.role}'`);
+      resolveEffectiveAgentRuntime({
+        role,
+        agent: candidate,
+        chatExposure: candidate.chat_exposure ?? (id === 'general-assistant' || id === 'ops-assistant' ? 'assistant' : 'subagent'),
+        independent: true,
+        subjectId: id,
+        roleRegistry: this.roleRegistry,
+        strictCapabilityCeiling: true,
+        relaxedFields,
+        validateMcpBindings: this.runtime.validateMcpBindings,
+      });
+      if (Object.keys(parsedOv).length === 0) delete nextOverlays[id];
+      else nextOverlays[id] = parsedOv;
+    } else {
+      const catalog = this.catalogs.get(id);
+      const active = catalog?.releases[catalog.active_version];
+      if (!catalog || !active) throw new Error(`Local Agent '${id}' has no active release`);
+      const { deprecated: _dep, deprecation_note: _dn, ...releaseFields } = active;
+      const mergedRec: Record<string, unknown> = { ...releaseFields };
+      if ('description' in patch) mergedRec['description'] = String(patch.description ?? '').trim();
+      applyRuntimeToRecord(mergedRec);
+      const candidate = AgentDefinitionSchema.parse(mergedRec);
+      const role = this.roleRegistry.get(candidate.role);
+      if (!role) throw new Error(`Agent '${id}' references unknown canonical role '${candidate.role}'`);
+      resolveEffectiveAgentRuntime({
+        role,
+        agent: candidate,
+        chatExposure: candidate.chat_exposure ?? 'assistant',
+        independent: true,
+        subjectId: id,
+        roleRegistry: this.roleRegistry,
+        strictCapabilityCeiling: true,
+        relaxedFields,
+        validateMcpBindings: this.runtime.validateMcpBindings,
+      });
+      const nextRelease = AgentReleaseSchema.parse({
+        ...candidate,
+        deprecated: active.deprecated,
+        deprecation_note: active.deprecation_note,
+      });
+      nextCatalogs = new Map(this.catalogs);
+      nextCatalogs.set(id, {
+        active_version: catalog.active_version,
+        releases: { ...catalog.releases, [active.version]: nextRelease },
+        rollout: catalog.rollout,
+      });
+      if (Object.keys(currentOv).length === 0) delete nextOverlays[id];
+      else nextOverlays[id] = AgentOverlayEntrySchema.parse(currentOv);
+    }
+
+    // All validation passed above; now write overlay(s) before catalog commit so its reload sees both.
+    const overlaysChanged = JSON.stringify(nextOverlays) !== JSON.stringify(overlays);
+    if (overlaysChanged || (nextCatalogs === null && Object.keys(currentOv).length > 0)) {
+      this.writeOverlays(nextOverlays);
+    }
+    if (nextCatalogs) {
+      this.commitCatalogs(nextCatalogs);
+    } else if (overlaysChanged) {
+      this.reload();
+    }
+    const result = this.getAgent(id);
+    if (!result) throw new Error(`Agent '${id}' not visible after persona update`);
+    return result;
   }
 
   public resetAgentOverride(id: string): { reset: boolean; id: string } {
@@ -1069,17 +1321,23 @@ export class AgentRegistry {
     model_backend?: string | null;
     model_id?: string | null;
     extra_tools?: string[] | null;
+    tools?: string[] | null;
+    nickname?: string | null;
+    avatar?: string | null;
     max_turns?: number | null;
     subagent_policy?: 'auto_review' | 'always_ask' | 'auto_all' | null;
     permission_profile?: PermissionProfileId | null;
   }): AgentRegistryEntry {
+    if (input.nickname !== undefined) validateNickname(input.nickname);
+    if (input.avatar !== undefined) validateAvatarValue(input.avatar);
     if (isSystemOverlayAgentId(input.id)) {
       const patch: Record<string, unknown> = {};
       for (const key of [
         'enabled', 'description', 'preferred_worker', 'network_scope', 'mcp_tools', 'skills',
         'persona_overlay', 'memory_namespace', 'allowed_workflows', 'reasoning_style',
         'model_tier', 'focus_bias', 'soul', 'delegation_enabled', 'allowed_subagents', 'data_policy',
-        'model_backend', 'model_id', 'extra_tools', 'max_turns', 'subagent_policy', 'permission_profile',
+        'model_backend', 'model_id', 'extra_tools', 'tools', 'max_turns', 'subagent_policy', 'permission_profile',
+        'nickname', 'avatar',
       ] as const) {
         if (input[key] !== undefined) patch[key] = input[key];
       }
@@ -1088,6 +1346,15 @@ export class AgentRegistry {
       return updated;
     }
     if (!/^[a-z][a-z0-9_-]{0,47}$/.test(input.id)) throw new Error(`Invalid custom Agent ID '${input.id}'`);
+    if (
+      (input.nickname !== undefined || input.avatar !== undefined) &&
+      Object.keys(input).every((k) => k === 'id' || k === 'nickname' || k === 'avatar')
+    ) {
+      return this.updateAgentIdentity(input.id, {
+        ...(input.nickname !== undefined ? { nickname: input.nickname } : {}),
+        ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+      });
+    }
     const existing = this.catalogs.get(input.id);
     const activeExisting = existing ? existing.releases[existing.active_version] : undefined;
     const version = input.version ?? existing?.active_version ?? "1.0.0";
@@ -1164,6 +1431,12 @@ export class AgentRegistry {
           ? Array.from(new Set(input.extra_tools.map((t) => t.trim()).filter(Boolean)))
           : undefined
         : activeExisting?.extra_tools;
+    const tools =
+      input.tools !== undefined
+        ? input.tools === null
+          ? undefined
+          : Array.from(new Set(input.tools.map((t) => t.trim()).filter(Boolean)))
+        : activeExisting?.tools;
     const maxTurns =
       input.max_turns !== undefined ? input.max_turns ?? undefined : activeExisting?.max_turns;
     const subagentPolicy =
@@ -1196,6 +1469,7 @@ export class AgentRegistry {
       ...(modelBackend !== undefined ? { model_backend: modelBackend } : {}),
       ...(modelId !== undefined ? { model_id: modelId } : {}),
       ...(extraTools !== undefined ? { extra_tools: extraTools } : {}),
+      ...(tools !== undefined ? { tools } : {}),
       ...(maxTurns !== undefined ? { max_turns: maxTurns } : {}),
       ...(subagentPolicy ? { subagent_policy: subagentPolicy } : {}),
       ...(permissionProfile ? { permission_profile: permissionProfile } : {}),
@@ -1212,6 +1486,14 @@ export class AgentRegistry {
       independent: true,
       subjectId: definition.id,
       roleRegistry: this.roleRegistry,
+      strictCapabilityCeiling: true,
+      relaxedFields: [
+        ...(input.mcp_tools !== undefined ? [] : (['mcp_tools'] as const)),
+        ...(input.skills !== undefined || input.tools !== undefined || input.extra_tools !== undefined
+          ? []
+          : (['skills'] as const)),
+        ...(input.extra_tools !== undefined || input.tools !== undefined ? [] : (['extra_tools'] as const)),
+      ],
       validateMcpBindings: this.runtime.validateMcpBindings,
     });
     const next = new Map(this.catalogs);
@@ -1232,6 +1514,12 @@ export class AgentRegistry {
       rollout: null,
     });
     this.commitCatalogs(next);
+    if (input.nickname !== undefined || input.avatar !== undefined) {
+      return this.updateAgentIdentity(definition.id, {
+        ...(input.nickname !== undefined ? { nickname: input.nickname } : {}),
+        ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+      });
+    }
     const updated = this.getAgent(definition.id);
     if (!updated) throw new Error(`Agent '${definition.id}' was not visible after registry reload`);
     return updated;
@@ -1296,6 +1584,16 @@ export class AgentRegistry {
     if (!active || active.owner !== definition.owner) throw new Error('Agent owner is immutable across releases');
     const role = this.roleRegistry.get(definition.role);
     if (!role || role.id !== definition.role) throw new Error(`Unknown canonical Role '${definition.role}'`);
+    resolveEffectiveAgentRuntime({
+      role,
+      agent: definition,
+      chatExposure: definition.chat_exposure ?? 'subagent',
+      independent: true,
+      subjectId: definition.id,
+      roleRegistry: this.roleRegistry,
+      strictCapabilityCeiling: true,
+      validateMcpBindings: this.runtime.validateMcpBindings,
+    });
     const next = new Map(this.catalogs);
     const releases = { ...catalog.releases, [definition.version]: AgentReleaseSchema.parse({ ...definition, deprecated: false, deprecation_note: null }) };
     next.set(id, { ...catalog, releases });

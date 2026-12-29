@@ -91,13 +91,21 @@ test('P39.1 Agent-scoped skills validate required_tools fail-closed and merge in
       () => dispatcher.registry.resolveSkillsForRole(reviewerRole, ['office/word-docs']),
       /requires tool\(s\) not granted/,
     );
-    // Explicit local Agent skills may bring their required_tools into the independent skill grant union
-    const independentSkillAgent = dispatcher.upsertAgent({
+    // Strict save rejects skills whose required_tools are missing from final tools (no auto-grant widening)
+    assert.throws(
+      () => dispatcher.upsertAgent({
+        id: 'p39_missing_tool_agent',
+        role: 'coding/reviewer',
+        skills: ['office/word-docs'],
+      }),
+      /office_create_docx|requires tool/i,
+    );
+    const compatibleSkillAgent = dispatcher.upsertAgent({
       id: 'p39_independent_skill_agent',
-      role: 'coding/reviewer',
+      role: 'office/doc_assistant',
       skills: ['office/word-docs'],
     });
-    assert.deepEqual(independentSkillAgent.skills, ['office/word-docs']);
+    assert.deepEqual(compatibleSkillAgent.skills, ['office/word-docs']);
 
     // Path traversal or non-canonical skill ref fails closed
     assert.throws(

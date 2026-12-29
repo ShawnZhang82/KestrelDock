@@ -275,6 +275,10 @@ export interface StorageStatusSummary {
 export interface AgentSummary {
   id: string;
   name?: string;
+  nickname?: string;
+  avatar?: string | null;
+  display_name?: string;
+  tools?: string[];
   role?: string;
   source?: string;
   effective_enabled?: boolean;
@@ -422,8 +426,26 @@ export interface AgentQualityReportData {
   [key: string]: unknown;
 }
 
+export interface AgentEffectivePreview {
+  display_name: string;
+  avatar?: string;
+  soul_source: 'custom' | 'role_default' | 'system_default';
+  soul: string;
+  builtin_tools: string[];
+  skills: Array<{ id: string; name?: string; source: 'role' | 'agent' }>;
+  mcp_tools: Array<{ server: string; allow: string[] }>;
+  warnings: string[];
+  tool_ceiling: Array<{ id: string; allowed: boolean; reason?: string }>;
+}
+
 export interface AgentConfigDetail {
   id: string;
+  nickname?: string;
+  avatar?: string | null;
+  display_name?: string;
+  name?: string;
+  tools?: string[];
+  effective?: AgentEffectivePreview;
   version?: string;
   owner?: string;
   role: string;
@@ -1312,6 +1334,11 @@ export const api = {
   upsertAgent: (agentId: string, body: Record<string, unknown>) =>
     apiJson<Record<string, unknown>>(`/api/agents/${encodeURIComponent(agentId)}`, {
       method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  updateAgentPersona: (agentId: string, body: Record<string, unknown>) =>
+    apiJson<{ agent: AgentConfigDetail }>(`/api/agents/${encodeURIComponent(agentId)}/persona`, {
+      method: 'PATCH',
       body: JSON.stringify(body),
     }),
   createAgent: (body: Record<string, unknown>) =>

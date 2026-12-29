@@ -12,7 +12,7 @@ import {
 } from '../../lib/api';
 import { partitionAgentsByExposure, chatAgentLabel } from '../../lib/domain-normalizers';
 import { getAgentActionPolicy } from './agent-lifecycle';
-import { formValuesToUpsertBody, type AgentFormSubmitValues } from './agent-form-payload';
+import { buildAgentSaveRequest, type AgentFormSubmitValues } from './agent-form-payload';
 import { AgentConfigForm } from './AgentConfigForm';
 import { PaginatedItems } from '../../components/PaginationBar';
 import { ModalDialog } from '../../components/ModalDialog';
@@ -97,29 +97,35 @@ export function AssistantsPanel({
     }
   }
 
-  async function handleSubmit(values: AgentFormSubmitValues) {
-    if (editing?.initialId && values.chat_exposure !== (editing.initial?.chat_exposure ?? 'assistant')) {
+  async function handleSubmit(values: AgentFormSubmitValues, scope: 'basic' | 'persona' | 'all' = 'all') {
+    if (scope !== 'persona' && editing?.initialId && values.chat_exposure !== (editing.initial?.chat_exposure ?? 'assistant')) {
       setConfirmDlg({
         title: zh ? '切换 Agent 层级' : 'Switch agent layer',
         message: zh ? `确定将该 Agent 切换到「${values.chat_exposure === 'assistant' ? '日常助手' : '子 Agent'}」层级吗？` : 'Switch this Agent chat_exposure layer?',
-        onConfirm: () => performSubmit(values),
+        onConfirm: () => performSubmit(values, scope),
       });
       return;
     }
-    await performSubmit(values);
+    await performSubmit(values, scope);
   }
 
-  async function performSubmit(values: AgentFormSubmitValues) {
+  async function performSubmit(values: AgentFormSubmitValues, scope: 'basic' | 'persona' | 'all') {
     setBusy(true);
     setFormError(null);
     try {
       const isEdit = Boolean(editing?.initialId);
-      const body = formValuesToUpsertBody(values, isEdit);
-      if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
-      await api.upsertAgent(values.id, body);
+      const req = buildAgentSaveRequest(values, scope, isEdit);
+      const targetId = editing?.initialId ?? values.id;
+      if (req.method === 'PATCH') await api.updateAgentPersona(targetId, req.body);
+      else await api.upsertAgent(targetId, req.body);
       setEditing(null);
       setFormError(null);
-      setNotice({ tone: 'ok', text: values.chat_exposure === 'assistant' ? (zh ? `已保存日常助手：${values.id}` : `Saved assistant: ${values.id}`) : (zh ? `已保存子 Agent（已移入子 Agent 页签）：${values.id}` : `Saved subagent: ${values.id}`) });
+      const savedMsg = scope === 'persona'
+        ? (zh ? `已保存人设与能力：${targetId}` : `Saved persona: ${targetId}`)
+        : scope === 'basic'
+          ? (zh ? `已保存基础配置：${targetId}` : `Saved basic config: ${targetId}`)
+          : values.chat_exposure === 'assistant' ? (zh ? `已保存日常助手：${targetId}` : `Saved assistant: ${targetId}`) : (zh ? `已保存子 Agent：${targetId}` : `Saved subagent: ${targetId}`);
+      setNotice({ tone: 'ok', text: savedMsg });
       onRefresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -242,7 +248,7 @@ export function AssistantsPanel({
             busy={busy}
             onCatalogsChanged={onRefresh}
             onCancel={() => { setFormError(null); setEditing(null); }}
-            onSubmit={(v) => void handleSubmit(v)}
+            onSubmit={(v, scope) => void handleSubmit(v, scope)}
           />
         </ModalDialog>
       )}

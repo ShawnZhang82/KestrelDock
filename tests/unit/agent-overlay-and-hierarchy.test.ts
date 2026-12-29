@@ -12,12 +12,43 @@ import { loadConfig } from '../../dispatcher/core/config.js';
 import { RoleRegistry } from '../../dispatcher/core/registry.js';
 import type { RoleMcpToolBinding } from '../../dispatcher/core/types.js';
 
+import { stringify as stringifyYaml } from 'yaml';
+
 const PROJECT_ROOT = process.cwd();
+
+function writeMcpHostRole(userRolesDir: string) {
+  const dir = path.join(userRolesDir, 'custom', 'mcp_host');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'SOUL.md'), '# MCP Host\n测试用 MCP 白名单宿主角色。\n');
+  fs.writeFileSync(
+    path.join(dir, 'role.yaml'),
+    stringifyYaml({
+      name: 'mcp_host',
+      description: 'Role fixture with explicit MCP allowlist ceiling',
+      enabled: true,
+      adapter: 'generic_agent',
+      capability: 'general_research',
+      data_policy: 'cloud_allowed',
+      soul: 'SOUL.md',
+      skill_mode: 'explicit_only',
+      skills: [],
+      tools: ['read'],
+      mcp_tools: [
+        { server: 'ctx7', allow: ['*'] },
+        { server: 'local-rag', allow: ['*'] },
+      ],
+      sandbox_profile: 'readonly_local_only',
+      write_access: 'none',
+      permission_tier: 'read',
+    }),
+  );
+}
 
 function setup() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-overlay-hierarchy-'));
   const base = loadConfig({ projectRoot: PROJECT_ROOT });
   const userRolesDir = path.join(tmp, 'user-roles');
+  writeMcpHostRole(userRolesDir);
   const freshRoles = () =>
     RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, { userRolesDir });
   const agentPath = path.join(tmp, 'agents.yaml');
@@ -47,9 +78,18 @@ test('custom subagent and assistant exposure and delegation defaults with indepe
     assert.equal(asst?.chat_exposure, 'assistant');
     assert.deepEqual(getEffectiveDelegationConfig(asst!), { enabled: true });
 
+    assert.throws(
+      () => registry.upsertAgent({
+        id: 'audit_sub',
+        role: 'coding/scout',
+        data_policy: 'cloud_allowed',
+        mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
+      }),
+      /cannot widen mcp_tools/,
+    );
     registry.upsertAgent({
       id: 'audit_sub',
-      role: 'coding/scout',
+      role: 'custom/mcp_host',
       data_policy: 'cloud_allowed',
       mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
     });
@@ -69,7 +109,7 @@ test('data_policy local_only blocks allow_egress MCP on save and survives regist
       () =>
         registry.upsertAgent({
           id: 'mcp_local',
-          role: 'general/researcher',
+          role: 'custom/mcp_host',
           chat_exposure: 'assistant',
           mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
           data_policy: 'local_only',
@@ -89,7 +129,7 @@ test('data_policy local_only blocks allow_egress MCP on save and survives regist
     );
     registry.upsertAgent({
       id: 'mcp_local',
-      role: 'general/researcher',
+      role: 'custom/mcp_host',
       chat_exposure: 'assistant',
       mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
       data_policy: 'cloud_allowed',
@@ -149,10 +189,16 @@ test('general-assistant is configurable, clearable and protected from deletion',
   const ctx = setup();
   try {
     const registry = ctx.makeRegistry();
+    assert.throws(
+      () => registry.upsertAgent({
+        id: 'general-assistant',
+        mcp_tools: [{ server: 'local-rag', allow: ['*'] }],
+      }),
+      /cannot widen mcp_tools/,
+    );
     registry.upsertAgent({
       id: 'general-assistant',
       soul: '总是用三字回复',
-      mcp_tools: [{ server: 'local-rag', allow: ['*'] }],
     });
     const ga = registry.getAgent('general-assistant');
     assert.equal(ga?.soul, '总是用三字回复');
@@ -217,15 +263,26 @@ test('reload tolerates overlays or local MCP bindings rejected by later pool pol
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-overlay-resilient-'));
   try {
     const base = loadConfig({ projectRoot: PROJECT_ROOT });
+    writeMcpHostRole(path.join(tmp, 'ur'));
     const roles = RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, { userRolesDir: path.join(tmp, 'ur') });
     const agentPath = path.join(tmp, 'agents.yaml');
     const overlaysPath = path.join(tmp, 'agent-overlays.yaml');
     const allowAll = () => {};
+    fs.writeFileSync(
+      overlaysPath,
+      stringifyYaml({
+        version: 1,
+        overlays: {
+          'builtin:coding/scout': { description: '临时定制', mcp_tools: [{ server: 'ctx7', allow: ['*'] }] },
+        },
+      }),
+      'utf8',
+    );
     const r1 = new AgentRegistry(roles, agentPath, { overlaysPath, validateMcpBindings: allowAll });
-    r1.upsertAgentOverlay('builtin:coding/scout', { description: '临时定制', mcp_tools: [{ server: 'ctx7', allow: ['*'] }] });
+    assert.equal(r1.getAgent('builtin:coding/scout')?.description, '临时定制');
     r1.upsertAgent({
       id: 'local_cloud_mcp',
-      role: 'general/researcher',
+      role: 'custom/mcp_host',
       chat_exposure: 'assistant',
       data_policy: 'cloud_allowed',
       mcp_tools: [{ server: 'ctx7', allow: ['*'] }],

@@ -861,6 +861,11 @@ export class TaskExecutionEngine {
               limit: 12,
             })
           : [];
+        if (selectedAgent.soul?.trim()) {
+          overlaySections.push(
+            ['## Agent Soul（个人人格设定）', selectedAgent.soul.trim().slice(0, 12000)].join('\n'),
+          );
+        }
         const profileBlock = buildAgentProfileOverlayText(selectedAgent, memEntries);
         if (profileBlock) {
           overlaySections.push(profileBlock);

@@ -90,8 +90,8 @@ describe('P11.1 versioned Agent registry', () => {
   });
 
   it('strictly rejects execution grants or unknown metadata fields', () => {
-    for (const key of ['tools', 'permission_tier', 'backend', 'capabilities', 'data_policy', 'write_access', 'arbitrary_grant']) {
-      assert.throws(() => AgentDefinitionSchema.parse({ ...agentInput(), [key]: key === 'tools' ? ['shell_exec'] : 'admin' }));
+    for (const key of ['granted_tools', 'permission_tier', 'backend', 'capabilities', 'data_policy', 'write_access', 'arbitrary_grant']) {
+      assert.throws(() => AgentDefinitionSchema.parse({ ...agentInput(), [key]: key === 'granted_tools' ? ['shell_exec'] : 'admin' }));
     }
     assert.throws(() => AgentDefinitionSchema.parse({ ...agentInput(), compatibility: { platforms: ['plan9'], architectures: [] } }));
   });

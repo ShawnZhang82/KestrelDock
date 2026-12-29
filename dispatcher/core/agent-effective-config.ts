@@ -2,6 +2,7 @@ import type { AgentDefinition } from './agent-registry.js';
 import type { RoleRegistry } from './registry.js';
 import type { RoleDefinition, RoleMcpToolBinding, RoleSkillContent } from './types.js';
 import { applyPermissionProfileEnvelope, type PermissionProfileId } from './permission-profile.js';
+import { computeAgentDisplayName } from './agent-display.js';
 
 export const AGENT_WORKSPACE_EXTRA_TOOLS = [
   'read',
@@ -16,6 +17,30 @@ export const AGENT_WORKSPACE_EXTRA_TOOLS = [
   'office_create_pptx',
 ] as const;
 export type AgentExtraTool = (typeof AGENT_WORKSPACE_EXTRA_TOOLS)[number];
+
+export const AGENT_WRITE_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
+  'write',
+  'edit',
+  'office_create_docx',
+  'office_create_xlsx',
+  'office_create_pptx',
+]);
+
+export function getAgentBuiltinToolCeiling(
+  role: RoleDefinition,
+): Array<{ id: string; allowed: boolean; reason?: string }> {
+  const workspaceWriteAllowed = role.write_access === 'workspace_direct' || role.write_access === 'isolated_worktree';
+  const artifactWriteAllowed = workspaceWriteAllowed || role.write_access === 'artifacts_only';
+  return Array.from(new Set([...role.tools, ...AGENT_WORKSPACE_EXTRA_TOOLS])).map((id) => {
+    if ((id === 'write' || id === 'edit') && !workspaceWriteAllowed) {
+      return { id, allowed: false, reason: `write/edit disabled by Role write_access '${role.write_access}'` };
+    }
+    if (AGENT_WRITE_CAPABLE_TOOLS.has(id) && !artifactWriteAllowed) {
+      return { id, allowed: false, reason: `Office generation disabled by Role write_access '${role.write_access}'` };
+    }
+    return { id, allowed: true };
+  });
+}
 
 export const GENERAL_ASSISTANT_DEFAULT_SOUL = `# 角色：KestrelDock 通用助手（General Assistant）
 
@@ -109,50 +134,114 @@ export function resolveEffectiveAgentRuntime(args: {
     | 'network_scope'
     | 'extra_tools'
     | 'max_turns'
-  >;
+  > & Partial<Pick<AgentDefinition, 'tools' | 'permission_profile'>>;
   chatExposure: 'assistant' | 'subagent';
   independent: boolean;
   subjectId: string;
   roleRegistry: RoleRegistry;
+  strictCapabilityCeiling?: boolean;
+  relaxedFields?: ReadonlyArray<'skills' | 'mcp_tools' | 'extra_tools'>;
   validateMcpBindings?: (
     subjectId: string,
     dataPolicy: 'local_only' | 'cloud_allowed',
     bindings: RoleMcpToolBinding[],
   ) => void;
 }): EffectiveAgentRuntimeConfig {
-  const { role, agent, chatExposure, independent, subjectId, roleRegistry, validateMcpBindings } = args;
+  const {
+    role,
+    agent,
+    chatExposure,
+    independent,
+    subjectId,
+    roleRegistry,
+    validateMcpBindings,
+    strictCapabilityCeiling = false,
+    relaxedFields = [],
+  } = args;
   const dataPolicy = agent.data_policy ?? role.data_policy;
   if (agent.network_scope === 'any' && dataPolicy === 'local_only') {
     throw new Error(`Agent '${subjectId}' network_scope 'any' violates data_policy 'local_only'`);
   }
-  const mcpTools = independent
-    ? agent.mcp_tools !== undefined
-      ? agent.mcp_tools.map((b) => ({ server: b.server, allow: [...b.allow] }))
-      : role.mcp_tools.map((b) => ({ server: b.server, allow: [...b.allow] }))
-    : narrowMcpSubset(role.mcp_tools, agent.mcp_tools, subjectId);
+
+  let mcpTools: RoleMcpToolBinding[];
+  if (strictCapabilityCeiling && !relaxedFields.includes('mcp_tools')) {
+    mcpTools = narrowMcpSubset(role.mcp_tools, agent.mcp_tools, subjectId);
+  } else {
+    mcpTools = independent
+      ? agent.mcp_tools !== undefined
+        ? agent.mcp_tools.map((b) => ({ server: b.server, allow: [...b.allow] }))
+        : role.mcp_tools.map((b) => ({ server: b.server, allow: [...b.allow] }))
+      : narrowMcpSubset(role.mcp_tools, agent.mcp_tools, subjectId);
+  }
   if (validateMcpBindings) {
     validateMcpBindings(subjectId, dataPolicy, mcpTools);
   }
 
-  let skills: RoleSkillContent[];
-  let tools: string[];
-  if (independent) {
-    const resolved = roleRegistry.resolveSkillsIndependent(role.tools, agent.skills ?? []);
+  const roleEnvelope = applyPermissionProfileEnvelope(role, agent.permission_profile ?? null);
+  const ceiling = getAgentBuiltinToolCeiling(roleEnvelope);
+  const poolToolIds = new Set(ceiling.map((c) => c.id));
+  const allowedToolIds = new Set(ceiling.filter((c) => c.allowed).map((c) => c.id));
+
+  const mergeRoleAndExtraSkills = (extraSkills: RoleSkillContent[]): RoleSkillContent[] => {
     const seen = new Set<string>();
     const merged: RoleSkillContent[] = [];
-    for (const sk of [...role.skillContents, ...resolved.skills]) {
+    for (const sk of [...role.skillContents, ...extraSkills]) {
       const key = sk.id ?? sk.path;
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(sk);
     }
-    skills = merged;
-    tools = Array.from(new Set([...resolved.grantedTools, ...(agent.extra_tools ?? [])]));
+    return merged;
+  };
+
+  let skills: RoleSkillContent[];
+  let tools: string[];
+  if (agent.tools !== undefined) {
+    if (strictCapabilityCeiling) {
+      const outside = agent.tools.filter((t) => !poolToolIds.has(t));
+      if (outside.length > 0) {
+        throw new Error(`Agent '${subjectId}' tools outside allowed role/workspace ceiling: ${outside.join(', ')}`);
+      }
+      const disallowed = agent.tools.filter((t) => !allowedToolIds.has(t));
+      if (disallowed.length > 0) {
+        throw new Error(`Agent '${subjectId}' tools disabled by permission envelope: ${disallowed.join(', ')}`);
+      }
+    }
+    tools = Array.from(new Set(agent.tools)).filter((t) => allowedToolIds.has(t));
+    if (strictCapabilityCeiling && !relaxedFields.includes('skills')) {
+      skills = roleRegistry.resolveSkillsForRole({ ...role, tools }, agent.skills ?? []);
+    } else {
+      const resolved = roleRegistry.resolveSkillsIndependent(roleEnvelope.tools, agent.skills ?? []);
+      skills = mergeRoleAndExtraSkills(resolved.skills);
+    }
+  } else if (!strictCapabilityCeiling) {
+    if (independent) {
+      const resolved = roleRegistry.resolveSkillsIndependent(role.tools, agent.skills ?? []);
+      skills = mergeRoleAndExtraSkills(resolved.skills);
+      tools = Array.from(new Set([...resolved.grantedTools, ...(agent.extra_tools ?? [])]));
+    } else {
+      skills = agent.skills && agent.skills.length > 0
+        ? roleRegistry.resolveSkillsForRole(role, agent.skills)
+        : role.skillContents.map((s) => ({ ...s }));
+      tools = [...role.tools];
+    }
   } else {
-    skills = agent.skills && agent.skills.length > 0
-      ? roleRegistry.resolveSkillsForRole(role, agent.skills)
-      : role.skillContents.map((s) => ({ ...s }));
-    tools = [...role.tools];
+    if (!relaxedFields.includes('extra_tools') && agent.extra_tools !== undefined) {
+      const badExtra = agent.extra_tools.filter((t) => !allowedToolIds.has(t));
+      if (badExtra.length > 0) {
+        throw new Error(`Agent '${subjectId}' extra_tools disabled by permission envelope: ${badExtra.join(', ')}`);
+      }
+    }
+    const baseTools = independent
+      ? [...roleEnvelope.tools, ...(agent.extra_tools ?? [])]
+      : [...roleEnvelope.tools];
+    tools = Array.from(new Set(baseTools)).filter((t) => allowedToolIds.has(t));
+    if (!relaxedFields.includes('skills')) {
+      skills = roleRegistry.resolveSkillsForRole({ ...role, tools }, agent.skills ?? []);
+    } else {
+      const resolved = roleRegistry.resolveSkillsIndependent(roleEnvelope.tools, agent.skills ?? []);
+      skills = mergeRoleAndExtraSkills(resolved.skills);
+    }
   }
 
   return {
@@ -209,4 +298,72 @@ export function buildPreQueueEffectiveRole(
     roleRegistry,
   });
   return applyPermissionProfileEnvelope({ ...role, data_policy: rt.dataPolicy, mcp_tools: rt.mcpTools }, selectedAgent.permission_profile);
+}
+
+export interface AgentEffectivePreview {
+  display_name: string;
+  avatar?: string;
+  soul_source: 'custom' | 'role_default' | 'system_default';
+  soul: string;
+  builtin_tools: string[];
+  skills: Array<{ id: string; name?: string; source: 'role' | 'agent' }>;
+  mcp_tools: Array<{ server: string; allow: string[] }>;
+  warnings: string[];
+  tool_ceiling: Array<{ id: string; allowed: boolean; reason?: string }>;
+}
+
+export function buildAgentEffectivePreview(
+  args: Parameters<typeof resolveEffectiveAgentRuntime>[0] & { avatar?: string },
+): AgentEffectivePreview {
+  const rt = resolveEffectiveAgentRuntime({ ...args, strictCapabilityCeiling: false });
+  const roleEnvelope = applyPermissionProfileEnvelope(args.role, args.agent.permission_profile ?? null);
+  const toolCeiling = getAgentBuiltinToolCeiling(roleEnvelope);
+  const warnings: string[] = [];
+  try {
+    resolveEffectiveAgentRuntime({ ...args, strictCapabilityCeiling: true });
+  } catch (err) {
+    warnings.push(err instanceof Error ? err.message : String(err));
+  }
+  if (args.agent.tools !== undefined) {
+    const allowedIds = new Set(toolCeiling.filter((t) => t.allowed).map((t) => t.id));
+    const filtered = args.agent.tools.filter((t) => !allowedIds.has(t));
+    if (filtered.length > 0) {
+      warnings.push(`Tools filtered by permission envelope: ${filtered.join(', ')}`);
+    }
+  }
+  const roleSkillIds = new Set(
+    args.role.skillContents.map((s) => s.id ?? s.path).filter((x): x is string => Boolean(x)),
+  );
+  const seen = new Set<string>();
+  const skills: AgentEffectivePreview['skills'] = [];
+  for (const s of rt.skills) {
+    const key = s.id ?? s.path;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    skills.push({
+      id: s.id ?? s.path,
+      ...(s.name ? { name: s.name } : {}),
+      source: roleSkillIds.has(key) ? 'role' : 'agent',
+    });
+  }
+  const soulSource: AgentEffectivePreview['soul_source'] = args.agent.soul?.trim()
+    ? 'custom'
+    : args.subjectId === 'general-assistant'
+      ? 'system_default'
+      : 'role_default';
+  return {
+    display_name: computeAgentDisplayName({
+      id: args.subjectId,
+      description: (args.agent as { description?: string }).description ?? null,
+      chat_exposure: args.chatExposure,
+    }),
+    ...(args.avatar ? { avatar: args.avatar } : {}),
+    soul_source: soulSource,
+    soul: rt.soulContent,
+    builtin_tools: [...rt.tools],
+    skills,
+    mcp_tools: rt.mcpTools.map((b) => ({ server: b.server, allow: [...b.allow] })),
+    warnings,
+    tool_ceiling: toolCeiling,
+  };
 }

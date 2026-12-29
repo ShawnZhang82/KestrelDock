@@ -1,6 +1,7 @@
 import type { AgentSummary, ChatThreadSummary } from '../../lib/api';
 import { chatAgentLabel } from '../../lib/domain-normalizers';
 import { isSystemAssistantId } from '../../lib/chat-tree-model';
+import { AgentAvatar } from '../../components/AgentAvatar';
 
 interface AgentChatHeaderProps {
   zh: boolean;
@@ -26,14 +27,13 @@ export function AgentChatHeader({
   const id = agent?.id ?? fallbackAgentId ?? '';
   const isSystem = isSystemAssistantId(id);
   const title = agent ? chatAgentLabel(agent) : (id || (zh ? '通用助手' : 'Assistant'));
-  const icon = id === 'general-assistant' ? '✦' : id === 'ops-assistant' ? '🛡' : '🤖';
   const skillCount = agent?.skills?.length ?? 0;
   const mcpCount = agent?.mcp_tools?.length ?? 0;
 
   return (
     <div class="agent-chat-header" data-agent-chat-header={id}>
       <div class="agent-chat-header-info">
-        <span class="agent-chat-avatar" aria-hidden="true">{icon}</span>
+        <span class="agent-chat-avatar" aria-hidden="true"><AgentAvatar avatar={agent?.avatar} agentId={id} size="lg" /></span>
         <div class="agent-chat-header-text">
           <div class="agent-chat-title-row">
             <strong class="agent-chat-title">{title}</strong>

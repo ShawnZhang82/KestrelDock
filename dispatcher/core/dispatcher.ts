@@ -691,6 +691,8 @@ export class KestrelDockDispatcher {
           return {
             roleId: entry.role,
             agentId: entry.id,
+            ...(entry.display_name ? { displayName: entry.display_name } : {}),
+            ...(entry.avatar ? { avatar: entry.avatar } : {}),
             chatExposure: entry.chat_exposure,
             delegationEnabled: dcfg.enabled,
             ...(dcfg.allowedSubagents !== undefined ? { allowedSubagents: [...dcfg.allowedSubagents] } : {}),
@@ -735,6 +737,8 @@ export class KestrelDockDispatcher {
           return {
             roleId: entry.role,
             agentId: entry.id,
+            ...(entry.display_name ? { displayName: entry.display_name } : {}),
+            ...(entry.avatar ? { avatar: entry.avatar } : {}),
             chatExposure: entry.chat_exposure,
             delegationEnabled: dcfg.enabled,
             ...(dcfg.allowedSubagents !== undefined ? { allowedSubagents: [...dcfg.allowedSubagents] } : {}),
@@ -2140,6 +2144,12 @@ export class KestrelDockDispatcher {
     ...args: Parameters<AgentOperationsService['upsertAgent']>
   ): ReturnType<AgentOperationsService['upsertAgent']> {
     return this.getAgentOperationsService().upsertAgent(...args);
+  }
+
+  public updateAgentPersona(
+    ...args: Parameters<AgentOperationsService['updateAgentPersona']>
+  ): ReturnType<AgentOperationsService['updateAgentPersona']> {
+    return this.getAgentOperationsService().updateAgentPersona(...args);
   }
 
   public getAgentConfig(id: string) {

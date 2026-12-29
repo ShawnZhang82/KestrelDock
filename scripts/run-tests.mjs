@@ -233,6 +233,12 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/storage-metrics-redesign.test.js',
   'unit/dashboard-ux-polish.test.js',
   'unit/agent-chat-tree.test.js',
+  'unit/agent-display.test.js',
+  'unit/agent-persona-identity.test.js',
+  'unit/agent-capability-ceiling.test.js',
+  'unit/agent-persona-update.test.js',
+  'unit/agent-persona-chat-labels.test.js',
+  'unit/agent-persona-payload.test.js',
 ]);
 
 /**

@@ -251,6 +251,28 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
     return true;
   }
 
+  const agentPersonaMatch = pathname.match(/^\/api\/agents\/([^/]+)\/persona$/);
+  if (method === 'PATCH' && agentPersonaMatch?.[1]) {
+    const agentId = safeDecodePathSegment(agentPersonaMatch[1]);
+    if (!dispatcher.getAgentConfig(agentId)) {
+      sendJson(res, 404, { error: { code: 'agent_not_found', message: `Agent '${agentId}' not found` } });
+      return true;
+    }
+    try {
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new Error('Persona request body must be a JSON object');
+      }
+      const out = dispatcher.updateAgentPersona(agentId, body as Record<string, unknown>);
+      sendJson(res, 200, out);
+    } catch (err) {
+      sendJson(res, 400, {
+        error: { code: 'invalid_agent_persona', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
   const agentItemMatch = pathname.match(/^\/api\/agents\/([^/]+)$/);
   if (agentItemMatch?.[1]) {
     const agentId = safeDecodePathSegment(agentItemMatch[1]);
@@ -351,6 +373,14 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
           ? body['allowed_subagents'].map((x) => String(x).trim()).filter(Boolean)
           : null;
         const systemTarget = isSystemOverlayAgentId(agentId);
+        const toolsPatch: string[] | null | undefined =
+          body['tools'] === null
+            ? null
+            : Array.isArray(body['tools'])
+              ? body['tools'].map((x) => String(x).trim()).filter(Boolean)
+              : body['tools'] !== undefined
+                ? (() => { throw new Error('tools must be an array or null'); })()
+                : undefined;
         const agent = dispatcher.upsertAgent({
           id: agentId,
           role: systemTarget ? '' : String(body['role'] ?? '').trim(),
@@ -412,6 +442,13 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
           ...('model_backend' in body ? { model_backend: body['model_backend'] as string | null } : {}),
           ...('model_id' in body ? { model_id: body['model_id'] as string | null } : {}),
           ...('extra_tools' in body ? { extra_tools: body['extra_tools'] as string[] | null } : {}),
+          ...(toolsPatch !== undefined ? { tools: toolsPatch } : {}),
+          ...('nickname' in body
+            ? { nickname: typeof body['nickname'] === 'string' || body['nickname'] === null ? body['nickname'] as string | null : (() => { throw new Error('nickname must be a string or null'); })() }
+            : {}),
+          ...('avatar' in body
+            ? { avatar: typeof body['avatar'] === 'string' || body['avatar'] === null ? body['avatar'] as string | null : (() => { throw new Error('avatar must be a string or null'); })() }
+            : {}),
           ...('max_turns' in body ? { max_turns: body['max_turns'] as number | null } : {}),
           ...('subagent_policy' in body
             ? { subagent_policy: (body['subagent_policy'] ?? null) as 'auto_review' | 'always_ask' | 'auto_all' | null }

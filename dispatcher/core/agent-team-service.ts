@@ -61,6 +61,8 @@ export interface AgentTeamServiceDeps {
   ) => {
     roleId: string;
     agentId?: string;
+    displayName?: string;
+    avatar?: string;
     memoryNamespace?: string;
     allowedWorkflows?: string[];
     chatExposure?: 'assistant' | 'subagent';
@@ -179,6 +181,19 @@ export class AgentTeamService {
     } catch {
       // best-effort stale turn recovery
     }
+  }
+
+  private resolveSpeakerMeta(
+    resolved: { agentId?: string; roleId: string; displayName?: string; avatar?: string },
+    fallbackId: string,
+  ): { senderLabel: string; meta: { agentId: string; senderAvatar?: string } } {
+    return {
+      senderLabel: resolved.displayName?.trim() || resolved.agentId || resolved.roleId || fallbackId,
+      meta: {
+        agentId: resolved.agentId ?? fallbackId,
+        ...(resolved.avatar ? { senderAvatar: resolved.avatar } : {}),
+      },
+    };
   }
 
   private assertThreadOwnedByTenant(threadId: string, tenantId?: string): void {
@@ -1446,6 +1461,7 @@ export class AgentTeamService {
 
     if (input.targetKind === 'agent') {
       const resolved = resolvedAgent ?? this.deps.resolveAgentTarget(targetId);
+      const speaker = this.resolveSpeakerMeta(resolved, targetId);
       const effectivePolicy: SubagentPolicy = input.subagentPolicy ?? resolved.subagentPolicy ?? 'auto_review';
       const reviewIntent = effectivePolicy === 'auto_review' && detectReviewVerificationIntent(message);
       const assistantAllowDelegation =
@@ -1479,9 +1495,10 @@ export class AgentTeamService {
           targetKind: 'agent',
           targetId,
           senderRole: 'assistant',
-          senderLabel: resolved.agentId ?? resolved.roleId,
+          senderLabel: speaker.senderLabel,
           content: `Task ${task.run_id} is still running in the background; the final result will appear here automatically when it finishes.`,
           metadata: {
+            ...speaker.meta,
             taskRunId: task.run_id,
             status: task.status,
             pendingTaskCompletion: true,
@@ -1608,9 +1625,10 @@ export class AgentTeamService {
         targetKind: 'agent',
         targetId,
         senderRole: 'assistant',
-        senderLabel: resolved.agentId ?? resolved.roleId,
+        senderLabel: speaker.senderLabel,
         content: replyText,
         metadata: {
+          ...speaker.meta,
           taskRunId: task.run_id,
           status: task.status,
           result: task.result ?? null,
@@ -1623,6 +1641,10 @@ export class AgentTeamService {
         },
         tenantId: input.tenantId ?? null,
       });
+      const opsTargetMeta = this.resolveSpeakerMeta(
+        this.deps.resolveAgentTarget(OPS_ASSISTANT_AGENT_ID),
+        OPS_ASSISTANT_AGENT_ID,
+      );
       for (const item of opsConsultItems) {
         const childWfLinks = await this.collectLinkedWorkflowsForRun(item.childRunId, input.tenantId);
         this.deps.stateStore.appendChatMessage({
@@ -1630,9 +1652,10 @@ export class AgentTeamService {
           targetKind: 'agent',
           targetId: OPS_ASSISTANT_AGENT_ID,
           senderRole: 'assistant',
-          senderLabel: OPS_ASSISTANT_AGENT_ID,
+          senderLabel: opsTargetMeta.senderLabel,
           content: item.summary,
           metadata: {
+            ...opsTargetMeta.meta,
             taskRunId: item.childRunId,
             status: item.status,
             opsConsultedBy: resolved.agentId ?? targetId,

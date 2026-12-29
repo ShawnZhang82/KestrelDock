@@ -11,6 +11,7 @@ import {
 } from '../../lib/chat-tree-model';
 import { computeThreadMenuPosition, type ThreadMenuAction } from '../../lib/chat-thread-menu';
 import { ThreadRowItem } from './ThreadRowItem';
+import { AgentAvatar } from '../../components/AgentAvatar';
 
 export type NodeMenuAction = 'new_thread' | 'edit' | 'memory' | 'delete';
 
@@ -41,12 +42,6 @@ interface FloatingNodeMenu {
   id: string;
   isSystem?: boolean;
   anchor: DOMRect;
-}
-
-function agentIcon(agentId: string): string {
-  if (agentId === 'general-assistant') return '✦';
-  if (agentId === 'ops-assistant') return '🛡';
-  return '🤖';
 }
 
 export function AgentChatTree({
@@ -167,7 +162,7 @@ export function AgentChatTree({
             onClick={() => onSelectAgent(node.id)}
             title={node.agent.description || node.agent.id}
           >
-            <span class="tree-node-icon" aria-hidden="true">{agentIcon(node.id)}</span>
+            <span class="tree-node-icon" aria-hidden="true"><AgentAvatar avatar={node.agent.avatar} agentId={node.id} size="md" /></span>
             <span class="tree-node-label">{node.label}</span>
             {node.isSystem && <span class="tree-node-pill">{zh ? '内置' : 'Built-in'}</span>}
             {!expanded && node.totalThreads > 0 && (

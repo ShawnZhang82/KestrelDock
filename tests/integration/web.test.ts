@@ -279,7 +279,7 @@ describe('Phase 2: Local Web observability dashboard', () => {
     const forbiddenAgentResponse = await fetch(`${url}/api/agents`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: 'unsafe_agent', version: '1.0.0', owner: 'test', role: 'general/tool_runner', tools: ['shell_exec'] }),
+      body: JSON.stringify({ id: 'unsafe_agent', version: '1.0.0', owner: 'test', role: 'general/researcher', tools: ['shell_exec'] }),
     });
     assert.equal(forbiddenAgentResponse.status, 400);
 

@@ -68,7 +68,7 @@ export function normalizeTeamSummaries(input: unknown): TeamSummary[] {
     const leadRoleId = source['leadRoleId'] !== undefined ? source['leadRoleId'] : source['lead_role_id'];
     const sharedInstructions = source['sharedInstructions'] !== undefined ? source['sharedInstructions'] : source['shared_instructions'];
     const rawGroupPolicy = text(source['defaultGroupPolicy']) ?? text(source['default_group_policy']);
-    const defaultGroupPolicy =
+    const defaultGroupPolicy: TeamSummary['defaultGroupPolicy'] =
       rawGroupPolicy === 'all_discuss' || rawGroupPolicy === 'coordinator_only' || rawGroupPolicy === 'smart_host'
         ? rawGroupPolicy
         : undefined;
@@ -197,7 +197,74 @@ export function resetForAgentChat(): { activeThreadId: null; messages: [] } {
 
 export function agentDisplayName(agent: AgentSummary): string {
   const custom = agent.source === 'local_registry' || (!agent.source && !agent.id.startsWith('builtin:') && !agent.id.startsWith('role:'));
-  return (agent.chat_exposure === 'assistant' || custom ? text(agent.description) : undefined) ?? text(agent.name) ?? agent.id;
+  return (
+    text(agent.nickname?.trim()) ??
+    text(agent.display_name?.trim()) ??
+    (agent.chat_exposure === 'assistant' || custom ? text(agent.description) : undefined) ??
+    text(agent.name) ??
+    agent.id
+  );
+}
+
+export function defaultAvatarForAgent(id: string): string {
+  if (id === 'general-assistant') return '✦';
+  if (id === 'ops-assistant') return '🛡';
+  return '🤖';
+}
+
+export function resolveAvatarRenderSpec(
+  avatar: string | null | undefined,
+  agentId: string,
+): { kind: 'emoji' | 'image' | 'preset'; value: string; fallbackEmoji: string } {
+  const fallbackEmoji = defaultAvatarForAgent(agentId);
+  if (avatar && avatar.startsWith('preset:')) {
+    return { kind: 'preset', value: avatar.slice(7), fallbackEmoji };
+  }
+  if (avatar && (avatar.startsWith('https://') || avatar.startsWith('http://'))) {
+    return { kind: 'image', value: avatar, fallbackEmoji };
+  }
+  if (avatar && avatar.trim()) {
+    return { kind: 'emoji', value: avatar.trim(), fallbackEmoji };
+  }
+  return { kind: 'emoji', value: fallbackEmoji, fallbackEmoji };
+}
+
+export function resolveBubbleSenderDisplay(
+  m: { senderLabel?: string; targetId?: string; metadata?: unknown },
+  agents: readonly AgentSummary[],
+): { label: string; avatar?: string | null; agentId?: string } {
+  const meta = record(m.metadata);
+  const isGroup = Boolean(meta['speakerMemberId'] || meta['groupTurnId']);
+  const metaAgentId = typeof meta['agentId'] === 'string' && meta['agentId'] ? meta['agentId'] : undefined;
+  const agentId = metaAgentId ?? (!isGroup ? m.targetId : undefined);
+  const matched = agentId ? agents.find((a) => a.id === agentId) : undefined;
+  const senderAvatar = text(meta['senderAvatar']);
+  if (isGroup) {
+    return {
+      label: m.senderLabel || '成员',
+      ...(matched?.avatar || senderAvatar ? { avatar: matched?.avatar ?? senderAvatar } : {}),
+      ...(agentId ? { agentId } : {}),
+    };
+  }
+  if (matched) {
+    return {
+      label: agentDisplayName(matched),
+      ...(matched.avatar !== undefined ? { avatar: matched.avatar } : senderAvatar ? { avatar: senderAvatar } : {}),
+      agentId,
+    };
+  }
+  return {
+    label: m.senderLabel || agentId || 'Agent',
+    ...(senderAvatar ? { avatar: senderAvatar } : {}),
+    ...(agentId ? { agentId } : {}),
+  };
+}
+
+export function defaultGroupMemberLabel(agent: AgentSummary, zh: boolean): string {
+  if (agent.nickname?.trim()) return agent.nickname.trim();
+  if (agent.id === 'general-assistant') return zh ? '通用助手' : 'Assistant';
+  if (agent.id === 'ops-assistant') return zh ? '运维管家' : 'Ops';
+  return agentDisplayName(agent);
 }
 
 export function isAgentOptionAvailable(agent: AgentSummary): boolean {
@@ -259,13 +326,17 @@ export function pickDefaultChatAgentId(currentId: string, agents: AgentSummary[]
 }
 
 export function chatAgentLabel(agent: AgentSummary): string {
+  if (agent.nickname?.trim()) return agent.nickname.trim();
   return agent.id === 'general-assistant' ? '通用助手（日常对话）' : agentDisplayName(agent);
 }
 
 export function chatAgentCompactLabel(agent: AgentSummary): string {
+  if (agent.nickname?.trim()) {
+    const nn = agent.nickname.trim();
+    return nn.length > 24 ? `${nn.slice(0, 23)}…` : nn;
+  }
   if (agent.id === 'general-assistant') return '通用助手';
-  const shortName = text(agent.name);
-  const candidate = shortName && shortName.length <= 16 ? shortName : agent.id;
+  const candidate = agent.display_name?.trim() || agentDisplayName(agent);
   return candidate.length > 24 ? `${candidate.slice(0, 23)}…` : candidate;
 }
 

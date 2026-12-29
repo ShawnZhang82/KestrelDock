@@ -21,7 +21,8 @@ import { type Lang, t } from '../lib/i18n';
 import { getWorkingIndicatorText } from '../lib/chat-status';
 import { MarkdownCopyButton, MarkdownMessage } from './MarkdownMessage';
 import type { ComponentChildren } from 'preact';
-import { chatAgentLabel, extractChatTeamRunId } from '../lib/domain-normalizers';
+import { chatAgentLabel, extractChatTeamRunId, resolveBubbleSenderDisplay } from '../lib/domain-normalizers';
+import { AgentAvatar } from './AgentAvatar';
 import { formatGroupFailureMessage, groupMemberColor, groupStageBadgeLabel } from '../features/chat/group-chat-model';
 import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
 import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
@@ -291,11 +292,13 @@ export function ConversationStage({
                   );
                 }
                 const groupBadge = metaObj['groupTurnId'] ? groupStageBadgeLabel(String(metaObj['stage'] ?? ''), String(metaObj['speakerKind'] ?? ''), lang === 'zh') : null;
+                const sender = m.role === 'user' ? null : resolveBubbleSenderDisplay({ senderLabel: m.senderLabel, targetId: m.targetId, metadata: metaObj }, agents);
                 return (
                   <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : m.role}`} data-group-speaker-kind={metaObj['groupTurnId'] ? String(metaObj['speakerKind'] ?? '') : undefined} data-group-stage={metaObj['groupTurnId'] ? String(metaObj['stage'] ?? '') : undefined}>
                     <div class="msg-meta">
                       {metaObj['speakerMemberId'] && <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: groupMemberColor(String(metaObj['speakerMemberId'])) }} />}
-                      <strong>{m.role === 'user' ? (m.senderLabel || 'You') : (m.senderLabel ?? m.targetId ?? selectedAgentId ?? 'Agent')}</strong>
+                      {sender && <AgentAvatar avatar={sender.avatar} agentId={sender.agentId ?? m.targetId} size="sm" />}
+                      <strong>{m.role === 'user' ? (m.senderLabel || 'You') : (sender?.label ?? m.senderLabel ?? selectedAgentId ?? 'Agent')}</strong>
                       {groupBadge && <span class="status-chip accent" style={{ fontSize: '10.5px' }}>{groupBadge}</span>}
                       {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
                       {m.role !== 'user' && <MarkdownCopyButton text={m.content} zh={lang !== 'en'} />}

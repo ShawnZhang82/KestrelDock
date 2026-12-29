@@ -9,7 +9,8 @@ import {
   type WorkflowCatalogSummary,
 } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
-import { AgentConfigForm, formValuesToUpsertBody, type AgentFormSubmitValues } from '../agents/AgentConfigForm';
+import { AgentConfigForm } from '../agents/AgentConfigForm';
+import { buildAgentSaveRequest, type AgentFormSubmitValues } from '../agents/agent-form-payload';
 import { MemoryPanel } from '../agents/MemoryPanel';
 import { isSystemAssistantId } from '../../lib/chat-tree-model';
 import { partitionAgentsByExposure } from '../../lib/domain-normalizers';
@@ -71,15 +72,16 @@ export function QuickAgentModal({
     description: s.description,
   }));
 
-  async function handleSubmit(values: AgentFormSubmitValues) {
+  async function handleSubmit(values: AgentFormSubmitValues, scope: 'basic' | 'persona' | 'all' = 'all') {
     setBusy(true);
     setError(null);
     try {
       const isEdit = mode === 'edit' && Boolean(agentId);
-      const body = formValuesToUpsertBody(values, isEdit);
-      if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
-      await api.upsertAgent(values.id, body);
-      await onSaved(values.id, !isEdit);
+      const req = buildAgentSaveRequest(values, scope, isEdit);
+      const targetId = agentId && isEdit ? agentId : values.id;
+      if (req.method === 'PATCH') await api.updateAgentPersona(targetId, req.body);
+      else await api.upsertAgent(targetId, req.body);
+      await onSaved(targetId, !isEdit);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -149,7 +151,7 @@ export function QuickAgentModal({
           embedded
           onCatalogsChanged={onCatalogsChanged}
           onCancel={onClose}
-          onSubmit={(vals) => void handleSubmit(vals)}
+          onSubmit={(vals, scope) => void handleSubmit(vals, scope)}
         />
       )}
     </ModalDialog>

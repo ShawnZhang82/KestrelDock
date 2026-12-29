@@ -102,6 +102,7 @@ export function buildRegisterVersionPayload(
   const skills = Array.from(new Set(v.skills.map((s) => s.trim()).filter(Boolean)));
   if (skills.length > 12) return { ok: false, error: 'skills 最多绑定 12 个' };
   if (skills.length > 0) body['skills'] = skills;
+  if (v.tools_mode === 'custom') body['tools'] = Array.from(new Set(v.tools));
   if (v.persona_overlay.trim()) body['persona_overlay'] = v.persona_overlay.trim();
   if (v.reasoning_style.trim()) body['reasoning_style'] = v.reasoning_style.trim();
   if (v.model_tier.trim()) body['model_tier'] = v.model_tier.trim();

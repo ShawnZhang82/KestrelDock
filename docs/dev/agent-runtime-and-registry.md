@@ -47,6 +47,14 @@
 1. **静态声明（角色/Worker 侧）**：声明所需逻辑能力（`reasoning` / `fast_coding` / `vision` / `tool_only`）、允许工具集、沙箱级别、输出 Schema。
 2. **动态画像（运行时侧）**：结合 `worker-health.ts` 的三层就绪状态（`Node` / `Tool` / `Worker`）以及 `agent-quality-metrics.ts` 的近期质量分数，生成实时可路由的 `AgentCatalogEntryView`。
 
+### 2.1.1 基础配置与拟人化配置分离（`nickname`/`avatar` 身份层与 `tools` 上限）
+
+- **展示身份层（不进 SemVer release）**：`nickname`（≤32 字，禁控制字符）与 `avatar`（`preset:<id>`、`http(s)` URL、短 Emoji，禁止 `<`/`>` 与控制字符）存储于 `agent-overlays.yaml` 的对应条目；`local_registry` Agent 也仅允许这两键写入 overlay（`upsertAgentOverlay` 对 local 拒绝运行键与 `hidden`）。纯身份覆盖不计入 `hasLocalOverride`（含 `general-assistant`/`ops-assistant` 分支），绝不翻转 `independent` 分支、不改写 `agents.yaml`、不清空 `rollout`。`AgentRegistryEntry` 与 `GET /api/agents*` 平铺输出 `nickname`、`avatar`、`display_name` 与 `name`（`display_name = nickname || (assistant ? description || id : id)`）。
+- **内置工具 `tools` 三态**：`AgentDefinition.tools` 为可选字符串数组（≤64）。缺省（`undefined`）保持 legacy 合并行为；显式数组（含 `[]` 显式全禁）指定最终内置工具集并忽略 `extra_tools`；PATCH/overlay 传 `null` 恢复缺省。写工具上限与 `workspace-tools.ts` 实际拦截对齐：`write`/`edit` 需 `write_access` 为 `workspace_direct`/`isolated_worktree`，`office_create_*` 需非 `none` 的 `write_access`。
+- **双模式运行时合成**：`resolveEffectiveAgentRuntime` 的 `strictCapabilityCeiling` 默认 `false`（严格 legacy 分支：独立助手技能 `required_tools` 可自动并入工具集、独立 MCP 直通原逻辑），保证未编辑的存量配置升级后零漂移且 `reload()` 不丢 Agent；保存/注册/新版本预检传 `true`（技能 `required_tools` 必须 ⊆ 最终工具集、自定义 MCP 必须 ⊆ Role `mcp_tools` 白名单），对未在本次修改的存量超上限字段通过 `relaxedFields` 容错（只记 warning 不阻塞无关修改）。
+- **人设局部更新接口**：`PATCH /api/agents/:id/persona` 仅接受 `nickname`、`avatar`、`description` 以及 `soul`、`persona_overlay`、`skills`、`tools`、`extra_tools`、`mcp_tools`、`reasoning_style`、`focus_bias` 字段（`model_tier` 属基础配置，仅由基础 PUT 提交，persona PATCH 不接收）。先在内存合并候选定义并完成 strict 预检，全部通过后再一次性落盘 overlays/catalogs；`local_registry` 原地更新当前激活 release 并保留 `rollout`、`active_version`、`owner`。`GET /api/agents/:id` 额外返回 `tools` 原始三态与 `effective`（`buildAgentEffectivePreview`）只读预览。
+- **会话与远端一致性**：单聊 assistant 气泡 `senderLabel` 写入 `display_name` 并在 `metadata` 记录 `agentId`/`senderAvatar`（后台 pending 回写保留 metadata），群聊气泡 `metadata` 写入成员 `agentId` 使前端可解析最新头像并保留群内称谓；远端派发在 `overlaySections` 最前部注入自定义 `soul`（`## Agent Soul`，≤12000 字），工具与沙箱仍由目标节点本地 Role 策略执行。
+
 ### 2.2 Agent 路由打分与质量反馈闭环
 
 `agent-routing.ts` 与 `agent-quality-metrics.ts` 形成闭环：

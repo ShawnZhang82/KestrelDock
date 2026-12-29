@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+const ROOT = process.cwd();
+const readWeb = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+test('AgentConfigForm splits persona and basic sections with strict field separation', () => {
+  const persona = readWeb('web/src/features/agents/PersonaConfigSection.tsx');
+  const basic = readWeb('web/src/features/agents/BasicConfigSection.tsx');
+  const container = readWeb('web/src/features/agents/AgentConfigForm.tsx');
+
+  for (const needle of ['nickname', 'avatar', 'soul', 'persona_overlay', 'skills', 'tools_mode', 'mcp_tools_mode', 'AgentAvatar']) {
+    assert.ok(persona.includes(needle), `Persona section should include ${needle}`);
+  }
+  assert.equal(persona.includes('permission_profile'), false, 'Persona section must not render permission_profile');
+  assert.equal(persona.includes('model_backend'), false, 'Persona section must not render model_backend');
+  assert.equal(persona.includes('extra_tools'), false, 'Persona section uses tools instead of legacy extra_tools checkboxes');
+
+  for (const needle of ['permission_profile', 'data_policy', 'model_backend']) {
+    assert.ok(basic.includes(needle), `Basic section should include ${needle}`);
+  }
+  assert.equal(basic.includes('persona_overlay'), false, 'Basic section must not render persona_overlay');
+  assert.equal(basic.includes('v.soul'), false, 'Basic section must not render soul editor');
+
+  assert.ok(container.includes("'persona' | 'basic' | 'versions'"));
+  assert.ok(container.includes('data-agent-inner-tab="persona"'));
+  assert.ok(container.includes('data-agent-inner-tab="basic"'));
+  assert.ok(container.includes('onSubmit(next, scope)'));
+
+  const allThree = `${container}\n${basic}\n${persona}`;
+  for (const marker of [
+    'data-permission-profile-card',
+    'data-field="model-backend"',
+    'data-field="mcp-tools-mode"',
+    'data-subagent-policy',
+    'data-extra-tool',
+  ]) {
+    assert.ok(allThree.includes(marker), `combined form should preserve ${marker}`);
+  }
+});
+
+test('three consumers use buildAgentSaveRequest dispatch via shared save flow', () => {
+  const quick = readWeb('web/src/features/chat/QuickAgentModal.tsx');
+  const assistants = readWeb('web/src/features/agents/AssistantsPanel.tsx');
+  const subagents = readWeb('web/src/features/agents/SubagentsPanel.tsx');
+  for (const [name, src] of [['QuickAgentModal', quick], ['AssistantsPanel', assistants], ['SubagentsPanel', subagents]] as const) {
+    assert.ok(src.includes('buildAgentSaveRequest'), `${name} uses buildAgentSaveRequest`);
+    assert.ok(src.includes('updateAgentPersona'), `${name} can call updateAgentPersona`);
+  }
+});
+
+test('basic tab footer warns that saving resets rollout on local agents', () => {
+  const container = readWeb('web/src/features/agents/AgentConfigForm.tsx');
+  assert.ok(container.includes('并清空灰度 rollout 策略'), 'basic footer explicitly warns about clearing rollout policy');
+});

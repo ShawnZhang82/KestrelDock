@@ -18,7 +18,11 @@ export interface AgentFormSubmitValues {
   compatibility_architectures: string;
   soul: string;
   persona_overlay: string;
+  nickname: string;
+  avatar: string;
   skills: string[];
+  tools: string[];
+  tools_mode: 'inherit' | 'custom';
   mcp_tools: Array<{ server: string; allow: string[] }>;
   mcp_tools_mode?: 'inherit' | 'custom' | 'none';
   memory_namespace: string;
@@ -69,7 +73,11 @@ export function agentDetailToFormValues(
     compatibility_architectures: (detail.compatibility?.architectures ?? []).join(', '),
     soul: detail.soul ?? (detail.id === 'general-assistant' || detail.id === 'ops-assistant' ? (detail.effective_soul ?? '') : ''),
     persona_overlay: detail.persona_overlay ?? '',
+    nickname: detail.nickname ?? '',
+    avatar: detail.avatar ?? '',
     skills: Array.isArray(detail.skills) ? [...detail.skills] : [],
+    tools: Array.isArray(detail.tools) ? [...detail.tools] : [],
+    tools_mode: Array.isArray(detail.tools) ? 'custom' : 'inherit',
     mcp_tools: Array.isArray(detail.mcp_tools)
       ? detail.mcp_tools.map((m) => ({ server: m.server, allow: [...m.allow] }))
       : [],
@@ -93,10 +101,7 @@ export function agentDetailToFormValues(
   };
 }
 
-export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean): Record<string, unknown> {
-  const architectures = Array.from(
-    new Set(v.compatibility_architectures.split(',').map((s) => s.trim()).filter(Boolean)),
-  );
+function validateBasicModelAndTurns(v: AgentFormSubmitValues): { mb: string; mi: string } {
   const mb = (v.model_backend ?? '').trim();
   const mi = (v.model_id ?? '').trim();
   if (Boolean(mb) !== Boolean(mi)) {
@@ -107,9 +112,16 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
       throw new Error('max_turns 必须为 1–40 的整数');
     }
   }
+  return { mb, mi };
+}
+
+export function basicValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean): Record<string, unknown> {
+  const architectures = Array.from(
+    new Set(v.compatibility_architectures.split(',').map((s) => s.trim()).filter(Boolean)),
+  );
+  const { mb, mi } = validateBasicModelAndTurns(v);
   const body: Record<string, unknown> = {
     role: v.role,
-    description: v.description,
     enabled: v.enabled,
     chat_exposure: v.chat_exposure,
     version: v.version.trim() || '1.0.0',
@@ -118,31 +130,19 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
       ...(v.compatibility_platforms.length ? { platforms: v.compatibility_platforms } : {}),
       ...(architectures.length ? { architectures } : {}),
     },
-    mcp_tools: v.mcp_tools,
-    skills: v.skills,
     memory_namespace: v.memory_namespace.trim(),
     data_policy: v.data_policy,
     permission_profile: v.permission_profile === 'inherit' ? null : v.permission_profile,
-    extra_tools: Array.isArray(v.extra_tools) ? [...v.extra_tools] : [],
     max_turns: v.max_turns !== '' && v.max_turns !== undefined ? v.max_turns : null,
     subagent_policy: v.subagent_policy,
     delegation_enabled: v.delegation_enabled,
     allowed_workflows: v.allowed_workflows,
-    focus_bias: v.focus_bias,
+    model_tier: v.model_tier || null,
   };
-  const soul = v.soul.trim();
-  if (soul) body['soul'] = soul;
-  else if (isEdit) body['soul'] = null;
-  if (v.persona_overlay.trim()) body['persona_overlay'] = v.persona_overlay.trim();
-  else if (isEdit) body['persona_overlay'] = '';
   if (v.preferred_worker.trim()) body['preferred_worker'] = v.preferred_worker.trim();
   else if (isEdit) body['preferred_worker'] = '';
   if (v.network_scope) body['network_scope'] = v.network_scope;
   else if (isEdit) body['network_scope'] = null;
-  if (v.reasoning_style) body['reasoning_style'] = v.reasoning_style;
-  else if (isEdit) body['reasoning_style'] = null;
-  if (v.model_tier) body['model_tier'] = v.model_tier;
-  else if (isEdit) body['model_tier'] = null;
   if (Array.isArray(v.allowed_subagents)) body['allowed_subagents'] = v.allowed_subagents;
   else if (isEdit) body['allowed_subagents'] = null;
   if (mb && mi) {
@@ -152,7 +152,76 @@ export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean
     body['model_backend'] = null;
     body['model_id'] = null;
   }
+  return body;
+}
+
+export function personaValuesToPatchBody(v: AgentFormSubmitValues): Record<string, unknown> {
+  const mcpTools = v.mcp_tools
+    .map((m) => ({
+      server: m.server.trim(),
+      allow: Array.from(new Set(m.allow.map((a) => a.trim()).filter(Boolean))),
+    }))
+    .filter((m) => m.server && m.allow.length > 0);
+  if (v.mcp_tools_mode === 'custom' && mcpTools.length === 0) {
+    throw new Error('自定义 MCP 模式下至少配置一个有效 Server；如需禁用全部请选择 none，如需跟随 Role 请选择 inherit');
+  }
+  const body: Record<string, unknown> = {
+    nickname: v.nickname.trim() || null,
+    avatar: v.avatar.trim() || null,
+    description: v.description.trim(),
+    soul: v.soul.trim() ? v.soul.trim() : null,
+    persona_overlay: v.persona_overlay.trim() ? v.persona_overlay.trim() : null,
+    skills: Array.from(new Set(v.skills.map((s) => s.trim()).filter(Boolean))),
+    tools: v.tools_mode === 'inherit' ? null : Array.from(new Set(v.tools)),
+    mcp_tools: v.mcp_tools_mode === 'inherit' ? null : v.mcp_tools_mode === 'none' ? [] : mcpTools,
+    reasoning_style: v.reasoning_style || null,
+    focus_bias: Array.from(new Set(v.focus_bias.map((s) => s.trim()).filter(Boolean))),
+  };
+  if (v.tools_mode === 'custom') {
+    body['extra_tools'] = [];
+  }
+  return body;
+}
+
+export function formValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolean): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    ...basicValuesToUpsertBody(v, isEdit),
+    description: v.description,
+    mcp_tools: v.mcp_tools,
+    skills: v.skills,
+    extra_tools: Array.isArray(v.extra_tools) ? [...v.extra_tools] : [],
+    focus_bias: v.focus_bias,
+  };
+  const soul = v.soul.trim();
+  if (soul) body['soul'] = soul;
+  else if (isEdit) body['soul'] = null;
+  if (v.persona_overlay.trim()) body['persona_overlay'] = v.persona_overlay.trim();
+  else if (isEdit) body['persona_overlay'] = '';
+  if (v.reasoning_style) body['reasoning_style'] = v.reasoning_style;
+  else if (isEdit) body['reasoning_style'] = null;
+  body['nickname'] = v.nickname.trim() || null;
+  body['avatar'] = v.avatar.trim() || null;
+  if (v.tools_mode === 'custom') body['tools'] = Array.from(new Set(v.tools));
+  else if (isEdit) body['tools'] = null;
   if (v.mcp_tools_mode === 'inherit') body['mcp_tools'] = null;
   else if (v.mcp_tools_mode === 'none') body['mcp_tools'] = [];
   return body;
+}
+
+export function buildAgentSaveRequest(
+  values: AgentFormSubmitValues,
+  scope: 'basic' | 'persona' | 'all',
+  isEdit: boolean,
+): { method: 'PUT' | 'PATCH'; body: Record<string, unknown> } {
+  if (scope === 'persona' && isEdit) {
+    return { method: 'PATCH', body: personaValuesToPatchBody(values) };
+  }
+  if (scope === 'basic' && isEdit) {
+    const body = basicValuesToUpsertBody(values, true);
+    if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
+    return { method: 'PUT', body };
+  }
+  const body = formValuesToUpsertBody(values, isEdit);
+  if (!values.memory_namespace.trim()) body['memory_namespace'] = `agent:${values.id}`;
+  return { method: 'PUT', body };
 }

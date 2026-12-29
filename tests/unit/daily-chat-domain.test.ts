@@ -56,19 +56,21 @@ test('chatAgentLabel uses friendly General Assistant and custom descriptions', (
 test('chatAgentCompactLabel produces short dropdown labels instead of long descriptions', () => {
   const { chatAgentCompactLabel } = loadPureTsModule('web/src/lib/domain-normalizers.ts');
   assert.equal(chatAgentCompactLabel({ id: 'general-assistant', description: '通用助手（日常对话）' }), '通用助手');
-  assert.equal(
-    chatAgentCompactLabel({ id: 'kimi_code_assistant', description: '直接调用本机 kimi_code ACP Worker 回复的对话助手' }),
-    'kimi_code_assistant',
-  );
+  const treeCompact = chatAgentCompactLabel({ id: 'kimi_code_assistant', description: '直接调用本机 kimi_code ACP Worker 回复的对话助手' });
+  assert.notEqual(treeCompact, 'kimi_code_assistant', 'tree shows friendly display label rather than raw ID');
+  assert.ok(treeCompact.length <= 24);
+  assert.equal(chatAgentCompactLabel({ id: 'kimi_code_assistant', nickname: '小K', description: '长描述' }), '小K');
   assert.equal(chatAgentCompactLabel({ id: 'my_helper', name: '小K' }), '小K');
   const longLabel = chatAgentCompactLabel({ id: 'x', name: '这是一个非常非常非常长的助手名称超过限制长度' });
   assert.ok(longLabel.length <= 24, `expected label <=24 chars, got ${longLabel}`);
 });
 
-test('OmniComposer agent dropdown uses compact label and width-constrained CSS class', () => {
+test('Agent selection uses left Agent tree while composer shows active agent compact label', () => {
   const composer = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/chat/OmniComposer.tsx'), 'utf8');
   assert.ok(composer.includes('chatAgentCompactLabel'));
-  assert.ok(composer.includes('composer-agent-select'));
+  assert.equal(composer.includes('composer-agent-select'), false, 'legacy composer dropdown replaced by AgentChatTree');
+  const tree = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/chat/AgentChatTree.tsx'), 'utf8');
+  assert.ok(tree.includes('data-tree-agent='));
   const css = fs.readFileSync(path.resolve(process.cwd(), 'web/src/styles/shell.css'), 'utf8');
-  assert.match(css, /\.composer-agent-select\s*\{[^}]*max-inline-size:/);
+  assert.match(css, /\.tree-node-main\s*\{/);
 });

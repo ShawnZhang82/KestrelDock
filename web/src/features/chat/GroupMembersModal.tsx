@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type AgentSummary, type RoleGroupSummary, type WorkerSummary } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
+import { defaultGroupMemberLabel } from '../../lib/domain-normalizers';
 import { groupPolicyLabel, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
 
 interface GroupMembersModalProps {
@@ -49,7 +50,7 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
       setError(zh ? '暂无可添加的 Agent，请先在智能体页创建。' : 'No agents available.');
       return;
     }
-    const baseLabel = a.id.split(/[:/]/).pop() || a.id;
+    const baseLabel = defaultGroupMemberLabel(a, zh);
     let label = baseLabel;
     let n = 2;
     while (members.some((m) => m.label === label)) label = `${baseLabel}${n++}`;

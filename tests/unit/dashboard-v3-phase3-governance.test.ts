@@ -52,7 +52,9 @@ test('permission profile pure model, form payload roundtrip and simplified permi
   assert.equal(formValuesToUpsertBody(resetVals, true)['permission_profile'], null);
 
   const root = process.cwd();
-  const agentForm = fs.readFileSync(path.join(root, 'web/src/features/agents/AgentConfigForm.tsx'), 'utf8');
+  const agentForm = ['AgentConfigForm.tsx', 'BasicConfigSection.tsx', 'PersonaConfigSection.tsx']
+    .map((f) => fs.readFileSync(path.join(root, 'web/src/features/agents', f), 'utf8'))
+    .join('\n');
   assert.ok(agentForm.includes('data-permission-profile-card'));
   assert.ok(agentForm.includes('defaultSubagentPolicyForProfile(p)'));
   const rolesPanel = fs.readFileSync(path.join(root, 'web/src/features/agents/RolesPanel.tsx'), 'utf8');
@@ -84,7 +86,9 @@ test('Dashboard modal error slots, unified ConfirmDialog, group lead preview and
   const pagBar = fs.readFileSync(path.join(root, 'web/src/components/PaginationBar.tsx'), 'utf8');
   assert.ok(pagBar.includes('totalPages > 1 &&') && pagBar.includes('共 0 条'));
 
-  const agentForm = fs.readFileSync(path.join(root, 'web/src/features/agents/AgentConfigForm.tsx'), 'utf8');
+  const agentForm = ['AgentConfigForm.tsx', 'BasicConfigSection.tsx', 'PersonaConfigSection.tsx']
+    .map((f) => fs.readFileSync(path.join(root, 'web/src/features/agents', f), 'utf8'))
+    .join('\n');
   assert.ok(agentForm.includes("subagent_policy: mode === 'assistant' ? 'auto_review' : 'auto_all'"));
 
   const appSrc = fs.readFileSync(path.join(root, 'web/src/App.tsx'), 'utf8');

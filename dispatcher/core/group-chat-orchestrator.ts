@@ -250,6 +250,9 @@ export class GroupChatOrchestrator {
     extra: Record<string, unknown> = {},
     tenantId?: string | null,
   ): void {
+    const memberAgentId = memberKey
+      ? this.deps.stateStore.getGroupConfig(threadId).members.find((m) => m.memberKey === memberKey)?.agentId
+      : undefined;
     this.deps.stateStore.appendChatMessage({
       threadId,
       targetKind: 'team',
@@ -261,6 +264,7 @@ export class GroupChatOrchestrator {
         groupTurnId: turnId,
         speakerKind,
         speakerMemberId: memberKey,
+        ...(memberAgentId ? { agentId: memberAgentId } : {}),
         stage,
         ...extra,
       },

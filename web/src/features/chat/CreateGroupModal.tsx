@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'preact/hooks';
 import { api, type AgentSummary } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
-import { agentDisplayName, isAgentOptionAvailable } from '../../lib/domain-normalizers';
+import { agentDisplayName, defaultGroupMemberLabel, isAgentOptionAvailable } from '../../lib/domain-normalizers';
 import { groupMemberColor, groupPolicyLabel, type GroupResponsePolicyValue } from './group-chat-model';
 
 interface DraftGroupMember {
@@ -43,7 +43,7 @@ export function CreateGroupModal({ zh, agents, onClose, onCreated }: CreateGroup
       memberKey: `gm_${Date.now().toString(36)}_0`,
       agentId: def.id,
       roleId: def.role || 'general/researcher',
-      label: def.id === 'general-assistant' ? (zh ? '通用助手' : 'Assistant') : (def.name || def.id.split(/[:/]/).pop() || def.id),
+      label: defaultGroupMemberLabel(def, zh),
       responsibility: zh ? '需求拆解与汇总' : 'Coordination & synthesis',
       isCoordinator: true,
     }];
@@ -55,7 +55,7 @@ export function CreateGroupModal({ zh, agents, onClose, onCreated }: CreateGroup
     const q = agentFilter.trim().toLowerCase();
     if (!q) return availableAgents;
     return availableAgents.filter((a) =>
-      `${a.id} ${a.name ?? ''} ${a.description ?? ''} ${a.role ?? ''}`.toLowerCase().includes(q),
+      `${a.id} ${a.nickname ?? ''} ${a.display_name ?? ''} ${a.name ?? ''} ${a.description ?? ''} ${a.role ?? ''}`.toLowerCase().includes(q),
     );
   }, [availableAgents, agentFilter]);
 
@@ -64,11 +64,7 @@ export function CreateGroupModal({ zh, agents, onClose, onCreated }: CreateGroup
       setError(zh ? '群聊最多支持 8 位成员' : 'Up to 8 members per group');
       return;
     }
-    const baseLabel = agent.id === 'general-assistant'
-      ? (zh ? '通用助手' : 'Assistant')
-      : agent.id === 'ops-assistant'
-        ? (zh ? '运维管家' : 'Ops')
-        : (agent.name || agent.id.split(/[:/]/).pop() || agent.id);
+    const baseLabel = defaultGroupMemberLabel(agent, zh);
     let label = baseLabel;
     let n = 2;
     while (members.some((m) => m.label === label)) label = `${baseLabel}${n++}`;

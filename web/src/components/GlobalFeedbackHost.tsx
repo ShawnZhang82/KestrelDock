@@ -4,6 +4,8 @@ import { ConfirmDialog } from './ConfirmDialog';
 export interface ConfirmRequestOptions {
   title?: string;
   message: string;
+  danger?: boolean;
+  confirmLabel?: string;
   confirmText?: string;
   cancelText?: string;
   testId?: string;
@@ -55,7 +57,8 @@ export function dismissToast(id: string): void {
  * Unified async confirmation dialog backed by <ConfirmDialog /> (replaces native window.confirm).
  */
 export function confirmAction(opts: ConfirmRequestOptions | string): Promise<boolean> {
-  const options: ConfirmRequestOptions = typeof opts === 'string' ? { message: opts } : opts;
+  const options: ConfirmRequestOptions =
+    typeof opts === 'string' ? { message: opts } : { ...opts, confirmText: opts.confirmText ?? opts.confirmLabel };
   if (!confirmListener) {
     return Promise.resolve(false);
   }
