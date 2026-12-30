@@ -51,4 +51,8 @@ test('composer, submit payload, API type and bubble wire reasoning depth selecto
   const stage = fs.readFileSync('web/src/components/ConversationStage.tsx', 'utf8');
   assert.match(stage, /reasoningModeBadgeLabel/);
   assert.match(stage, /data-reasoning-badge/);
+
+  const css = fs.readFileSync('web/src/styles/shell.css', 'utf8');
+  assert.match(css, /\.composer-selectors\s*\{[^}]*min-width:\s*0/, 'composer-selectors must be allowed to shrink');
+  assert.match(css, /\.composer-toolbar\s*>\s*button\s*\{[^}]*margin-left:\s*auto/, 'toolbar action buttons must align right when wrapping');
 });

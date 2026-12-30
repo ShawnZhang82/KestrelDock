@@ -470,7 +470,7 @@ describe('P22.1–P22.2 ResilientBackendRouter: multi-key pools, fallback chains
       assert.equal(macCfg.capabilityBindings['coding_fast']?.max_output_tokens, 4096);
       assert.equal(macCfg.capabilityBindings['coding_deep']?.max_output_tokens, 16384);
       assert.equal(macCfg.capabilityBindings['coding_deep']?.thinking_budget, 4096);
-      assert.equal(macCfg.capabilityBindings['general_research']?.max_output_tokens, 16384);
+      assert.equal(macCfg.capabilityBindings['general_research']?.max_output_tokens, 32768);
       assert.equal(macCfg.capabilityBindings['vision_inspect']?.max_output_tokens, 4096);
 
       const vllmCfg = loadConfig({ profileName: 'linux-nvidia-vllm' });

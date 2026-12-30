@@ -71,6 +71,7 @@ test('custom-soul assistant with delegation receives universal file card and pro
   assert.ok(!sys.includes(GENERAL_ASSISTANT_DEFAULT_SOUL), 'test must exercise non-旺财 custom soul path');
   assert.match(sys, /propose_file_write/);
   assert.match(sys, /tool_runner.*zero-model|zero-model.*tool_runner/i);
+  assert.match(sys, /Keep reasoning focused and concise/);
   assert.match(sys, /in backticks/i);
   assert.match(sys, /file cards/i);
 });

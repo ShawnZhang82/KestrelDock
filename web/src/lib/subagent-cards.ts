@@ -151,6 +151,15 @@ export function isSingleChoiceProposal(p: { selectionMode?: string }): boolean {
   return p.selectionMode === 'single';
 }
 
+export function visibleSubagentProposalItems<T extends { itemId: string; runId: string | null }>(
+  p: { status: string; decision: string | null; selectionMode?: string; items: readonly T[] },
+): T[] {
+  if (isSingleChoiceProposal(p) && p.status !== 'pending' && p.decision === 'approve') {
+    return p.items.filter((it) => Boolean(it.runId));
+  }
+  return [...p.items];
+}
+
 export function defaultSingleChoiceItemId(items: ReadonlyArray<{ itemId: string }>): string {
   return items[0]?.itemId ?? '';
 }

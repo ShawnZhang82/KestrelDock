@@ -501,7 +501,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
       '- When delivering files written into the workspace in your reply, always mention each target file\'s workspace-relative path in backticks (e.g. `match3.html`) so the UI can attach clickable file cards for browser preview and download.',
       ...(ctx.delegation?.proposeFileWrite
         ? [
-            '- For creating or generating files (HTML, scripts, code, configs) in the workspace, always prefer `propose_file_write` with top-level `path`, complete `content`, and `brief` so the user can choose an execution channel. `tool_runner` is a zero-model executor (it never reads `task` to write code), so never call `delegate_subtask` with partial `tool_args` for it.',
+            '- For creating or generating files (HTML, scripts, code, configs) in the workspace, always prefer `propose_file_write` with top-level `path`, complete `content`, and `brief` so the user can choose an execution channel. `tool_runner` is a zero-model executor (it never reads `task` to write code), so never call `delegate_subtask` with partial `tool_args` for it. Keep reasoning focused and concise so the complete file fits within the output budget.',
           ]
         : []),
     ].join('\n');

@@ -8,6 +8,7 @@ import {
   subagentChannelBadgeLabel,
   subagentProposalStatusLabel,
   subagentRunStatusLabel,
+  visibleSubagentProposalItems,
 } from '../../lib/subagent-cards';
 
 interface SubagentProposalCardProps {
@@ -30,6 +31,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
     : defaultSingleChoiceItemId(proposal.items);
   const isPending = proposal.status === 'pending';
   const isRunning = proposal.status === 'running';
+  const visibleItems = visibleSubagentProposalItems(proposal);
   const checkedIds = proposal.items.filter((it) => !uncheckedIds[it.itemId]).map((it) => it.itemId);
 
   const statusTone = proposal.status === 'completed' ? 'ok' : proposal.status === 'failed' ? 'err' : isRunning || isPending ? 'warn' : undefined;
@@ -42,7 +44,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
           {isSingle ? (zh ? '选择文件执行方式' : 'Choose File Execution') : (zh ? '子代理执行方案' : 'Subagent Plan')} · {subagentProposalStatusLabel(proposal.status, lang)}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{proposal.items.length}</span>
+          <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{visibleItems.length}</span>
           {isPending && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }} data-subagent-actions-top="true">
               {!isSingle && (
@@ -120,7 +122,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
       )}
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-        {proposal.items.map((it) => {
+        {visibleItems.map((it) => {
           const runState = it.run_status ?? (isRunning && proposal.decision !== 'inline' ? 'queued' : undefined);
           const isExpanded = Boolean(expandedIds[it.itemId]);
           const briefExpanded = Boolean(expandedBriefs[it.itemId]);
