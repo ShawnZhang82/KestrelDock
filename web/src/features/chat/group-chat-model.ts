@@ -8,6 +8,8 @@ export interface GroupMemberView {
   label: string;
   responsibility: string | null;
   workerRef: string | null;
+  nodeId?: string | null;
+  remoteAgentId?: string | null;
   isCoordinator: boolean;
   sortOrder?: number;
 }

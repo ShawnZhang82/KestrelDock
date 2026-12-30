@@ -326,6 +326,19 @@ export function BasicConfigSection({
         <div class="field-stack" style={{ marginTop: '12px', gap: '12px' }}>
           <div class="agent-form-grid">
             <label class="field-group">
+              <span class="field-label">{zh ? '联邦发现与跨节点调用' : 'Federation discovery & remote invoke'}</span>
+              <select class="field-select" data-agent-federation-exposure value={v.federation_exposure ?? 'off'} onChange={(e) => patch({ federation_exposure: (e.currentTarget as HTMLSelectElement).value as 'off' | 'metadata_only' | 'callable' })}>
+                <option value="off">{zh ? '不暴露给其他节点（默认，最严格）' : 'Off (default, private)'}</option>
+                <option value="metadata_only">{zh ? '仅可被其他节点发现（展示能力，不可远程调用）' : 'Discoverable only (no remote invoke)'}</option>
+                <option value="callable">{zh ? '允许被发现并可被远程调用' : 'Discoverable & callable remotely'}</option>
+              </select>
+              <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '开启后其他编排节点可发现并拉入群聊；执行时仍强制本机角色权限与审批规则' : 'Controls visibility and remote invocation in federated groups'}</span>
+            </label>
+            <label class="field-group">
+              <span class="field-label">{zh ? '跨节点调用并发上限' : 'Max concurrent cross-node calls'}</span>
+              <input class="field-input mono" type="number" min={1} max={32} disabled={(v.federation_exposure ?? 'off') !== 'callable'} value={v.federation_max_concurrent === '' || v.federation_max_concurrent === undefined ? '' : v.federation_max_concurrent} placeholder={zh ? '默认（跟随角色并发）' : 'Default (role limit)'} onInput={(e) => { const raw = (e.currentTarget as HTMLInputElement).value; patch({ federation_max_concurrent: raw === '' ? '' : Number(raw) }); }} />
+            </label>
+            <label class="field-group">
               <span class="field-label">{mode === 'subagent' ? (zh ? '绑定 Role 蓝图' : 'Bound Role blueprint') : (zh ? '底层运行基线 Role' : 'Baseline Role')}</span>
               <select class="field-select" value={v.role} disabled={Boolean(lockRole) || sysOverlay} onChange={(e) => patch({ role: (e.currentTarget as HTMLSelectElement).value })}>
                 {roleOptions.map((r) => <option key={r.id} value={r.id}>{r.id}</option>)}

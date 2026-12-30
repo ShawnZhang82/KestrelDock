@@ -40,6 +40,20 @@ export type GroupResponsePolicy = 'smart_host' | 'all_discuss' | 'coordinator_on
 export type GroupTurnStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
 export type GroupTurnMode = 'direct_mentions' | 'host_plan' | 'coordinator_loop' | 'all_discuss' | 'coordinator_only';
 
+export function normalizeGroupMemberNodeId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim();
+  if (!v) return null;
+  if (v === 'auto' || v === 'local') return v;
+  return /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,62}$/.test(v) ? v : null;
+}
+
+export function normalizeRemoteTargetAgentId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const v = raw.trim();
+  return /^[a-zA-Z][a-zA-Z0-9_.:-]{0,127}$/.test(v) ? v : null;
+}
+
 export interface GroupChatMemberRecord {
   threadId: string;
   memberKey: string;
@@ -48,6 +62,8 @@ export interface GroupChatMemberRecord {
   label: string;
   responsibility: string | null;
   workerRef: string | null;
+  nodeId: string | null;
+  remoteAgentId: string | null;
   isCoordinator: boolean;
   sortOrder: number;
 }
@@ -684,6 +700,8 @@ export class TeamRepository {
       label: String(row['label']),
       responsibility: typeof row['responsibility'] === 'string' ? row['responsibility'] : null,
       workerRef: typeof row['worker_ref'] === 'string' ? row['worker_ref'] : null,
+      nodeId: typeof row['node_id'] === 'string' && row['node_id'] ? row['node_id'] : null,
+      remoteAgentId: typeof row['remote_agent_id'] === 'string' && row['remote_agent_id'] ? row['remote_agent_id'] : null,
       isCoordinator: Number(row['is_coordinator'] ?? 0) === 1,
       sortOrder: Number(row['sort_order'] ?? 0),
     };
@@ -706,6 +724,8 @@ export class TeamRepository {
         label: string;
         responsibility?: string | null;
         workerRef?: string | null;
+        nodeId?: string | null;
+        remoteAgentId?: string | null;
         isCoordinator?: boolean;
       }>;
       policy?: GroupResponsePolicy;
@@ -737,6 +757,8 @@ export class TeamRepository {
         label,
         responsibility: m.responsibility ? m.responsibility.trim().slice(0, 300) : null,
         workerRef: m.workerRef ? m.workerRef.trim() : null,
+        nodeId: normalizeGroupMemberNodeId(m.nodeId),
+        remoteAgentId: normalizeRemoteTargetAgentId(m.remoteAgentId),
         isCoordinator: i === coordIdx,
         sortOrder: i,
       };
@@ -747,11 +769,11 @@ export class TeamRepository {
       this.db.prepare('DELETE FROM agent_chat_group_members WHERE thread_id = ?').run(threadId);
       const stmt = this.db.prepare(
         `INSERT INTO agent_chat_group_members
-         (thread_id, member_key, agent_id, role_id, label, responsibility, worker_ref, is_coordinator, sort_order, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (thread_id, member_key, agent_id, role_id, label, responsibility, worker_ref, node_id, remote_agent_id, is_coordinator, sort_order, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const m of clean) {
-        stmt.run(m.threadId, m.memberKey, m.agentId, m.roleId, m.label, m.responsibility, m.workerRef, m.isCoordinator ? 1 : 0, m.sortOrder, now);
+        stmt.run(m.threadId, m.memberKey, m.agentId, m.roleId, m.label, m.responsibility, m.workerRef, m.nodeId, m.remoteAgentId, m.isCoordinator ? 1 : 0, m.sortOrder, now);
       }
       this.db.exec('COMMIT');
     } catch (err) {

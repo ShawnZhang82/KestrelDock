@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { TaskStatus } from '../../core/types.js';
 import { HttpRequestError, readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
 import { getWorkspaceFileResponseHeaders, resolveSafeWorkspaceFileForDelivery } from '../../core/chat-file-attachments.js';
+import { parseFederatedRunId } from '../../core/node-federation.js';
 
 export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, url, pathname, apiPrincipal, dispatcher, auth, sse } = ctx;
@@ -174,6 +175,28 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   const wsFileDlMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/workspace-file\/download$/);
   if (method === 'GET' && wsFileDlMatch?.[1]) {
     const runId = safeDecodePathSegment(wsFileDlMatch[1]);
+    const fedWs = parseFederatedRunId(runId);
+    if (fedWs) {
+      try {
+        const remoteTask = await dispatcher.getTaskAsync(runId);
+        if (!remoteTask || (apiPrincipal && !apiPrincipal.platformWide && (!apiPrincipal.tenantId || remoteTask.audit_context?.tenantId !== apiPrincipal.tenantId))) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return true;
+        }
+        const fetched = await dispatcher.nodeFederation.fetchRemoteTaskFile({
+          nodeId: fedWs.nodeId,
+          remoteRunId: fedWs.remoteRunId,
+          kind: 'workspace',
+          path: url.searchParams.get('path') ?? '',
+          inline: url.searchParams.get('inline') === '1',
+        });
+        res.writeHead(200, { ...fetched.headers, 'Content-Length': String(fetched.body.byteLength) });
+        res.end(fetched.body);
+      } catch {
+        sendJson(res, 404, { error: { code: 'not_found', message: 'Remote file not found' } });
+      }
+      return true;
+    }
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
@@ -219,6 +242,34 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   const artDlMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)\/download$/);
   if (method === 'GET' && artDlMatch?.[1] && artDlMatch[2]) {
     const runId = safeDecodePathSegment(artDlMatch[1]);
+    const fedArt = parseFederatedRunId(runId);
+    if (fedArt) {
+      const name = path.basename(safeDecodePathSegment(artDlMatch[2]));
+      try {
+        const remoteTask = await dispatcher.getTaskAsync(runId);
+        if (!remoteTask || (apiPrincipal && !apiPrincipal.platformWide && (!apiPrincipal.tenantId || remoteTask.audit_context?.tenantId !== apiPrincipal.tenantId))) {
+          sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+          return true;
+        }
+        const inline = url.searchParams.get('inline') === '1';
+        const fetched = await dispatcher.nodeFederation.fetchRemoteTaskFile({
+          nodeId: fedArt.nodeId,
+          remoteRunId: fedArt.remoteRunId,
+          kind: 'artifact',
+          name,
+          inline: url.searchParams.get('inline') === '1',
+        });
+        const headers = { ...fetched.headers, 'Content-Length': String(fetched.body.byteLength) };
+        if (inline && (name.endsWith('.html') || name.endsWith('.htm'))) {
+          Object.assign(headers, getWorkspaceFileResponseHeaders(name, true), { 'Content-Length': String(fetched.body.byteLength) });
+        }
+        res.writeHead(200, headers);
+        res.end(fetched.body);
+      } catch {
+        sendJson(res, 404, { error: { code: 'artifact_not_found', message: 'Remote artifact not found' } });
+      }
+      return true;
+    }
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;

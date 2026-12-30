@@ -18,6 +18,7 @@ import type { KestrelDockDispatcher } from './dispatcher.js';
 import { createKestrelDockMcpServer } from './mcp-server.js';
 import type { NodeFederationInfo } from './types.js';
 import { RunAssetRegistry } from './run-asset-registry.js';
+import { getWorkspaceFileResponseHeaders, resolveSafeWorkspaceFileForDelivery } from './chat-file-attachments.js';
 import { verifyFederationPrincipalAssertion } from './federation-principal.js';
 import { verifyFederationCapabilityEnvelope } from './federation-capability-envelope.js';
 import {
@@ -1553,6 +1554,14 @@ export class KestrelDockRemoteServer {
       resource_profile: status.resource_profile,
       worker_health: status.worker_health,
       capability_snapshot: await this.dispatcher.getNodeCapabilitySnapshot(status),
+      agent_directory_summary: (() => {
+        const dir = this.dispatcher.getLocalFederationAgentDirectory();
+        return {
+          count: dir.entries.length,
+          callable_count: dir.entries.filter((e) => e.federationExposure === 'callable').length,
+          digest: dir.digest,
+        };
+      })(),
       pressure_level: status.scheduler.pressureLevel,
       active_model_workers: status.scheduler.activeModel,
       effective_model_limit: status.scheduler.effectiveModelLimit,
@@ -2221,6 +2230,84 @@ export class KestrelDockRemoteServer {
       }
 
       // 8. Authenticated Streamable HTTP MCP Endpoints (`/mcp` and hard read-only `/mcp/ro`)
+      // P50.2: Authenticated Agent capability directory endpoint with optional if_digest ETag short-circuit.
+      if (pathname === '/federation/agent-directory' && method === 'GET') {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+        const q = new URL(req.url || '/', 'http://127.0.0.1').searchParams;
+        const ifDigest = (q.get('if_digest') || '').trim();
+        const dir = this.dispatcher.getLocalFederationAgentDirectory();
+        if (ifDigest && ifDigest === dir.digest) {
+          sendJson(res, 200, { schemaVersion: 1, nodeId: dir.nodeId, notModified: true, digest: dir.digest, entries: [] });
+          return;
+        }
+        sendJson(res, 200, { ...dir, notModified: false });
+        return;
+      }
+
+      // Authenticated remote task file stream (workspace files or run artifacts) for Hub chat proxy.
+      if (pathname === '/federation/task-file' && method === 'GET') {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+        const q = new URL(req.url || '/', 'http://127.0.0.1').searchParams;
+        const runId = (q.get('run_id') || '').trim();
+        const kind = q.get('kind') === 'artifact' ? 'artifact' : 'workspace';
+        const taskRow = runId ? this.dispatcher.stateStore.getTask(runId) : null;
+        if (!taskRow) {
+          sendJson(res, 404, { error: 'task_not_found' });
+          return;
+        }
+        const inline = q.get('inline') === '1';
+        if (kind === 'artifact') {
+          const rawName = q.get('name') || '';
+          const name = path.basename(rawName);
+          if (!name || name !== rawName || name === '.' || name === '..' || name.includes('\\')) {
+            sendJson(res, 400, { error: 'invalid_artifact_name' });
+            return;
+          }
+          const runDir = path.resolve(this.dispatcher.stateStore.getRunDir(runId));
+          const target = path.resolve(runDir, 'artifacts', name);
+          if (!target.startsWith(runDir + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+            sendJson(res, 404, { error: 'artifact_not_found' });
+            return;
+          }
+          const stat = fs.statSync(target);
+          if (stat.size > 50 * 1024 * 1024) {
+            sendJson(res, 413, { error: 'file_too_large' });
+            return;
+          }
+          const data = fs.readFileSync(target);
+          const headers = { ...getWorkspaceFileResponseHeaders(name, inline), 'Content-Length': String(data.byteLength) };
+          res.writeHead(200, headers);
+          res.end(data);
+          return;
+        }
+        const rawPath = q.get('path') || '';
+        const resolved = resolveSafeWorkspaceFileForDelivery([taskRow.sourceWorkspace], taskRow.sourceWorkspace, rawPath);
+        if (!resolved.ok) {
+          sendJson(res, resolved.code === 'not_found' ? 404 : 400, { error: resolved.code, message: resolved.message });
+          return;
+        }
+        const stat = fs.statSync(resolved.absPath);
+        if (stat.size > 50 * 1024 * 1024) {
+          sendJson(res, 413, { error: 'file_too_large' });
+          return;
+        }
+        const data = fs.readFileSync(resolved.absPath);
+        const headers = { ...getWorkspaceFileResponseHeaders(path.basename(resolved.relPath), inline), 'Content-Length': String(data.byteLength) };
+        res.writeHead(200, headers);
+        res.end(data);
+        return;
+      }
+
       // Authenticated binary Artifact stream for a federating Hub.
       if (pathname === '/federation/artifacts' && method === 'GET') {
         const auth = this.authenticate(req);
@@ -2412,7 +2499,7 @@ export class KestrelDockRemoteServer {
         const traceId = req.headers['x-kestreldock-trace-id'];
         const correlationId = req.headers['x-kestreldock-correlation-id'];
         const parentRunId = req.headers['x-kestreldock-parent-run-id'];
-        const originNodeId = req.headers['x-kestreldock-origin-node-id'] ?? req.headers['x-kestreldock-via'];
+        const originNodeId = delegatedPrincipal?.origin_node_id ?? req.headers['x-kestreldock-via'] ?? req.headers['x-kestreldock-origin-node-id'];
         const workflowId = req.headers['x-kestreldock-workflow-id'];
         const workflowNodeId = req.headers['x-kestreldock-workflow-node-id'];
         const agentId = req.headers['x-kestreldock-agent-id'];

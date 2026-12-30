@@ -1068,6 +1068,10 @@ export function buildMcpToolDefinitions(
             type: 'string',
             description: 'Optional Agent identity to pin; its canonical Role remains the sole source of execution permissions.',
           },
+          remote_target_agent_id: {
+            type: 'string',
+            description: 'Federated-only target Agent ID on this node (must be configured with federation_exposure="callable"); Hub injects this for cross-node Agent invocation.',
+          },
           agent_requirements: {
             type: 'object',
             additionalProperties: false,
@@ -1263,6 +1267,17 @@ export function buildMcpToolDefinitions(
           run_id: { type: 'string' },
           after_id: { type: 'integer', minimum: 0, default: 0 },
           limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+        },
+      },
+    },
+    {
+      name: 'list_agent_directory',
+      description: 'P50.2: Authenticated peer Agent directory (agents with federation_exposure metadata_only/callable only). Supports if_digest short-circuit.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          if_digest: { type: 'string', maxLength: 128 },
         },
       },
     },
@@ -1642,6 +1657,8 @@ export function createKestrelDockMcpServer(
       tools: filterMcpToolDefinitions(allTools, configuredGroups),
     };
   });
+
+  const activeRemoteRunsByAgent = new Map<string, Set<string>>();
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const toolName = request.params.name;
@@ -2714,6 +2731,56 @@ export function createKestrelDockMcpServer(
               : Boolean(dispatcher.config.security.mcpVerboseDefault);
           const dispatchArgs = { ...args };
           delete dispatchArgs['verbose'];
+          const remoteTargetId = typeof dispatchArgs['remote_target_agent_id'] === 'string' ? dispatchArgs['remote_target_agent_id'].trim() : '';
+          if (remoteTargetId) {
+            if (options.readOnly) return errorResult('read_only_forbidden', 'Remote Agent invocation is blocked on read-only gateway');
+            const entry = dispatcher.agentRegistry.getAgent(remoteTargetId);
+            if (!entry || entry.effective_enabled === false || (entry.federation_exposure ?? 'off') !== 'callable') {
+              return errorResult('remote_agent_not_callable', `Agent '${remoteTargetId}' is not enabled with federation_exposure='callable' on this node`);
+            }
+            const allowedCallers = entry.federation_allowed_callers;
+            if (Array.isArray(allowedCallers) && allowedCallers.length > 0) {
+              const callerNode = options.auditContext?.originNodeId ?? '';
+              if (!callerNode || !allowedCallers.includes(callerNode)) {
+                return errorResult('remote_agent_caller_forbidden', `Caller node '${callerNode || 'unknown'}' is not in this Agent's federation_allowed_callers`);
+              }
+            }
+            const maxConc = entry.federation_max_concurrent ?? 0;
+            if (maxConc > 0) {
+              let activeSet = activeRemoteRunsByAgent.get(entry.id);
+              if (!activeSet) { activeSet = new Set(); activeRemoteRunsByAgent.set(entry.id, activeSet); }
+              for (const rid of Array.from(activeSet)) {
+                const t = dispatcher.getTask(rid);
+                if (!t || ['succeeded', 'failed', 'cancelled', 'timed_out'].includes(t.status)) activeSet.delete(rid);
+              }
+              if (activeSet.size >= maxConc) {
+                return errorResult('remote_agent_busy', `Agent '${remoteTargetId}' has reached max concurrent cross-node calls (${maxConc})`);
+              }
+            }
+            const cleanInputs = dispatchArgs['inputs'] && typeof dispatchArgs['inputs'] === 'object' && !Array.isArray(dispatchArgs['inputs'])
+              ? { ...dispatchArgs['inputs'] } as Record<string, unknown>
+              : undefined;
+            if (cleanInputs) delete cleanInputs['workspace'];
+            const localReq: Record<string, unknown> = {
+              role: entry.role,
+              agent_id: entry.id,
+              task: dispatchArgs['task'],
+              wait_seconds: typeof dispatchArgs['wait_seconds'] === 'number' ? dispatchArgs['wait_seconds'] : 0,
+            };
+            if (cleanInputs && Object.keys(cleanInputs).length > 0) localReq['inputs'] = cleanInputs;
+            const view = await dispatcher.dispatchTask(localReq, {
+              readOnlyMode: false,
+              allowedWorkspaces: options.allowedWorkspaces,
+              auditContext: {
+                ...(options.auditContext ?? { initiator: 'remote_mcp' }),
+                initiator: 'remote_mcp',
+              },
+            });
+            if (maxConc > 0 && !['succeeded', 'failed', 'cancelled', 'timed_out'].includes(view.status)) {
+              activeRemoteRunsByAgent.get(entry.id)?.add(view.run_id);
+            }
+            return jsonText(verbose ? view : compactTaskView(view as unknown as Record<string, unknown>));
+          }
           const view = await dispatcher.dispatchTask(dispatchArgs, {
             readOnlyMode: options.readOnly,
             allowedWorkspaces: options.allowedWorkspaces,
@@ -2803,6 +2870,15 @@ export function createKestrelDockMcpServer(
           try { assertMcpTaskAccess(page, options.auditContext); }
           catch { return errorResult('not_found', 'Task not found: ' + runId); }
           return jsonText(page);
+        }
+
+        case 'list_agent_directory': {
+          const dir = dispatcher.getLocalFederationAgentDirectory();
+          const ifDigest = typeof args['if_digest'] === 'string' ? args['if_digest'] : '';
+          if (ifDigest && ifDigest === dir.digest) {
+            return jsonText({ schemaVersion: 1, nodeId: dir.nodeId, notModified: true, digest: dir.digest, entries: [] });
+          }
+          return jsonText({ ...dir, notModified: false });
         }
 
         case 'get_node_capability_snapshot': {

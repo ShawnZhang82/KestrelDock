@@ -38,11 +38,37 @@ export function extractToolProgressFromEvents(
   events: readonly { eventType?: string; payload?: Record<string, unknown> }[],
 ): ToolProgressInfo {
   const active: string[] = [];
+  const acpToolKeys: Array<{ key: string; label: string }> = [];
   let lastLogTurn: number | null = null;
 
   for (const ev of events) {
     const payload = (ev.payload ?? {}) as Record<string, unknown>;
     const type = ev.eventType || (typeof payload['type'] === 'string' ? payload['type'] : '');
+    if (type === 'cli_worker_acp_tool') {
+      const label = typeof payload['title'] === 'string' ? payload['title'] : (typeof payload['tool'] === 'string' ? payload['tool'] : '');
+      const key = typeof payload['toolCallId'] === 'string' && payload['toolCallId'] ? payload['toolCallId'] : label;
+      if (!key || !label) continue;
+      const st = typeof payload['status'] === 'string' ? payload['status'] : '';
+      if (st === 'completed' || st === 'failed' || st === 'cancelled') {
+        const idx = acpToolKeys.findIndex((t) => t.key === key);
+        if (idx >= 0) {
+          const [removed] = acpToolKeys.splice(idx, 1);
+          const aIdx = active.indexOf(removed!.label);
+          if (aIdx >= 0) active.splice(aIdx, 1);
+        }
+      } else {
+        const existing = acpToolKeys.find((t) => t.key === key);
+        if (existing) {
+          const aIdx = active.indexOf(existing.label);
+          if (aIdx >= 0) active[aIdx] = label;
+          existing.label = label;
+        } else {
+          acpToolKeys.push({ key, label });
+          active.push(label);
+        }
+      }
+      continue;
+    }
     if (type === 'agent_execution_event' || ev.eventType === 'tool_call_state_changed') {
       const details = (payload['details'] ?? {}) as Record<string, unknown>;
       const innerType = typeof payload['eventType'] === 'string' ? payload['eventType'] : '';

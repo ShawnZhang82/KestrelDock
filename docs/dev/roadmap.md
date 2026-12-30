@@ -1,7 +1,7 @@
 # KestrelDock 统一研发路线图（现行版）
 
 > - **定位**：日常维护的唯一现行路线图（仅保留产品方向、规范规则、里程碑状态总表与未结/暂缓事项）。
-> - **当前基线**：`main`（已同步合并远端 `origin/main` `v0.14.4` / `d43f0c7`；已完成 **P48 工程严谨度、实证验证、多模型治理与 Dashboard 前端接入**）。
+> - **当前基线**：`main`（最新正式 Release 为 **`v0.14.5`**；已完成 P48、P49 跨节点群聊协作与 P50 跨节点 Agent 目录发现与远程调用）。
 > - **最近核对日期**：2026-12-30（已合并远端 `v0.14.4` 更新；完成 P48.0–P48.6 前后端与 Dashboard 全链路接入并在双语 README 增设开源致谢条款）。
 > - **详细历史记录**：P0–P45 每个阶段的逐项验收清单、原始基线快照与完整变更日志表（原 2564 行版本）已原样归档在 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)，避免现行路线图膨胀难读。各专题设计原理以 `docs/dev/` 下 8 份现行设计文档为准。
 > - **产品定位**：面向个人与小团队的分布式 Agent + Workflow 控制平面；默认个人优先（`trust_mode: personal`），团队治理（`trust_mode: team`）按需开启。
@@ -169,6 +169,8 @@ For each completed item, record:
 | P46 | 权限档位（Permission Profile）与分层职责精简（权限一次配置） | **已完成（P46.1–P46.3）**：权限模型与持久化、默认「跟随 Role 基线」+ 显式三档覆盖、运行时按 Agent 显式档位裁决、会话级子代理同类免问授权、审批批量处理、Role 基线折叠 | `permission-profiles-design.md` |
 | P47 | 开箱体验收敛：Agent 树形单/群聊、两层配置、简洁/专业双模式与单包边缘运行模式 | **已完成（P47.1–P47.4）**：左侧 Agent/群聊树形导航与原地建 Agent/建群（`c54272b`）、设置与权限两层化 + 系统默认助手（`general-assistant` / `ops-assistant`）开箱引导与一键还原、Dashboard 全局「简洁模式 / 专业模式」一键切换、`kdk serve --mode edge` 边缘轻量运行模式（替代 P17 静态三包拆分） | `dashboard-guide.zh-CN.md`, `architecture.md` |
 | P48 | 工程严谨度、实证验证与多模型治理增强（参考 `cursor/plugins/pstack`） | **已完成（P48.0–P48.6，2026-12-30）**：双语 README 开源致谢条款、脱盲跨厂商 Arena/Pick+Graft 与 `interrogate` 实证对抗审查、追加式 Decision Trail + 事件流 `Attention` 审计与门禁防自审/放宽会签、项目级实证验证契约（`.kdk/verification.yaml` + Feature Map + REST API）、全局推理预算档位（`small`/`medium`/`large`）+ L1 执行底线 + Fresh Subagent 交接包、提示词反膨胀审计（`npm run audit:prompts`）与 2 份核心并发状态机 TLA+ 规格，以及 **Web Dashboard v3 全量 UI 接入**（模型设置全局预算档位、团队页脱盲擂台/对抗审查发起器与详情视图、审批抽屉/详情页 `Attention` 风险与决策轨迹、项目详情页验证契约自动脚手架与编辑器） | `p48-rigor-verification-and-governance.md` |
+| P49 | 跨节点多 Agent 群聊协作（成员级节点绑定、联邦选路与跨节点产物回传） | **已完成（P49.1–P49.4，2026-12-30）**：群成员 `nodeId` 维度（本机/指定远端节点/`auto` 联邦选路/默认跟随）、成员级并行跨节点派发与超时轮询、远端任务 `childRuns`/`files` 卡片预生成与 Hub→Peer 签名鉴权文件流代理（含 CSP 安全预览头）、群成员弹窗逐成员节点选择器与成员芯片节点徽标、前端群聊 `target_node` 透传与本地节点 ID 归一 | 下文 P49 任务拆解 |
+| P50 | 跨节点 Agent 目录发现、能力缓存与精确远程调用 | **已完成（P50.1–P50.4，2026-12-30）**：Agent 级 `federation_exposure`（`off`/`metadata_only`/`callable`）显式暴露配置与调用方/并发上限；联邦 Agent 目录脱敏卡片 Schema、内容 `digest` 与 `if_digest` 未修改短路协议、`/federation/info` 摘要广播；节点本地内存+持久化双层目录缓存（TTL + digest 失效 + single-flight + stale 标记）；`remote_target_agent_id` 远端精确寻址与 Peer 本机 `callable` 二次校验后按真实 `agent_id` 执行；群成员直接拉取其他节点 Agent 入群并行协作 | 下文 P50 任务拆解 |
 
 ---
 
@@ -254,3 +256,75 @@ For each completed item, record:
 - 早期基线与旧版发布说明：[`docs/archive/PHASE0_BASELINE.md`](../archive/PHASE0_BASELINE.md)、[`docs/archive/`](../archive/)
 
 > 本文件只描述计划与阶段状态，不作为新功能已实现的证明。任何待办项只有在满足验收标准并通过全量/安全门禁后才可标为完成；过程性任务书与临时核对单在完成后归档到 `docs/archive/`，不要堆放在 `docs/dev/` 根下。
+
+
+---
+
+## P49 跨节点多 Agent 群聊协作：开发任务拆解与验收标准（2026-12-30）
+
+**背景与目标**：此前群成员模型没有节点维度，群聊前端遗漏 `target_node` 透传，`'auto'` 在成员派发中被过滤退化为本机，且远端联邦任务不在 Hub `stateStore` 本地表中导致群气泡无远端文件卡、下载 404。P49 目标：允许在群成员花名册中拉入绑定不同节点（或 `auto` 联邦选路）的 Agent 成员并行跨节点协作，交付结果、执行状态与文件卡片统一汇聚回群线程，同时不放宽任何 canonical Role 权限、沙箱与 `data_policy` 约束。
+
+### 任务拆解
+- **P49.1 数据模型与成员级选路（后端）**
+  - `agent_chat_group_members` 新增可空列 `node_id`（建表定义 + `PRAGMA table_info` 兼容迁移），`GroupChatMemberRecord` / `GroupMemberInputItem` 增加 `nodeId`；成员节点标识白名单校验（`'auto'` / `'local'` / 合法节点 ID 字符集）。
+  - `POST /api/agent-chat/group/send` 与 `PUT /api/agent-chat/threads/:id/group` 支持 `nodeId` / `node_id` 字段透传。
+  - `GroupChatOrchestrator` 按成员派发目标节点：`member.nodeId ?? options.targetNode ?? null`；`dispatchAndAwaitMember` 透传 `'auto'`（触发 `selectBestNodeForRole`）；`task-execution-engine` 将 `target_node == localNodeId` 归一为本机执行，避免误走远端。
+  - 成员执行轮询与取消沿用联邦 run_id（`node:<id>::run_...`）的 `getTaskAsync` / `cancelTask` 通道。
+- **P49.2 跨节点产物与文件下载代理（Hub ↔ Peer）**
+  - Peer `KestrelDockRemoteServer` 新增 `GET /federation/task-file`（Bearer 鉴权 + 防环路）：`kind=workspace` 复用 `resolveSafeWorkspaceFileForDelivery` 路径/软链接/工作区边界校验，`kind=artifact` 严格 basename 与 runDir 边界校验，单文件 ≤50MB，响应带安全 CSP/inline 头。
+  - Hub `NodeFederationManager.fetchRemoteTaskFile` 使用节点配置 URL（SSRF 防护）+ 节点 Bearer 凭证拉流（30s 超时、redirect manual、50MB 上限）；Hub `/api/tasks/:runId/workspace-file/download` 与 `/artifacts/:name/download` 识别联邦 run_id 并做租户归属核验后代理转发。
+  - 新增 `buildFederatedTaskFileAttachments`：从远端任务 `artifacts` 与摘要/结果中安全相对文件名生成附件项，随成员气泡与总结气泡（及 `childRuns`）落盘，前端照常渲染卡片与预览链接。
+- **P49.3 前端成员节点选择与透传**
+  - `GroupMemberView` 增加 `nodeId`；`GroupMembersModal` 支持逐成员选择执行节点（默认跟随 / `auto` 联邦自动选路 / 本机 / 各已登记远端节点，弹窗自取 `api.getNodes()`）。
+  - `GroupChatBar` 成员芯片显示节点徽标，`use-group-chat-controller` 保存配置透传 `nodeId`；`App.tsx` 群聊发送透传 `payload.nodeId` 到 `target_node`，自定义草稿成员映射带 `nodeId`。
+  - 节点角色权限边界保持：远端只收 canonical Role + 有界 Agent 人格 overlay，远端本地强制 Role 工具/沙箱/`data_policy`。
+- **P49.4 测试与验收**
+  - 单元/集成测试覆盖：DB 列迁移与 `nodeId` 持久化、按成员不同节点派发参数、`'auto'` 透传、本地节点 ID 归一、防路径穿越的远端文件代理鉴权、跨节点附件卡片 URL 生成与下载链路（含真实第二进程联邦 peer 服务器联调）。
+
+### 安全与约束
+1. `nodeId` 仅作为联邦已知节点 ID 或 `'auto'`/`'local'` 标识，绝不允许直接传主机 URL/IP；节点必须在本地 `nodes.yaml` 已登记且启用。
+2. 远端执行仍遵循 `remotePayload` 去 `agent_id` 规则，远端只按 canonical Role 和自身策略执行。
+3. 跨节点文件下载不经未授权匿名通道：Hub 校验登录主体与任务租户归属，Peer 校验节点 Bearer 凭证，工作区路径做 `realpath` 防软链接逃逸。
+
+### P49 验收记录（2026-12-30）
+- **代码与类型检查**：`npm run typecheck`、`npm run build` 通过；`npm test` 全量测试 **exit 0，0 个失败文件**（含 P48 修正后的全量清单）。
+- **新增测试**：`tests/unit/cross-node-group-chat.test.js`（纳入默认全量与安全清单）覆盖：
+  1. `node_id` 建表与旧库 `ALTER TABLE` 迁移、成员 `nodeId` 持久化重开库读取、非法节点字符串拒绝；
+  2. 编排器按成员各自目标节点派发（成员 `nodeId` 覆盖轮次级 `targetNode`、无配置时继承、`'auto'` 保留）与成员 `files` 聚合到总结气泡；
+  3. `buildFederatedTaskFileAttachments` 生成 Hub 代理下载/预览 URL 并剔除 `../`、绝对路径等越界候选；
+  4. **真实第二节点 `KestrelDockRemoteServer` 联调**：Hub 侧经 `callRemoteMcpTool('get_task')` 读取远端任务成功；`fetchRemoteTaskFile` 带凭证拉取工作区 `match3.html` 返回正确字节、`text/html` 与沙箱 CSP 预览头；`../outside` 路径穿越被拒；无 Bearer 直接访问 peer `/federation/task-file` 返回 401/403；
+  5. `AgentTeamService` 层 `'auto'` 原样作为 `target_node` 传入派发请求并持久化成员 `nodeId`。
+- **HTTP 与浏览器实测**：`PUT /api/agent-chat/threads/:id/group` 写入 `['tokyo-vps','auto']` 后 `GET` 原样返回（测试合成行已清理）；无头 Chrome 打开群成员弹窗确认每位成员行均渲染执行节点下拉框，选项包含 `默认（跟随本轮或本机）`、`联邦自动选路（auto）`、`本机（mac-m5）`。
+- **运维注意**：本机（`mac-m5`）`~/.kestreldock/nodes.yaml` 当前 `nodes: {}` 未登记远端 peer，因此本机界面远端下拉默认只显示 `auto` 和本机；需跨节点派到具体 VPS 节点时，须先在本机 `nodes.yaml` 登记对应联邦节点，或在已配置集群 `nodes.yaml` 的 Hub 界面上操作。
+
+
+---
+
+## P50 跨节点 Agent 目录发现、能力缓存与精确远程调用：开发任务拆解（2026-12-30）
+
+**目标**：让节点上配置的 Agent 可通过显式配置允许被其他节点发现与调用；各编排节点自动发现在线对端节点的 Agent 目录并缓存能力画像（秒级读取、按 digest 增量刷新、本地落盘兜底）；远端调用使用对端真实 `agent_id` 解析执行（使用其自身模型/Worker/权限绑定），而非退化为通用 Role。
+
+### 任务拆解与验收
+- **P50.1 Agent 暴露配置项**：`AgentDefinitionSchema`、`AgentOverlayEntrySchema`、`AgentOverlayPatchSchema` 与 `AgentRegistryEntry` 增加 `federation_exposure`（默认 `'off'`）、`federation_allowed_callers?: string[]`、`federation_max_concurrent?: number`；Overlay 持久化白名单同步；Agent 设置高级区提供「联邦发现/远程调用」开关。
+- **P50.2 目录协议与脱敏能力卡片**：`FederatedAgentDirectoryEntryV1` 严格 Schema（不含密钥、路径、MCP 命令/env，禁 `UNSAFE_VALUE_PATTERN`），稳定 JSON 序列化计算 `digest`；`buildLocalAgentDirectory` 聚合本机 `AgentCapabilityProfile` 声明能力（与轻量状态）；MCP `list_agent_directory` 支持 `if_digest` 返回 `not_modified`；`remote-server` 提供 `/federation/agent-directory` HTTP 端点，`/federation/info` 携带 `agent_directory_summary`（计数+digest）。
+- **P50.3 目录缓存与精确执行**：
+  - `FederationAgentDirectoryCache`（内存 Map + JSON 原子持久化缓存文件，默认 TTL 120s 可配置；`if_digest` 刷新；single-flight 并发去重；`nodeFederation.probeNode` digest 对比秒级延长有效期；stale/离线标记）。
+  - 远端派发增加受控 `remote_target_agent_id`（要求显式远端 `target_node`；Hub `planDispatchItem` 对该字段跳过本地 `unknown_agent` 检查并在 `remotePayload` 保留该字段；MCP `dispatch_task` schema 放行）。
+  - Peer `dispatch_task` 处理二次强校验：本机 Agent 存在启用、`federation_exposure === 'callable'`、调用方在白名单内（若配置）、跨节点并发不超上限；通过后以本机 `agent_id` 调本地 `dispatchTask` 执行。
+- **P50.4 聚合 API 与群聊拉远端 Agent 入群**：REST `GET /api/federation/agent-directory` 合并缓存与实时在线态（含 `stale`/`cacheAgeMs`/`source`）；群成员模型新增 `remoteAgentId` 字段（仅会话级，`nodeId` 指定远端节点，`agentId` 置空避免本地规范化误解析），`GroupMembersModal` 增加「从在线节点拉取远端 Agent」分组（展示模型/能力标签/缓存新鲜度并支持手动刷新目录）；`GroupChatOrchestrator`/`runMember` 支持 `remoteAgentId` 派发并复用 P49 跨节点结果与文件回群。
+- **验收**：真实双节点联邦测试（两个真实 `KestrelDockDispatcher` + `KestrelDockRemoteServer`）证明：A 能发现并缓存 B 的可调用 Agent；默认 `off` 与 `metadata_only` 不可被调用；Peer 改为 `off` 后即使缓存未过期也被 Peer 拒绝；调用执行落在 B 的该 Agent 真实角色配置；目录 `if_digest` 命中不返回明细；缓存 TTL 内查询零网络请求；全量 `npm test` 通过。
+
+### P50 验收记录（2026-12-30）
+- **全量测试**：`npm test` **exit 0，0 个失败文件**（MCP 工具总数同步更新为 86，`list_agent_directory` 已加入 `core` 工具组）。
+- **新增测试**：`tests/unit/federation-agent-directory.test.ts`（纳入安全清单，共 6 组全部通过）：
+  1. 本地自定义 Agent `upsertAgent` 与系统 Overlay `upsertAgentOverlay` 三字段读写、null 清除回默认 `'off'`、非法枚举拒绝；
+  2. 目录脱敏（剔除 URL 与绝对路径、隐藏 `'off'` 与禁用 Agent）、digest 与输入顺序无关；
+  3. 缓存 TTL 命中零重复拉取、冷启动并发 single-flight 合并为 1 次请求、刷新失败保留旧数据 `stale=true` 并进入 30s 退避、重启后磁盘缓存对离线节点兜底返回；
+  4. **真实双节点 Peer `KestrelDockRemoteServer` 联调**：MCP `list_agent_directory` 正确隐藏 `'off'`、`if_digest` 命中返回 `notModified` 空列表；`remote_target_agent_id` 调用在 Peer 上转化为该 Agent 的真实本机 `agent_id` 执行（`dispatchedReqs[0].agent_id === 'peer_callable_bot'` 且无二次转发 `target_node`）；`metadata_only` 与 `off` 远程调用被拒；`federation_allowed_callers` 绑定验签后的 `delegatedPrincipal.origin_node_id`；撤销为 `'off'` 后 probe 刷新触发缓存 digest 自动更新且立即调用被拒；
+  5. 群成员 `remoteAgentId` 派发验证：`AgentTeamService` 透传 `remote_target_agent_id` 与目标 `nodeId` 且不设置本地 `agent_id`，成员 `agentId` 保持为 null；前端 `agent-form-payload` 往返保留 `federation_exposure` 与并发上限。
+- **实机与浏览器验证**：`GET /api/federation/agent-directory` 实测 200（返回 `ttlMs: 120000` 与 `items`）；REST `PUT /api/agents/ops-assistant` 实测 `off → callable(并发2) → off` 往返一致；无头 Chrome 打开群成员弹窗确认「从在线节点拉取远端 Agent」卡片与刷新按钮正常渲染。本机服务已重启运行新代码。
+- **运维与启用说明**：
+  1. 远端 Agent 默认 `federation_exposure='off'` 不可见不可调，需在对应节点的 Agent「系统与高级设置 → 联邦发现与跨节点调用」中开启为「仅可发现」或「可远程调用」；
+  2. 跨节点发现与执行依赖对端节点升级到含 P50 的版本（P50 之前版本的 peer 无 `list_agent_directory` 与 `remote_target_agent_id` 支持，缓存会优雅降级并记录错误、不中断其他节点查询）；
+  3. 本机 `nodes.yaml` 若未登记远端 peer，聚合目录返回空列表；登记节点或于 Hub 界面使用即可发现。
+

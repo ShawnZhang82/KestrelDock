@@ -10,7 +10,8 @@ import {
   scoreArenaOutcomeDeterministically,
   type InterrogateReport,
 } from './arena-governance.js';
-import { enrichChatMessageWithFiles } from './chat-file-attachments.js';
+import { buildFederatedTaskFileAttachments, enrichChatMessageWithFiles } from './chat-file-attachments.js';
+import { parseFederatedRunId } from './node-federation.js';
 import type { ScheduledTaskView } from './agent-scheduler.js';
 import type {
   AgentChatMessageRecord,
@@ -47,6 +48,8 @@ export interface GroupMemberInputItem {
   label: string;
   responsibility?: string | null;
   workerRef?: string | null;
+  nodeId?: string | null;
+  remoteAgentId?: string | null;
   isCoordinator?: boolean;
 }
 
@@ -174,6 +177,40 @@ export class AgentTeamService {
         const canonical = p.member.agentId
           ? this.resolveCanonicalAgentRole(p.member.agentId, p.member.roleId)
           : { roleId: p.member.roleId, agentId: null };
+        if (p.member.remoteAgentId) {
+          const targetNodeId = p.member.nodeId ?? p.targetNode;
+          if (!targetNodeId || targetNodeId === 'auto' || targetNodeId === 'local') {
+            return { taskRunId: null, status: 'failed', summary: '远端 Agent 成员未绑定具体的远端执行节点，无法派发。' };
+          }
+          const { task } = await this.dispatchAndAwaitMember({
+            roleId: p.member.roleId,
+            agentId: null,
+            remoteTargetAgentId: p.member.remoteAgentId,
+            workerRef: null,
+            prompt: p.prompt,
+            traceId: p.traceId,
+            targetNode: targetNodeId,
+            ...(p.workspace ? { workspace: p.workspace } : {}),
+            tenantId: p.tenantId ?? null,
+            allowRuntimeDelegation: false,
+            rawAssistantOutput: true,
+            allowTaskBudgetDeadline: true,
+            ...(p.chatThreadId ? { chatThreadId: p.chatThreadId } : {}),
+            ...(p.onTaskDispatched ? { onTaskDispatched: p.onTaskDispatched } : {}),
+            ...(p.isCancelled ? { isCancelled: p.isCancelled } : {}),
+          });
+          const files = parseFederatedRunId(task.run_id)
+            ? buildFederatedTaskFileAttachments({
+                runId: task.run_id, artifacts: task.artifacts ?? null, summary: task.summary ?? null, result: task.result ?? null,
+              })
+            : undefined;
+          return {
+            taskRunId: task.run_id,
+            status: task.status,
+            summary: extractSummaryFromTask(task),
+            ...(files && files.length > 0 ? { files } : {}),
+          };
+        }
         if (
           this.deps.completeText
           && (p.purpose === 'plan' || p.purpose === 'review' || p.purpose === 'summary')
@@ -216,7 +253,15 @@ export class AgentTeamService {
             summary: task.summary || `成员任务超时未完成（原状态 ${task.status}），已清理仍在后台运行的执行进程。`,
           };
         }
-        return { taskRunId: task.run_id, status: task.status, summary: extractSummaryFromTask(task) };
+        const files = parseFederatedRunId(task.run_id)
+          ? buildFederatedTaskFileAttachments({
+              runId: task.run_id,
+              artifacts: task.artifacts ?? null,
+              summary: task.summary ?? null,
+              result: task.result ?? null,
+            })
+          : undefined;
+        return { taskRunId: task.run_id, status: task.status, summary: extractSummaryFromTask(task), ...(files && files.length > 0 ? { files } : {}) };
       },
     });
     try {
@@ -555,6 +600,7 @@ export class AgentTeamService {
   private async dispatchAndAwaitMember(params: {
     roleId: string;
     agentId?: string | null;
+    remoteTargetAgentId?: string | null;
     workerRef?: string | null;
     targetNode?: string | null;
     prompt: string;
@@ -597,12 +643,13 @@ export class AgentTeamService {
       {
         role: params.roleId,
         ...(params.agentId ? { agent_id: params.agentId } : {}),
+        ...(params.remoteTargetAgentId ? { remote_target_agent_id: params.remoteTargetAgentId } : {}),
         ...(Object.keys(constraints).length > 0 ? { constraints } : {}),
-        ...(params.targetNode && params.targetNode !== 'auto'
+        ...(params.targetNode
           ? { target_node: params.targetNode }
           : {}),
         task: params.prompt,
-        wait_seconds: 25,
+        wait_seconds: 0,
         ...(params.reasoningMode ? { reasoning_mode: params.reasoningMode } : {}),
         ...(params.workspace ? { inputs: { workspace: params.workspace } } : {}),
       },
@@ -687,9 +734,17 @@ export class AgentTeamService {
 
   private normalizeGroupMemberInputs(items: GroupMemberInputItem[]): GroupMemberInputItem[] {
     return items.map((m) => {
-      if (!m.agentId || !m.agentId.trim()) return m;
+      if (m.remoteAgentId && m.remoteAgentId.trim()) {
+        return {
+          ...m,
+          remoteAgentId: m.remoteAgentId.trim(),
+          agentId: null,
+          roleId: (m.roleId || '').trim() || 'general/researcher',
+        };
+      }
+      if (!m.agentId || !m.agentId.trim()) return { ...m, remoteAgentId: null };
       const r = this.resolveCanonicalAgentRole(m.agentId, m.roleId);
-      return { ...m, agentId: r.agentId, roleId: r.roleId };
+      return { ...m, remoteAgentId: null, agentId: r.agentId, roleId: r.roleId };
     });
   }
 

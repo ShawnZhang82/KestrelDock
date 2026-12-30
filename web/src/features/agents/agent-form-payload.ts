@@ -39,6 +39,8 @@ export interface AgentFormSubmitValues {
   subagent_policy: 'auto_review' | 'always_ask' | 'auto_all';
   allowed_workflows: string[];
   delegation_enabled: boolean;
+  federation_exposure?: 'off' | 'metadata_only' | 'callable';
+  federation_max_concurrent?: number | '';
   whitelistMode: 'all' | 'selected';
   allowed_subagents?: string[];
 }
@@ -96,6 +98,8 @@ export function agentDetailToFormValues(
     subagent_policy: detail.subagent_policy === 'always_ask' || detail.subagent_policy === 'auto_all' ? detail.subagent_policy : 'auto_review',
     allowed_workflows: Array.isArray(detail.allowed_workflows) ? [...detail.allowed_workflows] : [],
     delegation_enabled: detail.delegation_enabled ?? mode === 'assistant',
+    federation_exposure: detail.federation_exposure ?? 'off',
+    federation_max_concurrent: typeof detail.federation_max_concurrent === 'number' ? detail.federation_max_concurrent : '',
     whitelistMode: allowedSub !== undefined ? 'selected' : 'all',
     allowed_subagents: allowedSub ?? [],
   };
@@ -138,6 +142,8 @@ export function basicValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolea
     delegation_enabled: v.delegation_enabled,
     allowed_workflows: v.allowed_workflows,
     model_tier: v.model_tier || null,
+    federation_exposure: v.federation_exposure ?? 'off',
+    federation_max_concurrent: v.federation_max_concurrent !== '' && v.federation_max_concurrent !== undefined ? v.federation_max_concurrent : null,
   };
   if (v.preferred_worker.trim()) body['preferred_worker'] = v.preferred_worker.trim();
   else if (isEdit) body['preferred_worker'] = '';

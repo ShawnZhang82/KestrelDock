@@ -68,6 +68,8 @@ import { ToolReadinessProber } from './tool-readiness-prober.js';
 import type { NodeWorkerRouteCandidateEvidence, RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
 import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
+import { buildLocalFederationAgentDirectory, type LocalFederationAgentDirectoryV1 } from './federation-agent-directory.js';
+import { FederationAgentDirectoryCache } from './federation-agent-directory-cache.js';
 import { probeLocalRuntimeDependencies } from './node-capability-probes.js';
 import { NODE_CAPABILITY_PROBE_VERSION, type NodeCapabilitySnapshotV1 } from './node-capabilities.js';
 import { matchNodeCapabilityCandidates as buildNodeCapabilityMatchResult } from './node-capability-matching.js';
@@ -285,6 +287,7 @@ export class KestrelDockDispatcher {
   public readonly config: LoadedConfig;
   public registry: RoleRegistry;
   public readonly agentRegistry: AgentRegistry;
+  public readonly federationAgentDirectoryCache: FederationAgentDirectoryCache;
   public readonly roleManager: RoleManager;
   public readonly mcpPool: McpClientPool;
   public readonly workerRegistry: WorkerRegistry;
@@ -557,6 +560,10 @@ export class KestrelDockDispatcher {
           } as import('./types.js').RoleDefinition),
       },
     );
+    this.federationAgentDirectoryCache = new FederationAgentDirectoryCache({
+      federation: this.nodeFederation,
+      cacheFilePath: path.join(this.config.paths.userDataDir, 'federation-agent-directory-cache.json'),
+    });
     this.stateStore =
       overrides.stateStore ??
       new StateStore(this.config.paths.sqliteDb, this.config.paths.runsDir, {
@@ -2367,6 +2374,29 @@ export class KestrelDockDispatcher {
     ...args: Parameters<ObservabilityService['getTaskEvents']>
   ): ReturnType<ObservabilityService['getTaskEvents']> {
     return this.getObservabilityService().getTaskEvents(...args);
+  }
+
+  private localAgentDirMemo: { at: number; value: LocalFederationAgentDirectoryV1 } | null = null;
+
+  public getLocalFederationAgentDirectory(): LocalFederationAgentDirectoryV1 {
+
+    const value = buildLocalFederationAgentDirectory({
+      nodeId: this.nodeFederation.localNodeId,
+      agents: this.agentRegistry.listAgents({ enabledOnly: true }),
+      getRole: (roleId) => this.registry.get(roleId),
+      getModelSummary: (agent, role) => {
+        const capName = agent.model_backend ? undefined : role?.capability;
+        const binding = capName ? this.config.capabilityBindings[capName] : undefined;
+        const backend = binding ? this.backends.get(binding.backend) : undefined;
+        const modelId = agent.model_id || binding?.model_id || '';
+        return {
+          modelId,
+          isLocal: backend ? Boolean(backend.isLocal) : null,
+          reasoningMode: binding?.reasoning_mode ?? 'off',
+        };
+      },
+    });
+    return value;
   }
 
   public async getTaskAsync(

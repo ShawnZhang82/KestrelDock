@@ -735,6 +735,8 @@ export interface DispatchRequest {
   task_difficulty?: 'low' | 'medium' | 'high';
   project?: string;
   target_node?: string;
+  /** P50.3: Explicit remote-node target agent ID; requires an explicit remote target_node and peer callable exposure. */
+  remote_target_agent_id?: string;
   inputs?: {
     workspace?: string;
     base_revision?: string;
@@ -1026,6 +1028,8 @@ export interface NodeFederationInfo {
   resource_profile?: NodeResourceProfile;
   /** Versioned worker/backend readiness telemetry; optional for older peers. */
   worker_health?: NodeWorkerHealthProfile;
+  /** P50.2: Lightweight Agent directory digest announcement (no private agent list). */
+  agent_directory_summary?: { count: number; callable_count: number; digest: string };
   /** Canonical capability snapshot; optional for peers that predate P13.7.8. */
   capability_snapshot?: import('./node-capabilities.js').NodeCapabilitySnapshotV1;
   /** Managed release runtime telemetry (active-release.json); optional for older/unmanaged peers. */

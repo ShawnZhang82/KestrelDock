@@ -123,6 +123,8 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
             label: m.label,
             responsibility: m.responsibility,
             workerRef: m.workerRef,
+            nodeId: m.nodeId ?? null,
+            remoteAgentId: m.remoteAgentId ?? null,
             isCoordinator: m.isCoordinator,
           })),
         });

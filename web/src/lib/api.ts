@@ -25,6 +25,35 @@ export interface StatusSnapshot {
   readiness_layers?: NodeSummary['readiness_layers'];
 }
 
+export interface FederatedAgentCardView {
+  agentId: string;
+  version: string;
+  displayName: string;
+  description: string;
+  roleId: string;
+  roleGroup: string;
+  focusTags: string[];
+  skills: string[];
+  preferredWorker: string | null;
+  model: { modelId: string; isLocal: boolean | null; reasoningMode?: string };
+  dataPolicy: string;
+  permissionTier: string;
+  networkScope: string | null;
+  federationExposure: 'metadata_only' | 'callable';
+  maxConcurrent: number | null;
+}
+
+export interface FederatedPeerAgentsSummaryView {
+  nodeId: string;
+  online: boolean;
+  stale: boolean;
+  source: string;
+  cacheAgeMs: number | null;
+  digest: string | null;
+  agents: FederatedAgentCardView[];
+  error?: string | null;
+}
+
 export interface NodeSummary {
   id: string;
   local?: boolean;
@@ -464,6 +493,9 @@ export interface AgentConfigDetail {
   preferred_worker?: string;
   network_scope?: 'local_only' | 'any';
   data_policy?: 'local_only' | 'cloud_allowed';
+  federation_exposure?: 'off' | 'metadata_only' | 'callable';
+  federation_allowed_callers?: string[];
+  federation_max_concurrent?: number;
   permission_profile?: string | null;
   effective_permission_profile?: string | null;
   recommended_permission_profile?: string;
@@ -1327,6 +1359,10 @@ export const api = {
   signOut: () => apiJson<{ ok: boolean }>('/auth/session/end', { method: 'POST' }),
 
   getStatus: () => apiJson<StatusSnapshot>('/api/status'),
+  getFederationAgentDirectory: (refresh?: boolean) =>
+    apiJson<{ checkedAt?: string; ttlMs?: number; localNodeId?: string; items?: FederatedPeerAgentsSummaryView[] }>(
+      refresh ? '/api/federation/agent-directory?refresh=1' : '/api/federation/agent-directory',
+    ),
   getNodes: (refresh?: boolean) =>
     apiJson<{ local?: NodeSummary; nodes?: NodeSummary[]; config_path?: string }>(
       refresh ? '/api/nodes?refresh=1' : '/api/nodes',

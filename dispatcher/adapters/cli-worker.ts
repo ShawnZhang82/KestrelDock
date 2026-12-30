@@ -6,7 +6,7 @@ import path from 'node:path';
 import { appendRotatingLog, createRotatingLogStream, writeLogChunkWithBackpressure } from '../core/log-manager.js';
 import { interpolateEnvString } from '../core/mcp-client-pool.js';
 import { buildFrozenPrefixPrompt } from '../core/prefix.js';
-import { extractAcpSessionUpdateText } from '../core/acp-utils.js';
+import { extractAcpSessionUpdateText, extractAcpToolProgress } from '../core/acp-utils.js';
 import { EMPTY_ASSISTANT_RESPONSE_PLACEHOLDER } from '../core/schema-validator.js';
 import { redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
@@ -559,6 +559,8 @@ export class CliWorkerAdapter implements WorkerAdapter {
         let sessionId = '';
         let promptRequestId = 3;
         let cancelSent = false;
+        let lastThoughtEventAt = 0;
+        const toolInfoByCallId = new Map<string, { title: string; kind?: string }>();
 
         const child = spawn(spawnCmd, spawnArgs, {
           cwd: ctx.workspace.workdir,
@@ -652,9 +654,80 @@ export class CliWorkerAdapter implements WorkerAdapter {
               continue;
             }
 
+            if (typeof msg['method'] === 'string' && msg['id'] !== undefined) {
+              // Incoming agent->client JSON-RPC request: always respond so ACP never deadlocks waiting for client.
+              const method = msg['method'];
+              if (method === 'session/request_permission') {
+                const params = (msg['params'] && typeof msg['params'] === 'object' ? msg['params'] : {}) as Record<string, unknown>;
+                const rawOpts = Array.isArray(params['options']) ? (params['options'] as Array<Record<string, unknown>>) : [];
+                const norm = (o: Record<string, unknown>) => ({
+                  optionId: typeof o['optionId'] === 'string' ? o['optionId'] : (typeof o['id'] === 'string' ? o['id'] : ''),
+                  kind: typeof o['kind'] === 'string' ? o['kind'] : '',
+                  name: typeof o['name'] === 'string' ? o['name'] : '',
+                });
+                const options = rawOpts.map(norm).filter((o) => o.optionId);
+                const chosen =
+                  acpMode === 'plan'
+                    ? (options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always') ?? null)
+                    : (options.find((o) => o.kind === 'allow_once') ?? null);
+                ctx.onEvent({
+                  type: 'cli_worker_acp_permission',
+                  workerId: worker.id,
+                  sessionId,
+                  decision: chosen ? (acpMode === 'plan' ? 'rejected_readonly_policy' : 'allowed_once') : 'cancelled_no_safe_option',
+                });
+                sendRpc({
+                  jsonrpc: '2.0',
+                  id: msg['id'],
+                  result: {
+                    outcome: chosen
+                      ? { outcome: 'selected', optionId: chosen.optionId }
+                      : { outcome: 'cancelled' },
+                  },
+                });
+              } else {
+                sendRpc({
+                  jsonrpc: '2.0',
+                  id: msg['id'],
+                  error: { code: -32601, message: `Unsupported ACP client method: ${method}` },
+                });
+              }
+              continue;
+            }
+
             if (msg['method'] === 'session/update' && msg['params'] && typeof msg['params'] === 'object') {
               const upd = (msg['params'] as Record<string, unknown>)['update'];
               if (upd && typeof upd === 'object' && !Array.isArray(upd)) {
+                const tp = extractAcpToolProgress(upd as Record<string, unknown>);
+                if (tp) {
+                  if (tp.toolCallId && (tp.title || tp.kind)) {
+                    const prev = toolInfoByCallId.get(tp.toolCallId);
+                    toolInfoByCallId.set(tp.toolCallId, {
+                      title: tp.title ?? prev?.title ?? '',
+                      ...(tp.kind ?? prev?.kind ? { kind: (tp.kind ?? prev?.kind)! } : {}),
+                    });
+                  }
+                  const known = tp.toolCallId ? toolInfoByCallId.get(tp.toolCallId) : undefined;
+                  const resolvedTitle = (tp.title ?? known?.title ?? (known?.kind ? `${known.kind} 工具` : '工具调用')).slice(0, 160);
+                  const resolvedKind = tp.kind ?? known?.kind;
+                  ctx.onEvent({
+                    type: 'cli_worker_acp_tool',
+                    workerId: worker.id,
+                    sessionId,
+                    ...(tp.toolCallId ? { toolCallId: tp.toolCallId } : {}),
+                    tool: resolvedTitle,
+                    title: resolvedTitle,
+                    ...(resolvedKind ? { kind: resolvedKind } : {}),
+                    ...(tp.status ? { status: tp.status } : {}),
+                  });
+                }
+                if ((upd as Record<string, unknown>)['sessionUpdate'] === 'agent_thought_chunk') {
+                  const nowMs = Date.now();
+                  if (nowMs - lastThoughtEventAt >= 5000) {
+                    lastThoughtEventAt = nowMs;
+                    ctx.onEvent({ type: 'cli_worker_acp_thinking', workerId: worker.id, sessionId });
+                  }
+                }
                 const piece = extractAcpSessionUpdateText(upd as Record<string, unknown>);
                 if (piece) {
                   const pieceBytes = Buffer.byteLength(piece, 'utf8');
@@ -674,7 +747,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
               continue;
             }
 
-            if (msg['id'] === 1) {
+            if (!msg['method'] && msg['id'] === 1) {
               if (msg['error'] && typeof msg['error'] === 'object') {
                 const errObj = msg['error'] as Record<string, unknown>;
                 finish({
@@ -694,7 +767,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
                   mode: acpMode,
                 },
               });
-            } else if (msg['id'] === 2) {
+            } else if (!msg['method'] && msg['id'] === 2) {
               if (msg['error'] && typeof msg['error'] === 'object') {
                 const errObj = msg['error'] as Record<string, unknown>;
                 finish({
@@ -725,10 +798,10 @@ export class CliWorkerAdapter implements WorkerAdapter {
                 promptRequestId = 3;
                 sendPrompt();
               }
-            } else if (promptRequestId === 4 && msg['id'] === 3) {
+            } else if (!msg['method'] && promptRequestId === 4 && msg['id'] === 3) {
               // Non-fatal if server rejects session/set_mode; continue to session/prompt
               sendPrompt();
-            } else if (msg['id'] === promptRequestId) {
+            } else if (!msg['method'] && msg['id'] === promptRequestId) {
               if (msg['error'] && typeof msg['error'] === 'object') {
                 const errObj = msg['error'] as Record<string, unknown>;
                 finish({

@@ -84,7 +84,7 @@ export function GroupChatBar({
       <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center', maxHeight: '56px', overflowY: 'auto' }}>
         {group.members.map((m) => (
           <span key={m.memberKey} class="status-chip" style={{ fontSize: '11px', borderColor: groupMemberColor(m.memberKey), cursor: 'pointer' }} title={m.responsibility || m.label} onClick={() => { if (!isRunning) setModalOpen(true); }}>
-            {m.isCoordinator ? '★ ' : ''}{m.label}{m.workerRef ? ` · ${m.workerRef}` : ''}
+            {m.isCoordinator ? '★ ' : ''}{m.label}{m.nodeId ? ` · 节点:${m.nodeId === 'auto' ? 'auto' : m.nodeId}` : ''}{m.workerRef ? ` · ${m.workerRef}` : ''}
           </span>
         ))}
         <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginLeft: '4px' }}>

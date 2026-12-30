@@ -348,6 +348,22 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     }
   }
 
+  if (method === 'GET' && pathname === '/api/federation/agent-directory') {
+    try {
+      const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('force') === '1';
+      const items = await dispatcher.federationAgentDirectoryCache.getAllPeerDirectories({ forceRefresh });
+      sendJson(res, 200, {
+        checkedAt: new Date().toISOString(),
+        ttlMs: dispatcher.federationAgentDirectoryCache.defaultTtlMs,
+        localNodeId: dispatcher.nodeFederation.localNodeId,
+        items,
+      });
+    } catch (err) {
+      sendJson(res, 500, { error: { code: 'agent_directory_failed', message: err instanceof Error ? err.message : String(err) } });
+    }
+    return true;
+  }
+
   // ---- Group Chat (session-scoped members, async group turns) ----
 
   if (method === 'POST' && pathname === '/api/agent-chat/group/send') {
@@ -365,6 +381,8 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         label: typeof m['label'] === 'string' ? m['label'] : '',
         responsibility: typeof m['responsibility'] === 'string' && m['responsibility'] ? m['responsibility'] : null,
         workerRef: typeof m['workerRef'] === 'string' && m['workerRef'] ? m['workerRef'] : null,
+        nodeId: typeof m['nodeId'] === 'string' ? m['nodeId'] : (typeof m['node_id'] === 'string' ? m['node_id'] : null),
+        remoteAgentId: typeof m['remoteAgentId'] === 'string' ? m['remoteAgentId'] : (typeof m['remote_agent_id'] === 'string' ? m['remote_agent_id'] : null),
         isCoordinator: m['isCoordinator'] === true,
       })) : undefined;
       const result = dispatcher.agentTeams.startGroupTurn({
@@ -417,6 +435,8 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
           label: typeof m['label'] === 'string' ? m['label'] : '',
           responsibility: typeof m['responsibility'] === 'string' && m['responsibility'] ? m['responsibility'] : null,
           workerRef: typeof m['workerRef'] === 'string' && m['workerRef'] ? m['workerRef'] : null,
+        nodeId: typeof m['nodeId'] === 'string' ? m['nodeId'] : (typeof m['node_id'] === 'string' ? m['node_id'] : null),
+        remoteAgentId: typeof m['remoteAgentId'] === 'string' ? m['remoteAgentId'] : (typeof m['remote_agent_id'] === 'string' ? m['remote_agent_id'] : null),
           isCoordinator: m['isCoordinator'] === true,
         })) : undefined;
         const rawPolicy = strField(body, 'policy');

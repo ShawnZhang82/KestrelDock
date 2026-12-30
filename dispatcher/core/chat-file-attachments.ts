@@ -329,3 +329,75 @@ export function getWorkspaceFileResponseHeaders(fileName: string, inline: boolea
     'Content-Disposition': dispositionValue('attachment'),
   };
 }
+
+
+export function buildFederatedTaskFileAttachments(view: {
+  runId: string;
+  artifacts?: Array<{ name: string; sizeBytes?: number; mimeType?: string }> | null;
+  summary?: string | null;
+  result?: Record<string, unknown> | null;
+}): ChatFileAttachment[] {
+  const out: ChatFileAttachment[] = [];
+  const seenUrls = new Set<string>();
+  const runEnc = encodeURIComponent(view.runId);
+
+  for (const item of (view.artifacts ?? []).slice(0, 20)) {
+    if (!item || typeof item.name !== 'string' || !item.name.trim() || SKIP_ARTIFACT_NAMES.has(item.name)) continue;
+    if (path.basename(item.name) !== item.name) continue;
+    const downloadUrl = `/api/tasks/${runEnc}/artifacts/${encodeURIComponent(item.name)}/download`;
+    if (seenUrls.has(downloadUrl)) continue;
+    seenUrls.add(downloadUrl);
+    out.push({
+      name: item.name,
+      ...(typeof item.sizeBytes === 'number' ? { sizeBytes: item.sizeBytes } : {}),
+      ...(item.mimeType ? { mimeType: item.mimeType } : {}),
+      source: 'artifact',
+      runId: view.runId,
+      artifactName: item.name,
+      downloadUrl,
+      ...(item.mimeType?.startsWith('image/') ? { previewUrl: `${downloadUrl}?inline=1` } : {}),
+    });
+  }
+
+  const texts: string[] = [];
+  if (typeof view.summary === 'string' && view.summary) texts.push(view.summary);
+  const r = view.result;
+  if (r && typeof r === 'object') {
+    for (const k of ['summary', 'answer', 'response', 'report', 'text', 'conclusion']) {
+      const v = r[k];
+      if (typeof v === 'string' && v.trim()) texts.push(v);
+    }
+  }
+  const candidateRelPaths = new Set<string>();
+  for (const text of texts) {
+    for (const m of text.matchAll(/`([^`\n]{1,200})`/g)) if (m[1]) candidateRelPaths.add(m[1].trim());
+    for (const m of text.matchAll(/[\w.-]+\.(?:html?|pdf|json|csv|txt|md|py|js|ts|css|sh|xlsx|docx|pptx|zip|png|jpe?g|webp)/gi)) {
+      if (m[0]) candidateRelPaths.add(m[0]);
+    }
+  }
+  let addedWs = 0;
+  for (const raw of candidateRelPaths) {
+    if (addedWs >= 10) break;
+    if (!raw || raw.length > 200 || raw.includes('\0')) continue;
+    if (raw.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('..')) continue;
+    const segments = raw.split('/');
+    if (segments.some((seg) => seg === '..' || seg === '.' || seg.length === 0)) continue;
+    const baseName = path.basename(raw);
+    if (!baseName || SKIP_ARTIFACT_NAMES.has(baseName)) continue;
+    if (out.some((a) => a.name === baseName && a.source === 'artifact')) continue;
+    const baseUrl = `/api/tasks/${runEnc}/workspace-file/download?path=${encodeURIComponent(raw)}`;
+    if (seenUrls.has(baseUrl)) continue;
+    seenUrls.add(baseUrl);
+    const ext = path.extname(baseName).toLowerCase();
+    out.push({
+      name: baseName,
+      source: 'workspace',
+      runId: view.runId,
+      relativePath: raw,
+      downloadUrl: baseUrl,
+      ...(PREVIEWABLE_EXTS.has(ext) ? { previewUrl: `${baseUrl}&inline=1` } : {}),
+    });
+    addedWs += 1;
+  }
+  return out;
+}

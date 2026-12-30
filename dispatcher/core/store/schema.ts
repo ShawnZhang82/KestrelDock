@@ -821,6 +821,8 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         label TEXT NOT NULL,
         responsibility TEXT NULL,
         worker_ref TEXT NULL,
+        node_id TEXT NULL,
+        remote_agent_id TEXT NULL,
         is_coordinator INTEGER NOT NULL DEFAULT 0,
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
@@ -870,6 +872,13 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     const groupTurnCols = db.prepare('PRAGMA table_info(agent_chat_group_turns)').all() as unknown as Array<{ name: string }>;
     if (groupTurnCols.length > 0 && !groupTurnCols.some((c) => c.name === 'tenant_id')) {
       db.exec('ALTER TABLE agent_chat_group_turns ADD COLUMN tenant_id TEXT NULL');
+    }
+    const groupMemberCols = db.prepare('PRAGMA table_info(agent_chat_group_members)').all() as unknown as Array<{ name: string }>;
+    if (groupMemberCols.length > 0 && !groupMemberCols.some((c) => c.name === 'node_id')) {
+      db.exec('ALTER TABLE agent_chat_group_members ADD COLUMN node_id TEXT NULL');
+    }
+    if (groupMemberCols.length > 0 && !groupMemberCols.some((c) => c.name === 'remote_agent_id')) {
+      db.exec('ALTER TABLE agent_chat_group_members ADD COLUMN remote_agent_id TEXT NULL');
     }
     const threadMetaCols = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
     if (!threadMetaCols.some((c) => c.name === 'session_id')) {

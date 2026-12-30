@@ -117,6 +117,10 @@ function assertModelOverridePair(obj: { model_backend?: string | null; model_id?
 
 const AgentBuiltinToolsSchema = z.array(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)).max(64);
 
+export const FederationExposureSchema = z.enum(['off', 'metadata_only', 'callable']);
+export type FederationExposure = z.infer<typeof FederationExposureSchema>;
+const FED_CALLER_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
 export const AgentDefinitionSchema = z.object({
   id: z.string().regex(AGENT_ID_RE),
   version: z.string().regex(SEMVER_RE),
@@ -158,6 +162,10 @@ export const AgentDefinitionSchema = z.object({
   max_turns: z.number().int().min(1).max(40).optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).optional(),
   permission_profile: z.enum(PERMISSION_PROFILE_IDS).optional(),
+  /** P50.1: Federated directory discoverability & remote invoke policy (default 'off' = fail-closed). */
+  federation_exposure: FederationExposureSchema.optional(),
+  federation_allowed_callers: z.array(z.string().regex(FED_CALLER_ID_RE)).max(32).optional(),
+  federation_max_concurrent: z.number().int().min(1).max(32).optional(),
 }).strict();
 
 const AgentOverlayEntrySchema = z.object({
@@ -187,6 +195,9 @@ const AgentOverlayEntrySchema = z.object({
   max_turns: z.number().int().min(1).max(40).optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).optional(),
   permission_profile: z.enum(PERMISSION_PROFILE_IDS).optional(),
+  federation_exposure: FederationExposureSchema.optional(),
+  federation_allowed_callers: z.array(z.string().regex(FED_CALLER_ID_RE)).max(32).optional(),
+  federation_max_concurrent: z.number().int().min(1).max(32).optional(),
 }).strict();
 
 type StoredAgentOverlay = z.infer<typeof AgentOverlayEntrySchema>;
@@ -218,6 +229,9 @@ const AgentOverlayPatchSchema = z.object({
   max_turns: z.number().int().min(1).max(40).nullable().optional(),
   subagent_policy: z.enum(['auto_review', 'always_ask', 'auto_all']).nullable().optional(),
   permission_profile: z.enum(PERMISSION_PROFILE_IDS).nullable().optional(),
+  federation_exposure: FederationExposureSchema.nullable().optional(),
+  federation_allowed_callers: z.array(z.string().regex(FED_CALLER_ID_RE)).max(32).nullable().optional(),
+  federation_max_concurrent: z.number().int().min(1).max(32).nullable().optional(),
 }).strict();
 
 const AgentOverlayFileSchema = z.object({
@@ -1327,6 +1341,9 @@ export class AgentRegistry {
     max_turns?: number | null;
     subagent_policy?: 'auto_review' | 'always_ask' | 'auto_all' | null;
     permission_profile?: PermissionProfileId | null;
+    federation_exposure?: 'off' | 'metadata_only' | 'callable' | null;
+    federation_allowed_callers?: string[] | null;
+    federation_max_concurrent?: number | null;
   }): AgentRegistryEntry {
     if (input.nickname !== undefined) validateNickname(input.nickname);
     if (input.avatar !== undefined) validateAvatarValue(input.avatar);
@@ -1337,7 +1354,7 @@ export class AgentRegistry {
         'persona_overlay', 'memory_namespace', 'allowed_workflows', 'reasoning_style',
         'model_tier', 'focus_bias', 'soul', 'delegation_enabled', 'allowed_subagents', 'data_policy',
         'model_backend', 'model_id', 'extra_tools', 'tools', 'max_turns', 'subagent_policy', 'permission_profile',
-        'nickname', 'avatar',
+        'nickname', 'avatar', 'federation_exposure', 'federation_allowed_callers', 'federation_max_concurrent',
       ] as const) {
         if (input[key] !== undefined) patch[key] = input[key];
       }
@@ -1443,6 +1460,14 @@ export class AgentRegistry {
       input.subagent_policy !== undefined ? input.subagent_policy ?? undefined : activeExisting?.subagent_policy;
     const permissionProfile =
       input.permission_profile !== undefined ? input.permission_profile ?? undefined : activeExisting?.permission_profile;
+    const federationExposure =
+      input.federation_exposure !== undefined ? input.federation_exposure ?? undefined : activeExisting?.federation_exposure;
+    const federationAllowedCallers =
+      input.federation_allowed_callers !== undefined
+        ? (input.federation_allowed_callers === null ? undefined : Array.from(new Set(input.federation_allowed_callers.map((s) => s.trim()).filter(Boolean))))
+        : activeExisting?.federation_allowed_callers;
+    const federationMaxConcurrent =
+      input.federation_max_concurrent !== undefined ? input.federation_max_concurrent ?? undefined : activeExisting?.federation_max_concurrent;
     const definition = AgentDefinitionSchema.parse({
       id: input.id,
       version,
@@ -1473,6 +1498,9 @@ export class AgentRegistry {
       ...(maxTurns !== undefined ? { max_turns: maxTurns } : {}),
       ...(subagentPolicy ? { subagent_policy: subagentPolicy } : {}),
       ...(permissionProfile ? { permission_profile: permissionProfile } : {}),
+      ...(federationExposure ? { federation_exposure: federationExposure } : {}),
+      ...(federationAllowedCallers && federationAllowedCallers.length > 0 ? { federation_allowed_callers: federationAllowedCallers } : {}),
+      ...(federationMaxConcurrent !== undefined ? { federation_max_concurrent: federationMaxConcurrent } : {}),
     });
     assertModelOverridePair(definition);
     const role = this.roleRegistry.get(definition.role);

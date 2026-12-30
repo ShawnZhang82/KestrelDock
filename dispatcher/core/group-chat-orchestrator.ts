@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import type { ChatFileAttachment } from './chat-file-attachments.js';
 import type {
+  AgentChatMessageRecord,
   GroupChatMemberRecord,
   GroupChatTurnRecord,
   GroupResponsePolicy,
@@ -46,6 +48,7 @@ export interface GroupRunMemberResult {
   taskRunId: string | null;
   status: string;
   summary: string;
+  files?: ChatFileAttachment[];
 }
 
 export interface GroupOrchestratorDeps {
@@ -213,6 +216,73 @@ export interface RunGroupTurnOptions {
   workspace?: string;
   tenantId?: string | null;
   maxReworkRounds?: number;
+  progressIntervalMs?: number;
+}
+
+function memberTimeoutMsFallback(store: StateStore, _member: GroupChatMemberRecord, taskRunId: string): number {
+  try {
+    const sec = store.getTask(taskRunId)?.timeoutSeconds;
+    return sec && sec > 0 ? sec * 1000 : 900_000;
+  } catch {
+    return 900_000;
+  }
+}
+
+export function buildGroupLiveProgressText(input: {
+  events: readonly { eventType?: string; ts?: string; payload?: Record<string, unknown> }[];
+  startedAtMs: number;
+  nowMs: number;
+  timeoutMs: number;
+  label: string;
+}): string {
+  const elapsedSec = Math.max(0, Math.floor((input.nowMs - input.startedAtMs) / 1000));
+  const m = Math.floor(elapsedSec / 60);
+  const s = elapsedSec % 60;
+  const elapsedText = m > 0 ? `${m}m${s}s` : `${s}s`;
+  let action = '模型与工具正在执行';
+  for (let i = input.events.length - 1; i >= 0; i--) {
+    const ev = input.events[i]!;
+    const type = ev.eventType ?? '';
+    const p = ev.payload ?? {};
+    if (type === 'cli_worker_acp_tool') {
+      const title = typeof p['title'] === 'string' ? p['title'] : (typeof p['tool'] === 'string' ? p['tool'] : '工具');
+      const stRaw = typeof p['status'] === 'string' ? p['status'] : '';
+      const stZh: Record<string, string> = { pending: '准备中', in_progress: '执行中', completed: '已完成', failed: '失败', cancelled: '已取消' };
+      const st = stZh[stRaw] ?? stRaw;
+      action = `调用工具：${title}${st ? `（${st}）` : ''}`;
+      break;
+    }
+    if (type === 'pi_tool_call') {
+      action = `调用工具：${String(p['tool'] ?? 'workspace')}`;
+      break;
+    }
+    if (type === 'mcp_tool_call_start') {
+      action = `调用 MCP 工具：${String(p['server'] ?? '')}/${String(p['tool'] ?? '')}`;
+      break;
+    }
+    if (type === 'cli_worker_acp_thinking') {
+      action = '本地模型思考中（长代码/方案推理）';
+      break;
+    }
+    if (type === 'worker_log') {
+      const msg = typeof p['message'] === 'string' ? p['message'].trim() : '';
+      if (msg && !msg.startsWith('{') && !msg.startsWith('[')) {
+        action = `最新输出：${msg.replace(/\s+/g, ' ').slice(-80)}`;
+        break;
+      }
+    }
+  }
+  let lastTsMs = input.startedAtMs;
+  for (const ev of input.events) {
+    const t = ev.ts ? Date.parse(ev.ts) : Number.NaN;
+    if (Number.isFinite(t) && t > lastTsMs) lastTsMs = t;
+  }
+  const silentSec = Math.max(0, Math.floor((input.nowMs - lastTsMs) / 1000));
+  const remainingMin = Math.max(1, Math.ceil((input.timeoutMs - (input.nowMs - input.startedAtMs)) / 60_000));
+  const stallLine = silentSec >= 90
+    ? `\n⚠️ 最近 ${silentSec}s 无新输出事件（本地模型生成大段代码或工具运行可能较慢），剩余超时预算约 ${remainingMin} 分钟，无需重复发送。`
+    : '';
+  return `⏳ ${input.label} 正在执行任务（已运行 ${elapsedText}）\n${action}${stallLine}`;
 }
 
 export class GroupChatOrchestrator {
@@ -260,11 +330,11 @@ export class GroupChatOrchestrator {
     content: string,
     extra: Record<string, unknown> = {},
     tenantId?: string | null,
-  ): void {
+  ): AgentChatMessageRecord {
     const memberAgentId = memberKey
       ? this.deps.stateStore.getGroupConfig(threadId).members.find((m) => m.memberKey === memberKey)?.agentId
       : undefined;
-    this.deps.stateStore.appendChatMessage({
+    return this.deps.stateStore.appendChatMessage({
       threadId,
       targetKind: 'team',
       targetId,
@@ -342,8 +412,64 @@ export class GroupChatOrchestrator {
         chatThreadId: turn.threadId,
       };
 
-      const run = async (member: GroupChatMemberRecord, prompt: string, purpose: GroupRunPurpose) => {
+      const progressIntervalMs = Math.max(10, options.progressIntervalMs ?? 3500);
+
+      const updateLiveRecord = (
+        rec: AgentChatMessageRecord,
+        member: GroupChatMemberRecord,
+        speakerKind: 'member' | 'coordinator',
+        stage: string,
+        content: string,
+        extra: Record<string, unknown>,
+      ): AgentChatMessageRecord =>
+        store.updateChatMessageContent(rec.id, {
+          content,
+          metadata: {
+            groupTurnId: turnId,
+            speakerKind,
+            speakerMemberId: member.memberKey,
+            agentId: member.agentId,
+            ...extra,
+            stage,
+          },
+        }) ?? rec;
+
+      const run = async (
+        member: GroupChatMemberRecord,
+        prompt: string,
+        purpose: GroupRunPurpose,
+      ): Promise<GroupRunMemberResult & { liveMsg?: AgentChatMessageRecord | null }> => {
         let trackedTaskId: string | null = null;
+        let liveMsg: AgentChatMessageRecord | null = null;
+        let liveTimer: ReturnType<typeof setInterval> | null = null;
+        const clearLiveTimer = () => {
+          if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+        };
+        const startLiveTracking = (taskRunId: string, speakerKind: 'member' | 'coordinator') => {
+          if (liveMsg) return;
+          const startedAtMs = Date.now();
+          const timeoutMs = Math.max(60_000, memberTimeoutMsFallback(store, member, taskRunId));
+          const initialText = `⏳ ${member.label} 已开始执行任务（任务 ${taskRunId}），正在启动模型与工具…`;
+          liveMsg = bubble(speakerKind, member.label, member.memberKey, 'progress', initialText, {
+            taskRunId,
+            status: 'running',
+          });
+          let lastEventId = 0;
+          let recentEvents: Array<{ eventType?: string; ts?: string; payload?: Record<string, unknown> }> = [];
+          liveTimer = setInterval(() => {
+            try {
+              const fresh = store.getEvents(taskRunId, 300, lastEventId);
+              if (fresh.length > 0) {
+                lastEventId = fresh[fresh.length - 1]!.id;
+                recentEvents = [...recentEvents, ...fresh].slice(-250);
+              }
+              const nowMs = Date.now();
+              const text = buildGroupLiveProgressText({ events: recentEvents, startedAtMs, nowMs, timeoutMs, label: member.label });
+              if (liveMsg) liveMsg = updateLiveRecord(liveMsg, member, speakerKind, 'progress', text, { taskRunId, status: 'running' });
+            } catch { /* best-effort live progress update */ }
+          }, progressIntervalMs);
+          liveTimer.unref?.();
+        };
         try {
           const res = await this.deps.runMember({
             member,
@@ -351,19 +477,58 @@ export class GroupChatOrchestrator {
             purpose,
             traceId,
             ...commonRunOpts,
+            targetNode: member.nodeId ?? options.targetNode ?? null,
             isCancelled: () => this.isCancelled(turnId),
             onTaskDispatched: (taskRunId) => {
               trackedTaskId = taskRunId;
               turnActiveTasks.add(taskRunId);
+              if (purpose === 'execute' || purpose === 'rework' || purpose === 'direct') {
+                startLiveTracking(taskRunId, member.isCoordinator ? 'coordinator' : 'member');
+              }
               if (this.isCancelled(turnId) && this.deps.cancelTask) {
                 void Promise.resolve(this.deps.cancelTask(taskRunId)).catch(() => {});
               }
             },
           });
-          return res;
+          clearLiveTimer();
+          if (liveMsg && this.isCancelled(turnId)) {
+            liveMsg = updateLiveRecord(liveMsg, member, member.isCoordinator ? 'coordinator' : 'member', 'cancelled', '本轮已取消，该任务执行已中止。', {
+              taskRunId: res.taskRunId ?? trackedTaskId,
+              status: 'cancelled',
+            });
+          }
+          return { ...res, liveMsg };
+        } catch (err) {
+          clearLiveTimer();
+          if (liveMsg) {
+            const msg = err instanceof Error ? err.message : String(err);
+            updateLiveRecord(liveMsg, member, member.isCoordinator ? 'coordinator' : 'member', 'error', `执行任务失败：${msg.slice(0, 200)}`, {
+              taskRunId: trackedTaskId,
+              status: 'failed',
+            });
+          }
+          throw err;
         } finally {
+          clearLiveTimer();
           if (trackedTaskId) turnActiveTasks.delete(trackedTaskId);
         }
+      };
+
+      const reportRunBubble = (
+        speakerKind: 'member' | 'coordinator',
+        label: string,
+        memberKey: string,
+        stage: string,
+        content: string,
+        extra: Record<string, unknown>,
+        tracked: { liveMsg?: AgentChatMessageRecord | null; files?: ChatFileAttachment[] },
+      ) => {
+        const member = memberByKey.get(memberKey);
+        const mergedExtra = tracked.files && tracked.files.length > 0 ? { ...extra, files: tracked.files } : extra;
+        if (tracked.liveMsg && member) {
+          return updateLiveRecord(tracked.liveMsg, member, speakerKind, stage, content, mergedExtra);
+        }
+        return bubble(speakerKind, label, memberKey, stage, content, mergedExtra);
       };
 
       const finishTurn = (status: 'succeeded' | 'failed' | 'cancelled', error?: string) => {
@@ -390,10 +555,10 @@ export class GroupChatOrchestrator {
               const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n你在群聊中被用户点名，请针对用户的点名要求作答。'), 'execute');
               mentionStatuses.push(res.status);
               if (this.isCancelled(turnId)) return;
-              bubble('member', m.label, m.memberKey, 'reply', res.summary, {
+              reportRunBubble('member', m.label, m.memberKey, 'reply', res.summary, {
                 taskRunId: res.taskRunId,
                 status: res.status,
-              });
+              }, res);
             }),
           );
         }
@@ -414,11 +579,11 @@ export class GroupChatOrchestrator {
         if (this.isCancelled(turnId)) return;
         const res = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary), 'direct');
         if (this.isCancelled(turnId)) return;
-        bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', res.summary, {
+        reportRunBubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', res.summary, {
           taskRunId: res.taskRunId,
           status: res.status,
           isCoordinatorAnswer: true,
-        });
+        }, res);
         if (res.status !== 'succeeded') {
           bubble('system', '系统提示', null, 'error', `协调者本次执行未成功（状态：${res.status}），详情见上方回复。`);
           finishTurn('failed', `coordinator execution ended with status '${res.status}'`);
@@ -432,17 +597,27 @@ export class GroupChatOrchestrator {
         store.updateGroupTurn(turnId, { stage: 'executing' });
         const discussMembers = members.length > 1 ? members.filter((m) => m.memberKey !== coordinator.memberKey) : members;
         const discussStatuses: string[] = [];
+        const allDiscussChildRuns: Array<{ run_id: string; role: string; status: string; summary: string }> = [];
+        const allDiscussFiles: ChatFileAttachment[] = [];
         for (const wave of chunkArray(discussMembers, 4)) {
           if (this.isCancelled(turnId)) return;
           await Promise.all(
             wave.map(async (m) => {
-              const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n请围绕话题发表你职责视角的观点与建议，供全群讨论。'), 'execute');
+              const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n请围绕话题结合你的职责视角给出专业方案与贡献（若用户明确要求 HTML/代码/文件等具体交付物，请直接产出并如实汇报文件路径），供全群讨论与整合。'), 'execute');
               discussStatuses.push(res.status);
+              if (res.taskRunId) {
+                allDiscussChildRuns.push({ run_id: res.taskRunId, role: m.roleId, status: res.status, summary: res.summary.slice(0, 200) });
+              }
+              if (res.files) {
+                for (const f of res.files) {
+                  if (allDiscussFiles.length < 20 && !allDiscussFiles.some((x) => x.downloadUrl === f.downloadUrl)) allDiscussFiles.push(f);
+                }
+              }
               if (this.isCancelled(turnId)) return;
-              bubble('member', m.label, m.memberKey, 'reply', res.summary, {
+              reportRunBubble('member', m.label, m.memberKey, 'reply', res.summary, {
                 taskRunId: res.taskRunId,
                 status: res.status,
-              });
+              }, res);
             }),
           );
         }
@@ -460,6 +635,8 @@ export class GroupChatOrchestrator {
         bubble('coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
           ...(sumRes.taskRunId ? { taskRunId: sumRes.taskRunId } : {}),
           status: sumRes.status,
+          ...(allDiscussChildRuns.length > 0 ? { childRuns: allDiscussChildRuns } : {}),
+          ...(allDiscussFiles.length > 0 ? { files: allDiscussFiles } : {}),
         });
         const failedDiscuss = discussStatuses.filter((s) => s !== 'succeeded').length;
         if (failedDiscuss > 0) {
@@ -512,11 +689,11 @@ export class GroupChatOrchestrator {
         if (turn.mode === 'coordinator_loop' || !parsed.directReply) {
           const directRes = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary, '## 说明\n请直接完成用户的执行诉求（如需生成文件请真实写入当前工作区），并如实汇报执行结果与文件路径。'), 'execute');
           if (this.isCancelled(turnId)) return;
-          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', directRes.summary, {
+          reportRunBubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', directRes.summary, {
             taskRunId: directRes.taskRunId,
             status: directRes.status,
             isCoordinatorAnswer: true,
-          });
+          }, directRes);
           if (directRes.status !== 'succeeded') {
             bubble('system', '系统提示', null, 'error', `本轮执行未成功（状态：${directRes.status}），详情见上方回复。`);
             finishTurn('failed', `coordinator fallback execution ended with status '${directRes.status}'`);
@@ -530,11 +707,11 @@ export class GroupChatOrchestrator {
             'execute',
           );
           if (this.isCancelled(turnId)) return;
-          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', directRes.summary, {
+          reportRunBubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', directRes.summary, {
             taskRunId: directRes.taskRunId,
             status: directRes.status,
             isCoordinatorAnswer: true,
-          });
+          }, directRes);
           if (directRes.status !== 'succeeded') {
             bubble('system', '系统提示', null, 'error', `本轮执行未成功（状态：${directRes.status}），详情见上方回复。`);
             finishTurn('failed', `anti-promise execution ended with status '${directRes.status}'`);
@@ -566,7 +743,7 @@ export class GroupChatOrchestrator {
         { plan: parsed.assignments },
       );
 
-      const byKeyOut = new Map<string, { summary: string; taskRunId: string | null; status: string }>();
+      const byKeyOut = new Map<string, { summary: string; taskRunId: string | null; status: string; files?: ChatFileAttachment[] }>();
       const assignByKey = new Map(parsed.assignments.map((a) => [a.memberKey, a]));
       const batches = topoBatches(parsed.assignments);
       for (const batchKeys of batches) {
@@ -583,12 +760,12 @@ export class GroupChatOrchestrator {
                 }).join('\n')}`
               : '';
             const res = await run(m, this.memberPrompt(m, `${a.subTask}${a.expectedDeliverable ? `\n\n交付标准：${a.expectedDeliverable}` : ''}`, ctxSummary, depContext), 'execute');
-            byKeyOut.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status });
+            byKeyOut.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}) });
             if (this.isCancelled(turnId)) return;
-            bubble('member', m.label, m.memberKey, 'reply', res.summary, {
+            reportRunBubble('member', m.label, m.memberKey, 'reply', res.summary, {
               taskRunId: res.taskRunId,
               status: res.status,
-            });
+            }, res);
           }),
         );
       }
@@ -643,13 +820,13 @@ export class GroupChatOrchestrator {
               `## 你之前的交付（初稿）\n${prev.slice(0, 3000)}\n\n## 调度验收未通过原因\n${v.issues}\n\n## 返工要求\n${v.reworkHint || '请针对验收问题修正并给出完整修订后的交付物'}`,
             );
             const res = await run(m, reworkPrompt, 'rework');
-            byKeyOut.set(v.memberKey, { summary: res.summary, taskRunId: res.taskRunId, status: res.status });
+            byKeyOut.set(v.memberKey, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}) });
             if (this.isCancelled(turnId)) return;
-            bubble('member', m.label, m.memberKey, 'rework', res.summary, {
+            reportRunBubble('member', m.label, m.memberKey, 'rework', res.summary, {
               taskRunId: res.taskRunId,
               status: res.status,
               reworkRound: round,
-            });
+            }, res);
           }),
         );
         if (this.isCancelled(turnId)) return;
@@ -680,9 +857,27 @@ export class GroupChatOrchestrator {
         'summary',
       );
       if (this.isCancelled(turnId)) return;
+      const finalChildRuns = parsed.assignments
+        .map((a) => {
+          const out = byKeyOut.get(a.memberKey);
+          if (!out?.taskRunId) return null;
+          const m = memberByKey.get(a.memberKey)!;
+          return { run_id: out.taskRunId, role: m.roleId, status: out.status, summary: out.summary.slice(0, 200) };
+        })
+        .filter((c): c is { run_id: string; role: string; status: string; summary: string } => c !== null);
       bubble('coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
         ...(sumRes.taskRunId ? { taskRunId: sumRes.taskRunId } : {}),
         status: sumRes.status,
+        ...(finalChildRuns.length > 0 ? { childRuns: finalChildRuns } : {}),
+        ...(() => {
+          const merged: ChatFileAttachment[] = [];
+          for (const out of byKeyOut.values()) {
+            for (const f of out.files ?? []) {
+              if (merged.length < 20 && !merged.some((x) => x.downloadUrl === f.downloadUrl)) merged.push(f);
+            }
+          }
+          return merged.length > 0 ? { files: merged } : {};
+        })(),
       });
       if (failedFinalMembers.length > 0 || sumRes.status !== 'succeeded') {
         bubble('system', '系统提示', null, 'error', failedFinalMembers.length > 0

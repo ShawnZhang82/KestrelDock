@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { api, type AgentSummary, type RoleGroupSummary, type WorkerSummary } from '../../lib/api';
+import { api, type AgentSummary, type FederatedAgentCardView, type FederatedPeerAgentsSummaryView, type NodeSummary, type RoleGroupSummary, type WorkerSummary } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
 import { defaultGroupMemberLabel } from '../../lib/domain-normalizers';
 import { groupPolicyLabel, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
@@ -22,6 +22,10 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
   const availableAgents = useMemo(() => agents.filter((a) => a.effective_enabled !== false), [agents]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => availableAgents[0]?.id ?? '');
   const [workers, setWorkers] = useState<WorkerSummary[]>([]);
+  const [nodeOptions, setNodeOptions] = useState<Array<{ value: string; label: string }>>([]);
+  const [peerAgents, setPeerAgents] = useState<FederatedPeerAgentsSummaryView[]>([]);
+  const [dirLoading, setDirLoading] = useState(false);
+  const [dirTick, setDirTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [templateName, setTemplateName] = useState('');
@@ -37,8 +41,63 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
   useEffect(() => {
     let alive = true;
     api.getWorkers().then((res) => { if (alive) setWorkers((res.workers ?? []).filter((w) => w.enabled !== false)); }).catch(() => {});
+    api.getNodes().then((res) => {
+      if (!alive) return;
+      const local = res.local as (NodeSummary & { node_id?: string }) | undefined;
+      const localId = local?.id || local?.node_id || 'local';
+      const opts: Array<{ value: string; label: string }> = [
+        { value: '', label: zh ? '默认（跟随本轮或本机）' : 'Default (turn or local)' },
+        { value: 'auto', label: zh ? '联邦自动选路（auto）' : 'Federation auto (auto)' },
+        { value: localId, label: `${zh ? '本机' : 'Local'}（${localId}）` },
+      ];
+      for (const n of res.nodes ?? []) {
+        const nn = n as NodeSummary & { node_id?: string };
+        const id = nn.id || nn.node_id || '';
+        if (!id || id === localId || nn.enabled === false) continue;
+        opts.push({ value: id, label: `${nn.title && nn.title !== id ? `${nn.title}（${id}）` : id}${nn.online === false ? (zh ? ' · 离线' : ' · offline') : ''}` });
+      }
+      setNodeOptions(opts);
+    }).catch(() => {});
     return () => { alive = false; };
   }, []);
+
+  useEffect(() => {
+    let alive = true;
+    setDirLoading(true);
+    api.getFederationAgentDirectory(dirTick > 0)
+      .then((res) => { if (alive) { setPeerAgents(res.items ?? []); setDirLoading(false); } })
+      .catch(() => { if (alive) setDirLoading(false); });
+    return () => { alive = false; };
+  }, [dirTick]);
+
+  function addRemoteAgentToGroup(card: FederatedAgentCardView, nodeId: string) {
+    if (card.federationExposure !== 'callable') {
+      setError(zh ? `Agent '${card.agentId}' 仅允许被发现，未开启远程调用` : `Agent '${card.agentId}' is metadata-only`);
+      return;
+    }
+    if (members.length >= 8) {
+      setError(zh ? '群成员最多 8 个' : 'At most 8 members');
+      return;
+    }
+    const baseLabel = `${card.displayName || card.agentId}@${nodeId}`.slice(0, 40);
+    let label = baseLabel;
+    let n = 2;
+    while (members.some((m) => m.label === label)) label = `${baseLabel}${n++}`;
+    const next: GroupMemberView = {
+      memberKey: `gm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      agentId: null,
+      remoteAgentId: card.agentId,
+      nodeId,
+      roleId: card.roleId,
+      label,
+      responsibility: card.description ? card.description.slice(0, 120) : (card.focusTags.join(' / ') || null),
+      workerRef: null,
+      isCoordinator: members.length === 0,
+      sortOrder: members.length,
+    };
+    setMembers((prev) => [...prev, next]);
+    setError(null);
+  }
 
   function addAgentToGroup() {
     if (members.length >= 8) {
@@ -57,10 +116,12 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
     const next: GroupMemberView = {
       memberKey: `gm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       agentId: a.id,
+      remoteAgentId: null,
       roleId: a.role || 'general/researcher',
       label,
       responsibility: '',
       workerRef: null,
+      nodeId: null,
       isCoordinator: members.length === 0,
       sortOrder: members.length,
     };
@@ -180,9 +241,51 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
         </div>
         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
           {zh
-            ? '提示：智能主持会在无人被点名时自动判断直接回答还是分派成员；指定一名成员为「调度」负责拆解、分派与验收。'
+            ? '提示：智能主持会在无人被点名时自动判断直接回答还是分派成员；「执行节点」可将不同成员放到不同在线节点并行协作（仅当前群会话生效，远端仍按本机角色权限与策略执行）。'
             : 'Smart host auto-routes unaddressed messages; coordinator decomposes, assigns and reviews tasks.'}
         </div>
+
+        <details class="inline-card" data-federation-agent-directory style={{ background: 'var(--bg-canvas)', border: '1px solid var(--border-subtle)', borderRadius: '8px', padding: '10px 12px' }} open={peerAgents.some((p) => p.agents.length > 0)}>
+          <summary style={{ cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+            <strong style={{ fontSize: '13px' }}>{zh ? '🌐 从在线节点拉取远端 Agent 入群' : '🌐 Pull Remote Agent from Nodes'}</strong>
+            <span style={{ display: 'inline-flex', gap: '8px', alignItems: 'center' }}>
+              {dirLoading && <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{zh ? '读取中…' : 'Loading…'}</span>}
+              <button type="button" class="pill-btn" data-refresh-federation-agents onClick={(e) => { e.preventDefault(); setDirTick((t) => t + 1); }}>{zh ? '刷新节点目录' : 'Refresh directory'}</button>
+            </span>
+          </summary>
+          <div class="field-stack" style={{ gap: '8px', marginTop: '8px' }}>
+            <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+              {zh
+                ? '目录来自各节点共享缓存（TTL 内秒级读取）。只有对方 Agent 设置了「允许被发现并可被远程调用」才会出现在可拉取列表中；执行时仍用对方 Agent 自己的模型与权限配置。'
+                : 'Directory is served from node cache; remote execution always uses the peer Agent canonical config.'}
+            </div>
+            {peerAgents.length === 0 && !dirLoading && (
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '当前未登记其他联邦节点（本机 nodes.yaml 暂无远端节点，或无可发现 Agent）。可在已配置集群的 Hub 界面操作。' : 'No peer agents available.'}</div>
+            )}
+            {peerAgents.map((p) => (
+              <div key={p.nodeId} class="inline-card" data-peer-agent-group={p.nodeId} style={{ padding: '8px 10px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <strong class="mono" style={{ fontSize: '12px' }}>节点 {p.nodeId}</strong>
+                  <span class={`status-chip ${p.online ? 'ok' : 'warn'}`}>
+                    {p.online ? (zh ? '在线' : 'online') : (zh ? '离线' : 'offline')}{p.stale ? (zh ? ' · 缓存快照' : ' · cached') : ''}{p.cacheAgeMs !== null ? ` · ${Math.round(p.cacheAgeMs / 1000)}s` : ''}
+                  </span>
+                </div>
+                {p.agents.length === 0 && <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>{p.error ? (zh ? '目录暂不可用：' : 'Unavailable: ') + p.error.slice(0, 80) : (zh ? '无公开可发现的 Agent' : 'No discoverable agents')}</div>}
+                {p.agents.map((a) => (
+                  <div key={a.agentId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '6px', borderTop: '1px solid var(--border-subtle)', paddingTop: '6px' }}>
+                    <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                      <div style={{ fontSize: '12.5px' }}><strong>{a.displayName}</strong> <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{a.agentId}</span> <span class="status-chip accent" style={{ fontSize: '10.5px' }}>{a.federationExposure === 'callable' ? (zh ? '可调用' : 'callable') : (zh ? '仅可见' : 'view only')}</span></div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{a.roleId}{a.model.modelId ? ` · ${a.model.modelId}` : ''}{a.focusTags.length ? ` · ${a.focusTags.join(', ')}` : ''}</div>
+                    </div>
+                    <button type="button" class="pill-btn" disabled={a.federationExposure !== 'callable' || members.length >= 8} data-add-remote-agent={`${p.nodeId}:${a.agentId}`} onClick={() => addRemoteAgentToGroup(a, p.nodeId)}>
+                      + {zh ? '拉入群' : 'Add'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </details>
 
         <div class="field-stack" style={{ gap: '8px' }}>
           {members.map((m, idx) => (
@@ -203,7 +306,13 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
                 </label>
                 <label class="field-group">
                   <span class="field-label">{zh ? '绑定 Agent / 角色 ID' : 'Role / Agent binding'}</span>
-                  {m.agentId ? (
+                  {m.remoteAgentId ? (
+                    <div style={{ fontSize: '12px', paddingTop: '8px' }}>
+                      <span class="status-chip accent">节点 {m.nodeId || '?'}</span>{' '}
+                      <span class="mono">{m.remoteAgentId}</span>{' '}
+                      <button type="button" class="pill-btn" style={{ fontSize: '11px' }} onClick={() => patchMember(idx, { remoteAgentId: null })}>{zh ? '解除远端绑定' : 'Unbind'}</button>
+                    </div>
+                  ) : m.agentId ? (
                     <div style={{ fontSize: '12px', paddingTop: '8px' }}>
                       <span class="mono">{m.agentId}</span>{' '}
                       <button type="button" class="pill-btn" style={{ fontSize: '11px' }} onClick={() => patchMember(idx, { agentId: null })}>{zh ? '改为仅角色' : 'Role only'}</button>
@@ -217,6 +326,13 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
                 <label class="field-group">
                   <span class="field-label">{zh ? '分工职责（可选）' : 'Responsibility'}</span>
                   <input class="field-input" value={m.responsibility ?? ''} placeholder={zh ? '例如：代码审查、方案撰写、测试验证' : 'e.g. code review'} onInput={(e) => patchMember(idx, { responsibility: (e.currentTarget as HTMLInputElement).value || null })} />
+                </label>
+                <label class="field-group">
+                  <span class="field-label">{zh ? '执行节点（跨节点协作）' : 'Execution node (cross-node)'}</span>
+                  <select class="field-select" data-member-node-select={m.memberKey} value={m.nodeId ?? ''} onChange={(e) => patchMember(idx, { nodeId: (e.currentTarget as HTMLSelectElement).value || null })}>
+                    {nodeOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    {m.nodeId && !nodeOptions.some((o) => o.value === m.nodeId) && <option value={m.nodeId}>{m.nodeId}</option>}
+                  </select>
                 </label>
                 <label class="field-group">
                   <span class="field-label">{zh ? '指定执行 Worker（可选）' : 'Preferred worker'}</span>

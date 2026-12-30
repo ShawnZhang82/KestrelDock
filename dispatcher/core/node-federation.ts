@@ -1471,6 +1471,47 @@ export class NodeFederationManager {
    * existing federation credential. The request token is separately HMAC
    * signed with that credential and bound to this node/run/file/checksum.
    */
+  public async fetchRemoteTaskFile(params: {
+    nodeId: string;
+    remoteRunId: string;
+    kind: 'workspace' | 'artifact';
+    path?: string;
+    name?: string;
+    inline?: boolean;
+  }): Promise<{ status: number; body: Buffer; headers: Record<string, string> }> {
+    const node = this.getNode(params.nodeId);
+    if (!node || !node.enabled) {
+      throw new PolicyViolationError('node_disabled', `Federated node is unavailable or disabled: ${params.nodeId}`);
+    }
+    const base = assertSafeNodeUrl(node.url, node.allow_private_http);
+    const cleanPath = base.pathname.replace(/\/mcp(\/ro)?\/?$/, '').replace(/\/+$/, '');
+    const url = new URL(`${base.origin}${cleanPath}/federation/task-file`);
+    url.searchParams.set('run_id', params.remoteRunId);
+    url.searchParams.set('kind', params.kind);
+    if (params.path !== undefined) url.searchParams.set('path', params.path);
+    if (params.name !== undefined) url.searchParams.set('name', params.name);
+    if (params.inline) url.searchParams.set('inline', '1');
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: this.resolveAuthHeaders(node, 1),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    });
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > 50 * 1024 * 1024) {
+      throw new Error('Remote task file exceeds 50 MB download limit');
+    }
+    const headers: Record<string, string> = {};
+    for (const k of ['content-type', 'content-disposition', 'content-security-policy', 'x-content-type-options', 'cache-control']) {
+      const v = response.headers.get(k);
+      if (v) headers[k] = v;
+    }
+    if (!response.ok) {
+      throw new Error(`Remote task file unavailable (HTTP ${response.status})`);
+    }
+    return { status: response.status, body: buf, headers };
+  }
+
   public async openRemoteArtifactStream(params: {
     nodeId: string;
     runId: string;

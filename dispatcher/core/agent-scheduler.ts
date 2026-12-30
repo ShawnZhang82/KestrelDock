@@ -23,6 +23,7 @@ import type { WorkflowRunStartOptions } from './workflow-coordinator.js';
 
 export interface ScheduledTaskView {
   run_id: string;
+  artifacts?: Array<{ name: string; sizeBytes?: number; mimeType?: string }>;
   role?: string;
   status: string;
   timeout_seconds?: number;

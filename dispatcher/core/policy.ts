@@ -804,6 +804,15 @@ export function validateDispatchRequest(
     );
   }
 
+  if (record['remote_target_agent_id'] !== undefined) {
+    if (typeof record['remote_target_agent_id'] !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_.:-]{0,127}$/.test(record['remote_target_agent_id'].trim())) {
+      throw new PolicyViolationError('invalid_request', 'remote_target_agent_id must be a valid agent identifier');
+    }
+    if (record['agent_id'] !== undefined || record['agent_requirements'] !== undefined) {
+      throw new PolicyViolationError('invalid_agent_route', 'remote_target_agent_id cannot be combined with agent_id or agent_requirements');
+    }
+  }
+
   const request: DispatchRequest = {
     role: record['role'].trim(),
     task: record['task'].trim(),
@@ -820,6 +829,7 @@ export function validateDispatchRequest(
       typeof record['target_node'] === 'string' && record['target_node'].trim()
         ? record['target_node'].trim()
         : undefined,
+    ...(typeof record['remote_target_agent_id'] === 'string' && record['remote_target_agent_id'].trim() ? { remote_target_agent_id: record['remote_target_agent_id'].trim() } : {}),
     inputs: validatedInputs,
     constraints: validatedConstraints,
     timeout_seconds: effectiveTimeoutSeconds,

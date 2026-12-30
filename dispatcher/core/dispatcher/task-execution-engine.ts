@@ -1214,8 +1214,20 @@ export class TaskExecutionEngine {
           : this.agentRegistry.getAgent(selectedAgentId))
       : undefined;
 
+    const remoteTargetAgentId = typeof rawRecord['remote_target_agent_id'] === 'string' && rawRecord['remote_target_agent_id'].trim()
+      ? rawRecord['remote_target_agent_id'].trim()
+      : undefined;
+    if (remoteTargetAgentId) {
+      if (!requestedNode || requestedNode === 'local' || requestedNode === 'auto' || requestedNode === this.nodeFederation.localNodeId) {
+        throw new PolicyViolationError('remote_agent_target_required', 'remote_target_agent_id requires an explicit remote target_node');
+      }
+      if (requestedAgentId !== undefined || rawRecord['agent_requirements'] !== undefined) {
+        throw new PolicyViolationError('invalid_agent_route', 'remote_target_agent_id cannot be combined with local agent_id or agent_requirements');
+      }
+    }
+
     // Explicit remote node routing (or automatic routing for remote-bound project)
-    if (requestedNode && requestedNode !== 'local' && requestedNode !== 'auto') {
+    if (requestedNode && requestedNode !== 'local' && requestedNode !== 'auto' && requestedNode !== this.nodeFederation.localNodeId) {
       const maybeRole = this.getRegistry().get(roleName.trim());
       const { remotePayload } = this.prepareRemoteDispatch(
         requestedNode,

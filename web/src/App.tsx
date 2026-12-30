@@ -1181,10 +1181,13 @@ export function App() {
               label: m.label,
               responsibility: m.responsibility,
               workerRef: m.workerRef,
+              nodeId: m.nodeId ?? null,
+              remoteAgentId: m.remoteAgentId ?? null,
               isCoordinator: m.isCoordinator,
             })),
           } : {})),
           ...(payload.mentionMemberIds?.length ? { mention_member_ids: payload.mentionMemberIds } : {}),
+          ...(payload.nodeId && payload.nodeId !== 'auto' ? { target_node: payload.nodeId } : {}),
           ...(payload.workspace ? { workspace: payload.workspace } : {}),
         };
         const res = await api.sendGroupMessage(sendBody);
