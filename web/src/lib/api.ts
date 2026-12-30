@@ -811,11 +811,14 @@ export interface WorkflowCatalogSummary {
   workflowId: string;
   versionsCount?: number;
   name?: string;
+  owner?: string;
+  tags?: string[];
   activeVersion?: string | null;
   latestPublishedVersion?: string | null;
   latestVersion?: string | null;
   states?: Record<string, string>;
   description?: string;
+  updatedAt?: string;
 }
 
 export interface WorkflowApprovalContext {
@@ -1570,7 +1573,7 @@ export const api = {
   deleteSchedule: (scheduleId: string) =>
     apiJson<Record<string, unknown>>(`/api/schedules/${encodeURIComponent(scheduleId)}`, { method: 'DELETE' }),
   triggerSchedule: (scheduleId: string) =>
-    apiJson<Record<string, unknown>>(`/api/schedules/${encodeURIComponent(scheduleId)}/trigger`, {
+    apiJson<{ run?: Record<string, unknown>; schedule?: ScheduleSummary }>(`/api/schedules/${encodeURIComponent(scheduleId)}/trigger`, {
       method: 'POST',
       body: JSON.stringify({}),
     }),

@@ -1,15 +1,27 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { confirmAction } from '../../components/GlobalFeedbackHost';
 import {
   api,
   type AgentSummary,
   type ScheduleSummary,
+  type TaskSummary,
   type WorkflowCatalogSummary,
 } from '../../lib/api';
 import { agentDisplayName, isAgentOptionAvailable } from '../../lib/domain-normalizers';
+import { statusLabel, statusTone } from '../../lib/labels';
 import { MemoryPanel } from './MemoryPanel';
 import { PaginatedItems } from '../../components/PaginationBar';
 import { ModalDialog } from '../../components/ModalDialog';
+import { JsonViewer } from '../../components/JsonViewer';
+import {
+  formatScheduleRunDuration,
+  formatScheduleTime,
+  normalizeScheduleRun,
+  pickPolledScheduleRun,
+  scheduleRunPresentation,
+  type ManualRunTrackerState,
+  type ScheduleRunView,
+} from './schedule-run-result';
 import {
   buildScheduleBody,
   emptyScheduleFormValues,
@@ -32,9 +44,10 @@ interface SchedulesPanelProps {
   workflows: WorkflowCatalogSummary[];
   schedules: ScheduleSummary[];
   onRefresh: () => void;
+  onOpenWorkflowRunDetail?: (runId: string) => void;
 }
 
-export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: SchedulesPanelProps) {
+export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh, onOpenWorkflowRunDetail }: SchedulesPanelProps) {
   const [form, setForm] = useState<{ editId?: string; values: ScheduleFormValues } | null>(null);
   const [detail, setDetail] = useState<{ schedule: ScheduleSummary; runs: Array<Record<string, unknown>>; showMemory: boolean } | null>(null);
   const [cronCheck, setCronCheck] = useState<{ ok: boolean; text: string } | null>(null);
@@ -42,6 +55,154 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
   const [eventTypeDraft, setEventTypeDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err' | 'accent'; text: string } | null>(null);
+  const [manualRuns, setManualRuns] = useState<Record<string, ManualRunTrackerState>>({});
+  const manualRunsRef = useRef(manualRuns);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  const hasRunningManual = Object.values(manualRuns).some((e) => e.phase === 'running');
+
+  function updateManualRuns(fn: (prev: Record<string, ManualRunTrackerState>) => Record<string, ManualRunTrackerState>) {
+    const next = fn(manualRunsRef.current);
+    manualRunsRef.current = next;
+    setManualRuns(next);
+  }
+
+  async function refreshDetailSilent(scheduleId: string) {
+    try {
+      const res = await api.getSchedule(scheduleId);
+      if (!res.schedule) return;
+      const schedule = res.schedule;
+      setDetail((prev) => (prev && prev.schedule.scheduleId === scheduleId ? { ...prev, schedule, runs: res.runs ?? [] } : prev));
+    } catch {
+      // transient refresh errors ignored
+    }
+  }
+
+  useEffect(() => {
+    if (!hasRunningManual) return;
+    const clockTimer = setInterval(() => setClockNow(Date.now()), 1000);
+    const pollTimer = setInterval(() => {
+      const activeIds = Object.entries(manualRunsRef.current)
+        .filter(([, entry]) => entry.phase === 'running')
+        .map(([id]) => id);
+      if (!activeIds.length) return;
+      void (async () => {
+        let anyFinished = false;
+        for (const scheduleId of activeIds) {
+          try {
+            const res = await api.getSchedule(scheduleId);
+            if (res.schedule) {
+              const schedule = res.schedule;
+              setDetail((prev) => (prev && prev.schedule.scheduleId === scheduleId ? { ...prev, schedule, runs: res.runs ?? [] } : prev));
+            }
+            const runs = (res.runs ?? [])
+              .map((r) => normalizeScheduleRun(r))
+              .filter((r): r is ScheduleRunView => Boolean(r));
+            updateManualRuns((prev) => {
+              const cur = prev[scheduleId];
+              if (!cur || cur.phase !== 'running') return prev;
+              const candidate = pickPolledScheduleRun(runs, { runSeqId: cur.runSeqId, startedAtMs: cur.startedAtMs });
+              if (!candidate) {
+                if (cur.fetchError && Date.now() - cur.startedAtMs > 15_000) {
+                  return { ...prev, [scheduleId]: { ...cur, phase: 'finished' } };
+                }
+                return prev;
+              }
+              const shouldFinish = Boolean(candidate.finishedAt) && (Boolean(cur.httpSettled) || Boolean(cur.fetchError));
+              if (shouldFinish) anyFinished = true;
+              return {
+                ...prev,
+                [scheduleId]: {
+                  ...cur,
+                  run: candidate,
+                  runSeqId: candidate.runSeqId ?? cur.runSeqId,
+                  ...(shouldFinish
+                    ? {
+                        phase: 'finished' as const,
+                        ...(cur.fetchError
+                          ? { note: zh ? '长连接响应中断，以下结果通过后端运行记录轮询确认' : 'Connection dropped; result confirmed via backend run record polling' }
+                          : {}),
+                      }
+                    : {}),
+                },
+              };
+            });
+          } catch {
+            // ignore transient poll failures
+          }
+        }
+        if (anyFinished) onRefreshRef.current();
+      })();
+    }, 2500);
+    return () => {
+      clearInterval(clockTimer);
+      clearInterval(pollTimer);
+    };
+  }, [hasRunningManual, zh]);
+
+  async function handleManualTrigger(sc: ScheduleSummary) {
+    updateManualRuns((prev) => ({
+      ...prev,
+      [sc.scheduleId]: { phase: 'running', startedAtMs: Date.now() },
+    }));
+    setNotice(null);
+    try {
+      const res = await api.triggerSchedule(sc.scheduleId);
+      const run = normalizeScheduleRun(res.run ?? null);
+      const stillActive = Boolean(run && !run.finishedAt && scheduleRunPresentation(run.status, false).isActive);
+      let alive = false;
+      updateManualRuns((prev) => {
+        const cur = prev[sc.scheduleId];
+        if (!cur) return prev;
+        alive = true;
+        return {
+          ...prev,
+          [sc.scheduleId]: {
+            ...cur,
+            phase: stillActive ? 'running' : 'finished',
+            httpSettled: true,
+            run: run ?? cur.run,
+            runSeqId: run?.runSeqId ?? cur.runSeqId,
+          },
+        };
+      });
+      if (alive) {
+        onRefreshRef.current();
+        void refreshDetailSilent(sc.scheduleId);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      updateManualRuns((prev) => (
+        prev[sc.scheduleId] ? { ...prev, [sc.scheduleId]: { ...prev[sc.scheduleId]!, fetchError: msg } } : prev
+      ));
+    }
+  }
+
+  function dismissManualRun(scheduleId: string) {
+    updateManualRuns((prev) => {
+      if (!prev[scheduleId]) return prev;
+      const next = { ...prev };
+      delete next[scheduleId];
+      return next;
+    });
+  }
+
+  function renderManualRunPanel(scheduleId: string, targetKind: 'agent' | 'workflow') {
+    const entry = manualRuns[scheduleId];
+    if (!entry) return null;
+    return (
+      <ManualRunResultPanel
+        scheduleId={scheduleId}
+        entry={entry}
+        zh={zh}
+        targetKind={targetKind}
+        clockNow={clockNow}
+        onDismiss={() => dismissManualRun(scheduleId)}
+        onOpenWorkflowRunDetail={onOpenWorkflowRunDetail}
+      />
+    );
+  }
 
   function defaultTargetId(kind: 'agent' | 'workflow'): string {
     if (kind === 'agent') return agents.find(isAgentOptionAvailable)?.id ?? '';
@@ -329,7 +490,15 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                 <button type="button" class="pill-btn" disabled={busy} onClick={() => void openEdit(sc)}>{zh ? '编辑' : 'Edit'}</button>
                 <button type="button" class="pill-btn" onClick={() => void openDetail(sc)}>{zh ? '详情' : 'Detail'}</button>
-                <button type="button" class="pill-btn" disabled={busy} onClick={() => void runAction(`已手动触发 ${sc.name}`, () => api.triggerSchedule(sc.scheduleId))}>▶ {zh ? '立即执行' : 'Run Now'}</button>
+                <button
+                  type="button"
+                  class="pill-btn primary"
+                  disabled={manualRuns[sc.scheduleId]?.phase === 'running'}
+                  data-schedule-run-now={sc.scheduleId}
+                  onClick={() => void handleManualTrigger(sc)}
+                >
+                  {manualRuns[sc.scheduleId]?.phase === 'running' ? (zh ? '执行中…' : 'Running…') : `▶ ${zh ? '立即执行' : 'Run Now'}`}
+                </button>
                 <button type="button" class="pill-btn" disabled={busy} onClick={() => void runAction(`已重置熔断 ${sc.name}`, () => api.resetScheduleCircuit(sc.scheduleId))}>{zh ? '重置熔断' : 'Reset Circuit'}</button>
                 <button type="button" class="pill-btn" disabled={busy} onClick={() => void runAction(sc.enabled ? '已暂停' : '已启用', () => api.updateSchedule(sc.scheduleId, { enabled: !sc.enabled }))}>
                   {sc.enabled ? (zh ? '暂停' : 'Pause') : (zh ? '启用' : 'Enable')}
@@ -353,6 +522,7 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
                 </button>
               </div>
             </div>
+            {renderManualRunPanel(sc.scheduleId, sc.targetKind)}
           </div>
         )} />
       </div>
@@ -364,7 +534,18 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
           title={`${zh ? '定时任务详情' : 'Schedule detail'} · ${detail.schedule.name}`}
           onClose={() => setDetail(null)}
           headerRight={(
-            <button type="button" class="pill-btn" onClick={() => void openDetail(detail.schedule)}>{zh ? '刷新' : 'Refresh'}</button>
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <button
+                type="button"
+                class="pill-btn primary"
+                disabled={manualRuns[detail.schedule.scheduleId]?.phase === 'running'}
+                data-schedule-detail-run-now
+                onClick={() => void handleManualTrigger(detail.schedule)}
+              >
+                {manualRuns[detail.schedule.scheduleId]?.phase === 'running' ? (zh ? '执行中…' : 'Running…') : `▶ ${zh ? '立即执行' : 'Run Now'}`}
+              </button>
+              <button type="button" class="pill-btn" onClick={() => void refreshDetailSilent(detail.schedule.scheduleId)}>{zh ? '刷新' : 'Refresh'}</button>
+            </div>
           )}
           footer={(
             <button type="button" class="pill-btn" onClick={() => setDetail(null)}>{zh ? '关闭' : 'Close'}</button>
@@ -395,7 +576,7 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
                       const payload = JSON.parse(eventPayloadText || '{}') as Record<string, unknown>;
                       const res = await api.emitScheduleEvent(eventTypeDraft.trim(), payload);
                       setNotice({ tone: 'ok', text: `事件已发送 · 触发 ${res.triggeredCount ?? 0} 个任务` });
-                      void openDetail(detail.schedule);
+                      void refreshDetailSilent(detail.schedule.scheduleId);
                     } catch (err) {
                       setNotice({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
                     }
@@ -406,17 +587,42 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
               </div>
             </div>
           )}
+          {renderManualRunPanel(detail.schedule.scheduleId, detail.schedule.targetKind)}
+
           <div>
             <strong style={{ fontSize: '12.5px' }}>{zh ? `最近运行记录（${detail.runs.length}）` : `Recent runs (${detail.runs.length})`}</strong>
-            <div class="field-stack" style={{ gap: '4px', marginTop: '6px' }}>
+            <div class="field-stack" style={{ gap: '6px', marginTop: '6px' }}>
               {detail.runs.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '暂无运行记录' : 'No runs yet'}</div>}
               <PaginatedItems items={detail.runs} resetKey={detail.schedule.scheduleId} renderItem={(r, i) => {
-                const errText = formatScheduleRunErrorSummary(r);
+                const status = String(r['status'] ?? '');
+                const summaryText = formatScheduleRunErrorSummary(r);
+                const run = normalizeScheduleRun(r);
+                const startedRaw = (typeof r['startedAt'] === 'string' ? r['startedAt'] : null) ?? (typeof r['createdAt'] === 'string' ? r['createdAt'] : null);
                 return (
-                  <div key={i} class="node-health-row" style={{ fontSize: '12px' }}>
-                    <span class="mono">{String(r['status'] ?? '-')}</span>
-                    <span class="mono">{String(r['startedAt'] ?? r['createdAt'] ?? '')}</span>
-                    {errText ? <span style={{ color: r['status'] === 'failed' ? 'var(--err)' : 'var(--text-muted)' }}>{errText.slice(0, 300)}</span> : <span />}
+                  <div key={run?.runSeqId ?? i} class="entity-card" style={{ fontSize: '12px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span class={`status-chip ${statusTone(status)}`}>{statusLabel(status, zh)}</span>
+                        <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          {r['triggerReason'] === 'manual' ? (zh ? '手动触发' : 'Manual') : r['triggerReason'] === 'event' ? (zh ? '事件触发' : 'Event') : (zh ? '定时触发' : 'Scheduled')}
+                        </span>
+                        {run?.tokensUsed ? <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>Token: {run.tokensUsed}</span> : null}
+                      </span>
+                      <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                        {formatScheduleTime(startedRaw)}
+                        {run?.startedAt ? ` · ${zh ? '耗时' : 'duration'} ${formatScheduleRunDuration(run.startedAt, run.finishedAt)}` : ''}
+                      </span>
+                    </div>
+                    {summaryText && (
+                      <div style={{ marginTop: '6px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.55, color: status === 'failed' ? 'var(--err)' : 'var(--text-secondary)' }}>
+                        {summaryText}
+                      </div>
+                    )}
+                    {run?.dispatchedRunId && detail.schedule.targetKind === 'workflow' && onOpenWorkflowRunDetail && (
+                      <div style={{ marginTop: '6px' }}>
+                        <button type="button" class="pill-btn" onClick={() => onOpenWorkflowRunDetail(run.dispatchedRunId!)}>{zh ? '查看工作流运行详情' : 'View workflow run'}</button>
+                      </div>
+                    )}
                   </div>
                 );
               }} />
@@ -424,6 +630,174 @@ export function SchedulesPanel({ zh, agents, workflows, schedules, onRefresh }: 
           </div>
           </div>
         </ModalDialog>
+      )}
+    </div>
+  );
+}
+
+function ManualRunResultPanel({
+  scheduleId,
+  entry,
+  zh,
+  targetKind,
+  clockNow,
+  onDismiss,
+  onOpenWorkflowRunDetail,
+}: {
+  scheduleId: string;
+  entry: ManualRunTrackerState;
+  zh: boolean;
+  targetKind: 'agent' | 'workflow';
+  clockNow: number;
+  onDismiss: () => void;
+  onOpenWorkflowRunDetail?: (runId: string) => void;
+}) {
+  const run = entry.run;
+  const status = run?.status ?? 'dispatched';
+  const pres = scheduleRunPresentation(status, entry.phase === 'finished');
+  const active = entry.phase === 'running' || Boolean(run && !run.finishedAt && pres.isActive);
+  const duration = formatScheduleRunDuration(run?.startedAt ?? entry.startedAtMs, run?.finishedAt ?? (active ? clockNow : null), clockNow);
+  const borderColor = pres.tone === 'err' ? 'var(--err)' : pres.tone === 'accent' || active ? 'var(--accent)' : pres.tone === 'ok' ? 'var(--accent)' : 'var(--border-subtle)';
+
+  return (
+    <div
+      data-schedule-run-result={scheduleId}
+      style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-subtle)', borderLeft: `3px solid ${borderColor}`, background: 'var(--bg-canvas)' }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: '12.5px' }}>{zh ? '手动触发结果' : 'Manual Run Result'}</strong>
+          {run || active ? (
+            <span class={`status-chip ${active && !run ? 'accent' : statusTone(status)}`}>{run ? statusLabel(status, zh) : (zh ? '执行中' : 'Running')}</span>
+          ) : (
+            <span class="status-chip err">{zh ? '触发失败' : 'Trigger failed'}</span>
+          )}
+          <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+            {active ? (zh ? `已等待 ${duration}` : `Elapsed ${duration}`) : (zh ? `耗时 ${duration}` : `Duration ${duration}`)}
+          </span>
+        </div>
+        <button type="button" class="icon-btn" aria-label={zh ? '关闭结果面板' : 'Close result panel'} onClick={onDismiss}>✕</button>
+      </div>
+
+      {active && (
+        <div style={{ fontSize: '12px', color: 'var(--accent)', marginTop: '6px' }}>
+          {entry.fetchError
+            ? (zh ? '长连接响应中断（可能被网关超时截断），正在后台通过运行记录持续跟踪执行状态…' : 'Connection dropped; tracking run status via backend polling…')
+            : (zh ? '任务正在执行，完成后此处会自动显示结果，无需刷新或去别处查找。' : 'Task is running; results will appear here automatically on completion.')}
+        </div>
+      )}
+
+      {run?.summary && (
+        <div style={{ marginTop: '8px', fontSize: '12.5px', lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: status === 'failed' ? 'var(--err)' : 'var(--text-primary)' }}>
+          {run.summary}
+        </div>
+      )}
+
+      {!active && run && pres.headlineZh && status !== 'succeeded' && (
+        <div style={{ marginTop: '6px', fontSize: '12px', color: status === 'failed' ? 'var(--err)' : 'var(--text-secondary)' }}>
+          {zh ? pres.headlineZh : pres.headlineEn}
+        </div>
+      )}
+
+      {entry.phase === 'finished' && !run && entry.fetchError && (
+        <div style={{ marginTop: '8px', fontSize: '12.5px', color: 'var(--err)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{entry.fetchError}</div>
+      )}
+
+      {entry.note && <div style={{ marginTop: '6px', fontSize: '11.5px', color: 'var(--text-muted)' }}>{entry.note}</div>}
+
+      {run && (
+        <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '6px', display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+          <span>{zh ? '开始' : 'Start'}: {formatScheduleTime(run.startedAt)}</span>
+          {run.finishedAt && <span>{zh ? '完成' : 'End'}: {formatScheduleTime(run.finishedAt)}</span>}
+          {run.tokensUsed > 0 && <span>Token: {run.tokensUsed}</span>}
+          {run.dispatchedRunId && <span>Run ID: {run.dispatchedRunId}</span>}
+        </div>
+      )}
+
+      {run && !active && run.dispatchedRunId && targetKind === 'workflow' && onOpenWorkflowRunDetail && (
+        <div style={{ marginTop: '8px' }}>
+          <button type="button" class="pill-btn primary" onClick={() => onOpenWorkflowRunDetail(run.dispatchedRunId!)}>
+            {zh ? '查看工作流运行详情（DAG / 产物 / 审批）' : 'Open Workflow Run Detail (DAG / Artifacts / Approvals)'}
+          </button>
+        </div>
+      )}
+
+      {run && !active && run.dispatchedRunId && targetKind === 'agent' && (
+        <ScheduleTaskOutputPanel runId={run.dispatchedRunId} zh={zh} />
+      )}
+
+      {run?.preflightResult && Object.keys(run.preflightResult).length > 0 && (
+        <details style={{ marginTop: '8px' }}>
+          <summary style={{ cursor: 'pointer', fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '前置检查原始返回 preflightResult' : 'Preflight raw output'}</summary>
+          <JsonViewer value={run.preflightResult} zh={zh} maxHeight={200} compact />
+        </details>
+      )}
+    </div>
+  );
+}
+
+function ScheduleTaskOutputPanel({ runId, zh }: { runId: string; zh: boolean }) {
+  const [task, setTask] = useState<TaskSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [activeArtifact, setActiveArtifact] = useState<string | null>(null);
+  const [artifactText, setArtifactText] = useState('');
+  const [artifactLoading, setArtifactLoading] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    api.getTaskDetail(runId)
+      .then((res) => { if (alive) { setTask(res.task ?? null); setLoading(false); } })
+      .catch((err) => { if (alive) { setError(err instanceof Error ? err.message : String(err)); setLoading(false); } });
+    return () => { alive = false; };
+  }, [runId]);
+
+  async function loadArtifact(name: string) {
+    if (activeArtifact === name) {
+      setActiveArtifact(null);
+      return;
+    }
+    setActiveArtifact(name);
+    setArtifactLoading(true);
+    setArtifactText('');
+    try {
+      const res = await api.getTaskArtifactText(runId, name);
+      setArtifactText(res.content ?? res.text ?? '');
+    } catch (err) {
+      setArtifactText(err instanceof Error ? err.message : String(err));
+    } finally {
+      setArtifactLoading(false);
+    }
+  }
+
+  if (loading) return <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '正在加载 Agent 任务完整输出…' : 'Loading task output…'}</div>;
+  if (error) return <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--err)' }}>{error}</div>;
+  if (!task) return null;
+
+  const hasResult = task.result !== null && task.result !== undefined && !(typeof task.result === 'object' && Object.keys(task.result as object).length === 0);
+
+  return (
+    <div style={{ marginTop: '8px', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--border-subtle)' }} data-schedule-task-output={runId}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: hasResult ? '6px' : '0', flexWrap: 'wrap' }}>
+        <span class="field-label" style={{ marginBottom: 0 }}>{zh ? 'Agent 任务完整输出' : 'Agent Task Output'}</span>
+        <span class={`status-chip ${statusTone(task.status)}`}>{statusLabel(task.status, zh)}</span>
+      </div>
+      {hasResult && <JsonViewer value={task.result} zh={zh} maxHeight={260} compact />}
+      {task.artifacts && task.artifacts.length > 0 && (
+        <div style={{ marginTop: '8px', display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{zh ? '产物文件：' : 'Artifacts:'}</span>
+          {task.artifacts.map((a) => (
+            <button key={a.name} type="button" class={`pill-btn ${activeArtifact === a.name ? 'primary' : ''}`} onClick={() => void loadArtifact(a.name)}>
+              {a.name}
+            </button>
+          ))}
+        </div>
+      )}
+      {activeArtifact && (
+        <pre class="mono" style={{ marginTop: '6px', maxHeight: '240px', overflow: 'auto', fontSize: '11.5px', whiteSpace: 'pre-wrap', wordBreak: 'break-word', padding: '8px', background: 'var(--bg-surface)', borderRadius: '6px' }}>
+          {artifactLoading ? (zh ? '加载产物内容中…' : 'Loading artifact…') : artifactText}
+        </pre>
       )}
     </div>
   );

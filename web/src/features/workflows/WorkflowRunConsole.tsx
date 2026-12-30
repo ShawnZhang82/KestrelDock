@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import {
   api,
   type AgentSummary,
@@ -8,7 +8,7 @@ import {
 } from '../../lib/api';
 import { canDeleteWorkflowRunRecord, resolveWorkflowRunVersion } from './workflow-actions';
 import { statusLabel, statusTone } from '../../lib/labels';
-import { buildRunInputsFromForm, workflowDefinitionFromVersionRes } from './workflow-model';
+import { buildRunInputsFromForm, isSystemDefaultWorkflow, workflowDefinitionFromVersionRes } from './workflow-model';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
 
 interface WorkflowRunConsoleProps {
@@ -30,7 +30,13 @@ export function WorkflowRunConsole({
   onOpenRunDetail,
   onRefresh,
 }: WorkflowRunConsoleProps) {
-  const [launchWfId, setLaunchWfId] = useState(initialWorkflowId || workflows[0]?.workflowId || '');
+  const customWorkflows = useMemo(() => workflows.filter((w) => !isSystemDefaultWorkflow(w)), [workflows]);
+  const systemWorkflows = useMemo(() => workflows.filter((w) => isSystemDefaultWorkflow(w)), [workflows]);
+  const systemWfIds = useMemo(() => new Set(systemWorkflows.map((w) => w.workflowId)), [systemWorkflows]);
+
+  const [launchWfId, setLaunchWfId] = useState(
+    initialWorkflowId || customWorkflows[0]?.workflowId || workflows[0]?.workflowId || '',
+  );
   const [wfVersions, setWfVersions] = useState<Array<{ version?: string; state?: string }>>([]);
   const [launchVer, setLaunchVer] = useState('');
   const [launchDef, setLaunchDef] = useState<WorkflowDefinitionDoc | null>(null);
@@ -44,7 +50,12 @@ export function WorkflowRunConsole({
   const [statusFilter, setStatusFilter] = useState('all');
   const [wfFilter, setWfFilter] = useState('');
   const [limit, setLimit] = useState(25);
-  const runsPg = usePagination(runsData, 10, [statusFilter, wfFilter, limit]);
+  const [systemRunsOpen, setSystemRunsOpen] = useState(false);
+  const customRuns = useMemo(() => runsData.filter((r) => !systemWfIds.has(r.workflowId)), [runsData, systemWfIds]);
+  const systemRuns = useMemo(() => runsData.filter((r) => systemWfIds.has(r.workflowId)), [runsData, systemWfIds]);
+  const runsPg = usePagination(customRuns, 10, [statusFilter, wfFilter, limit]);
+  const systemRunsPg = usePagination(systemRuns, 10, [statusFilter, wfFilter, limit]);
+  const systemRunsForceOpen = Boolean(wfFilter && systemWfIds.has(wfFilter));
   const [deleteTarget, setDeleteTarget] = useState<WorkflowRunSummary | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -55,7 +66,7 @@ export function WorkflowRunConsole({
   );
 
   useEffect(() => {
-    const wf = workflows.find((w) => w.workflowId === launchWfId) ?? workflows[0];
+    const wf = workflows.find((w) => w.workflowId === launchWfId) ?? customWorkflows[0] ?? workflows[0];
     if (!wf) return;
     if (!launchWfId) setLaunchWfId(wf.workflowId);
     let alive = true;
@@ -148,6 +159,35 @@ export function WorkflowRunConsole({
 
   const fields = Object.entries(launchDef?.inputSchema?.fields ?? {});
 
+  function renderRunRow(r: WorkflowRunSummary) {
+    return (
+      <div key={r.runId} class="node-health-row" data-run-id={r.runId}>
+        <div style={{ minWidth: 0 }}>
+          <strong>{r.workflowId}</strong>
+          <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginLeft: '8px' }}>@{r.pinnedVersion ?? r.workflowVersion ?? ''}</span>
+          <span class={`status-chip ${statusTone(r.status)}`} style={{ marginLeft: '8px' }}>{statusLabel(r.status, zh)}</span>
+          <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px' }}>{r.runId} · {r.startedAt || r.createdAt || ''}</div>
+        </div>
+        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+          <button type="button" class="pill-btn primary" onClick={() => onOpenRunDetail(r.runId)}>{zh ? '查看详情' : 'Details'}</button>
+          <button
+            type="button"
+            class="pill-btn"
+            data-delete-wf-run={r.runId}
+            style={{ color: 'var(--err)' }}
+            disabled={!canDeleteWorkflowRunRecord(r.status) || deleteBusy}
+            title={canDeleteWorkflowRunRecord(r.status)
+              ? (zh ? '删除该运行记录' : 'Delete this run record')
+              : (zh ? '运行未结束，请先取消后再删除' : 'Run is still active; cancel it before deleting')}
+            onClick={() => { setDeleteError(null); setDeleteTarget(r); }}
+          >
+            {zh ? '删除' : 'Delete'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div class="field-stack" style={{ gap: '14px' }}>
       {notice && <div class={`status-chip ${notice.tone}`}>{notice.text}</div>}
@@ -164,7 +204,16 @@ export function WorkflowRunConsole({
           <label class="field-group">
             <span class="field-label">Workflow</span>
             <select class="field-select" value={launchWfId} onChange={(e) => { setLaunchWfId((e.currentTarget as HTMLSelectElement).value); setLaunchVer(''); }}>
-              {workflows.map((w) => <option key={w.workflowId} value={w.workflowId}>{w.name || w.workflowId} ({w.workflowId})</option>)}
+              {customWorkflows.length > 0 && (
+                <optgroup label={zh ? '自定义工作流' : 'Custom workflows'}>
+                  {customWorkflows.map((w) => <option key={w.workflowId} value={w.workflowId}>{w.name || w.workflowId} ({w.workflowId})</option>)}
+                </optgroup>
+              )}
+              {systemWorkflows.length > 0 && (
+                <optgroup label={zh ? '系统默认工作流' : 'System default workflows'}>
+                  {systemWorkflows.map((w) => <option key={w.workflowId} value={w.workflowId}>{w.name || w.workflowId} ({w.workflowId})</option>)}
+                </optgroup>
+              )}
             </select>
           </label>
           <label class="field-group">
@@ -210,16 +259,30 @@ export function WorkflowRunConsole({
         </div>
       </div>
 
-      <div class="inline-card">
+      <div class="inline-card" data-wf-custom-runs>
         <div class="inline-card-head" style={{ flexWrap: 'wrap', gap: '8px' }}>
-          <strong>{zh ? `运行记录（${runsData.length}）` : `Runs (${runsData.length})`}</strong>
+          <div>
+            <strong>{zh ? `自定义工作流运行（${customRuns.length}）` : `Custom Workflow Runs (${customRuns.length})`}</strong>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+              {zh ? '重点展示你的自定义工作流运行与审批记录' : 'Runs and approvals for your custom workflows'}
+            </div>
+          </div>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
             <select class="field-select" style={{ width: 'auto' }} value={statusFilter} onChange={(e) => setStatusFilter((e.currentTarget as HTMLSelectElement).value)}>
               {['all', 'queued', 'running', 'awaiting_approval', 'succeeded', 'failed', 'partial', 'cancelled'].map((s) => <option key={s} value={s}>{s === 'all' ? (zh ? '全部状态' : 'All status') : s}</option>)}
             </select>
             <select class="field-select" style={{ width: 'auto' }} value={wfFilter} onChange={(e) => setWfFilter((e.currentTarget as HTMLSelectElement).value)}>
-              <option value="">{zh ? '全部工作流' : 'All workflows'}</option>
-              {workflows.map((w) => <option key={w.workflowId} value={w.workflowId}>{w.workflowId}</option>)}
+              <option value="">{zh ? '全部工作流（含系统）' : 'All workflows (incl. system)'}</option>
+              {customWorkflows.length > 0 && (
+                <optgroup label={zh ? '自定义工作流' : 'Custom workflows'}>
+                  {customWorkflows.map((w) => <option key={w.workflowId} value={w.workflowId}>{w.workflowId}</option>)}
+                </optgroup>
+              )}
+              {systemWorkflows.length > 0 && (
+                <optgroup label={zh ? '系统默认工作流' : 'System default workflows'}>
+                  {systemWorkflows.map((w) => <option key={w.workflowId} value={w.workflowId}>{w.workflowId}</option>)}
+                </optgroup>
+              )}
             </select>
             <select class="field-select" style={{ width: 'auto' }} value={limit} onChange={(e) => setLimit(Number((e.currentTarget as HTMLSelectElement).value))}>
               {[25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
@@ -228,36 +291,49 @@ export function WorkflowRunConsole({
           </div>
         </div>
         <div class="field-stack" style={{ marginTop: '8px' }}>
-          {runsPg.rows.map((r) => (
-            <div key={r.runId} class="node-health-row" data-run-id={r.runId}>
-              <div style={{ minWidth: 0 }}>
-                <strong>{r.workflowId}</strong>
-                <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginLeft: '8px' }}>@{r.pinnedVersion ?? r.workflowVersion ?? ''}</span>
-                <span class={`status-chip ${statusTone(r.status)}`} style={{ marginLeft: '8px' }}>{statusLabel(r.status, zh)}</span>
-                <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px' }}>{r.runId} · {r.startedAt || r.createdAt || ''}</div>
-              </div>
-              <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
-                <button type="button" class="pill-btn primary" onClick={() => onOpenRunDetail(r.runId)}>{zh ? '查看详情' : 'Details'}</button>
-                <button
-                  type="button"
-                  class="pill-btn"
-                  data-delete-wf-run={r.runId}
-                  style={{ color: 'var(--err)' }}
-                  disabled={!canDeleteWorkflowRunRecord(r.status) || deleteBusy}
-                  title={canDeleteWorkflowRunRecord(r.status)
-                    ? (zh ? '删除该运行记录' : 'Delete this run record')
-                    : (zh ? '运行未结束，请先取消后再删除' : 'Run is still active; cancel it before deleting')}
-                  onClick={() => { setDeleteError(null); setDeleteTarget(r); }}
-                >
-                  {zh ? '删除' : 'Delete'}
-                </button>
-              </div>
+          {runsPg.rows.map(renderRunRow)}
+          {customRuns.length === 0 && (
+            <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+              {zh ? '当前筛选条件下暂无自定义工作流运行记录；系统默认工作流的运行记录已收起在下方。' : 'No custom workflow runs match filters. System workflow runs are collapsed below.'}
             </div>
-          ))}
-          {runsData.length === 0 && <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>{zh ? '无匹配的运行记录' : 'No matching runs'}</div>}
+          )}
         </div>
-        <PaginationControls p={runsPg} standalone />
+        {customRuns.length > 0 && <PaginationControls p={runsPg} standalone />}
       </div>
+
+      {systemRuns.length > 0 && (
+        <details
+          class="inline-card"
+          data-wf-system-runs
+          open={systemRunsOpen || systemRunsForceOpen}
+          onToggle={(e) => {
+            if (!systemRunsForceOpen) setSystemRunsOpen((e.currentTarget as HTMLDetailsElement).open);
+          }}
+        >
+          <summary class="wf-disclosure-summary">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <span
+                aria-hidden="true"
+                data-wf-system-runs-arrow
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '22px', height: '22px', borderRadius: '6px', background: 'color-mix(in srgb, var(--accent) 14%, transparent)', color: 'var(--accent)', fontSize: '14px', fontWeight: 700, lineHeight: 1 }}
+              >
+                {(systemRunsOpen || systemRunsForceOpen) ? '▾' : '▸'}
+              </span>
+              <strong>{zh ? `系统默认工作流运行记录（${systemRuns.length}）` : `System Workflow Runs (${systemRuns.length})`}</strong>
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '系统内置工作流历史运行，默认收起' : 'Built-in workflow runs, collapsed by default'}</span>
+              <span class="pill-btn" data-wf-system-runs-toggle-label style={{ pointerEvents: 'none', minHeight: '30px', color: 'var(--accent)', borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)' }}>
+                {(systemRunsOpen || systemRunsForceOpen) ? (zh ? '收起 ▴' : 'Collapse ▴') : (zh ? '展开 ▾' : 'Expand ▾')}
+              </span>
+            </span>
+          </summary>
+          <div class="field-stack" style={{ marginTop: '8px' }}>
+            {systemRunsPg.rows.map(renderRunRow)}
+          </div>
+          <PaginationControls p={systemRunsPg} standalone />
+        </details>
+      )}
       {deleteTarget && (
         <div
           class="kdk-modal-backdrop"

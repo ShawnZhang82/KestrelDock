@@ -1,4 +1,19 @@
-import type { AgentSummary, RoleGroupSummary, WorkflowDefinitionDoc, WorkflowNodeDef } from '../../lib/api';
+import type { AgentSummary, RoleGroupSummary, WorkflowCatalogSummary, WorkflowDefinitionDoc, WorkflowNodeDef } from '../../lib/api';
+
+export function isSystemDefaultWorkflow(
+  w: Pick<WorkflowCatalogSummary, 'owner'> | null | undefined,
+): boolean {
+  const owner = (w?.owner ?? '').trim().toLowerCase();
+  return owner === 'kestreldock' || owner === 'platform';
+}
+
+export function formatWorkflowTimestamp(value?: string | null): string {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export const WORKFLOW_STAGE_KINDS = [
   'agent',

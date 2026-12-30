@@ -3169,3 +3169,22 @@ select.field-input {
 .chat-file-actions a.pill-btn { text-decoration: none; }
 .child-run-chip-btn { cursor: pointer; font: inherit; }
 .child-run-chip-btn:hover { border-color: var(--accent); }
+
+.wf-disclosure-summary {
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  padding: 4px 2px;
+  border-radius: 6px;
+  user-select: none;
+}
+.wf-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+.wf-disclosure-summary:hover {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}

@@ -123,7 +123,7 @@ test('UI wiring: two-tier AgentConfigForm, SettingsWorkbench tiers, First-Run Ba
 
 test('P47 Simple/Pro UI mode model and CLI --mode edge runtime mapping work cleanly', () => {
   const uiMode = loadPureTsModule('web/src/lib/ui-mode.ts');
-  assert.deepEqual(Array.from(uiMode.visibleWorkbenchesForUiMode('simple')), ['workflows', 'agents', 'settings']);
+  assert.deepEqual(Array.from(uiMode.visibleWorkbenchesForUiMode('simple')), ['agents', 'workflows', 'settings']);
   assert.deepEqual(Array.from(uiMode.visibleWorkbenchesForUiMode('pro')), ['work', 'workflows', 'agents', 'fleet', 'settings']);
   assert.equal(uiMode.shouldAutoElevateUiModeForHash({ workbench: 'chat', subTab: null, threadId: null }), false);
   assert.equal(uiMode.shouldAutoElevateUiModeForHash({ workbench: 'settings', subTab: 'models', threadId: null }), false);

@@ -46,6 +46,11 @@ const STATUS_ZH: Record<string, string> = {
   offline: '离线',
   unavailable: '不可用',
   degraded: '降级',
+  dispatched: '已派发执行中',
+  preflight_skipped: '前置检查跳过',
+  overlap_skipped: '重叠跳过',
+  budget_blocked: '预算拦截',
+  circuit_open: '熔断拦截',
 };
 
 const STATUS_EN: Record<string, string> = {
@@ -72,6 +77,11 @@ const STATUS_EN: Record<string, string> = {
   online: 'Online',
   offline: 'Offline',
   open: 'Open',
+  dispatched: 'Running',
+  preflight_skipped: 'Preflight skipped',
+  overlap_skipped: 'Overlap skipped',
+  budget_blocked: 'Budget blocked',
+  circuit_open: 'Circuit open',
   attached: 'Attached',
   managed: 'Managed',
   local: 'Local',
@@ -97,8 +107,9 @@ export function statusTone(value: string | undefined | null): 'ok' | 'warn' | 'e
   if (!value) return '';
   if (value === 'succeeded' || value === 'published' || value === 'ok' || value === 'approved' || value === 'ready' || value === 'normal' || value === 'fresh') return 'ok';
   if (value === 'failed' || value === 'timed_out' || value === 'err' || value === 'rejected' || value === 'error' || value === 'critical') return 'err';
-  if (value === 'running' || value === 'active' || value === 'accent') return 'accent';
+  if (value === 'running' || value === 'active' || value === 'accent' || value === 'dispatched') return 'accent';
   if (value === 'stale') return 'warn';
-  if (value === 'queued' || value === 'awaiting_approval' || value === 'warn' || value === 'warning' || value === 'partial') return 'warn';
+  if (value === 'queued' || value === 'awaiting_approval' || value === 'warn' || value === 'warning' || value === 'partial' || value === 'preflight_skipped' || value === 'overlap_skipped' || value === 'budget_blocked') return 'warn';
+  if (value === 'circuit_open') return 'err';
   return '';
 }

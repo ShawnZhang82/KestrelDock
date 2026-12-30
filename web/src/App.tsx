@@ -1442,6 +1442,21 @@ export function App() {
     );
   }
 
+  const workflowsRailButton = (
+    <button type="button" class={`rail-nav-item ${workbench === 'workflows' ? 'active' : ''}`} data-rail-wb="workflows" onClick={() => setWorkbench('workflows')}>
+      <span>⚡</span>
+      <span class="rail-label">{t(lang, 'wbWorkflows')}</span>
+      <span class="rail-badge">{workflows.length}</span>
+    </button>
+  );
+  const agentsRailButton = (
+    <button type="button" class={`rail-nav-item ${workbench === 'agents' ? 'active' : ''}`} data-rail-wb="agents" onClick={() => setWorkbench('agents')}>
+      <span>🤖</span>
+      <span class="rail-label">{t(lang, 'wbAgents')}</span>
+      <span class="rail-badge">{uiMode === 'simple' ? chatAgents.length : agents.length}</span>
+    </button>
+  );
+
   return (
     <div class={`kdk-shell ${railCollapsed ? 'rail-collapsed' : ''}`}>
       <aside class="kdk-rail" aria-label="Primary Navigation">
@@ -1535,16 +1550,17 @@ export function App() {
               <span class="rail-label">{t(lang, 'wbWork')}</span>
             </button>
           )}
-          <button type="button" class={`rail-nav-item ${workbench === 'workflows' ? 'active' : ''}`} data-rail-wb="workflows" onClick={() => setWorkbench('workflows')}>
-            <span>⚡</span>
-            <span class="rail-label">{t(lang, 'wbWorkflows')}</span>
-            <span class="rail-badge">{workflows.length}</span>
-          </button>
-          <button type="button" class={`rail-nav-item ${workbench === 'agents' ? 'active' : ''}`} data-rail-wb="agents" onClick={() => setWorkbench('agents')}>
-            <span>🤖</span>
-            <span class="rail-label">{t(lang, 'wbAgents')}</span>
-            <span class="rail-badge">{uiMode === 'simple' ? chatAgents.length : agents.length}</span>
-          </button>
+          {uiMode === 'simple' ? (
+            <>
+              {agentsRailButton}
+              {workflowsRailButton}
+            </>
+          ) : (
+            <>
+              {workflowsRailButton}
+              {agentsRailButton}
+            </>
+          )}
           {uiMode === 'pro' && (
             <button type="button" class={`rail-nav-item ${workbench === 'fleet' ? 'active' : ''}`} data-rail-wb="fleet" onClick={() => setWorkbench('fleet')}>
               <span>🖥</span>
@@ -1859,6 +1875,7 @@ export function App() {
               nodeContextNonce={hubContextNode.nonce}
               initialSubTab={(subTabs.agents as 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules' | 'ops' | undefined) ?? null}
               onSubTabChange={(next) => setSubTabs((prev) => ({ ...prev, agents: next }))}
+              onOpenWorkflowRunDetail={(runId) => setActiveWorkflowRunDetailId(runId)}
             />
           )}
 

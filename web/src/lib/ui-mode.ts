@@ -24,7 +24,7 @@ export function visibleWorkbenchesForUiMode(
   mode: DashboardUiMode,
 ): Array<Exclude<HashWorkbenchId, 'chat'>> {
   if (mode === 'simple') {
-    return ['workflows', 'agents', 'settings'];
+    return ['agents', 'workflows', 'settings'];
   }
   return ['work', 'workflows', 'agents', 'fleet', 'settings'];
 }

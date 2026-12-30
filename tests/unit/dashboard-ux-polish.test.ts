@@ -117,3 +117,82 @@ test('Reusable WorkbenchScaffold keeps header+tabs fixed with natural-height scr
     assert.equal(src.includes('wb-list-fill-card') || src.includes('wb-table-scroll'), false, `${rel} must not force-stretch list cards`);
   }
 });
+
+test('workflows page separates custom workflows from collapsed system default workflows', () => {
+  const filename = path.resolve(process.cwd(), 'web/src/features/workflows/workflow-model.ts');
+  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+    fileName: filename,
+  }).outputText;
+  const module = { exports: {} as Record<string, any> };
+  new vm.Script(output).runInContext(vm.createContext({ module, exports: module.exports }));
+  const { isSystemDefaultWorkflow, formatWorkflowTimestamp } = module.exports as {
+    isSystemDefaultWorkflow: (w: { owner?: string } | null) => boolean;
+    formatWorkflowTimestamp: (v?: string | null) => string;
+  };
+
+  assert.equal(isSystemDefaultWorkflow({ owner: 'kestreldock' }), true);
+  assert.equal(isSystemDefaultWorkflow({ owner: 'platform' }), true);
+  assert.equal(isSystemDefaultWorkflow({ owner: 'local' }), false);
+  assert.equal(isSystemDefaultWorkflow({ owner: 'tenant-user' }), false);
+  assert.equal(isSystemDefaultWorkflow({}), false);
+  assert.equal(isSystemDefaultWorkflow(null), false);
+  assert.equal(formatWorkflowTimestamp(''), '—');
+  assert.equal(formatWorkflowTimestamp(null), '—');
+  assert.match(formatWorkflowTimestamp('2026-12-28T11:14:00.847Z'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+
+  const catalogSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/workflows/WorkflowsWorkbench.tsx'), 'utf8');
+  assert.ok(catalogSrc.includes('data-wf-custom-section'), 'Catalog highlights custom workflows section');
+  assert.ok(catalogSrc.includes('data-wf-system-section'), 'Catalog groups system default workflows into a separate section');
+  assert.ok(catalogSrc.includes('data-wf-card={w.workflowId}'), 'Each workflow renders its own standalone card');
+  assert.ok(catalogSrc.includes('data-wf-edit-card={w.workflowId}'), 'Each workflow card has a direct Edit button');
+  assert.ok(catalogSrc.includes('data-wf-expand={w.workflowId}'), 'Each workflow card has an inline versions expand toggle');
+  assert.ok(catalogSrc.includes('data-wf-versions-panel={w.workflowId}'), 'Version list expands inside the owning card');
+  assert.ok(catalogSrc.includes('onClick={() => void openVersionInStudio(w.workflowId)}'), 'Card Edit opens Studio directly without pre-selection');
+  assert.ok(catalogSrc.includes('formatWorkflowTimestamp(v.updatedAt)'), 'Version rows display updatedAt timestamp to distinguish updates');
+  assert.equal(catalogSrc.includes('selectedWfId'), false, 'Catalog no longer relies on remote selected-workflow state');
+
+  const runsSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/workflows/WorkflowRunConsole.tsx'), 'utf8');
+  assert.ok(runsSrc.includes('data-wf-custom-runs'), 'Runs console highlights custom workflow runs');
+  assert.ok(runsSrc.includes('data-wf-system-runs'), 'Runs console collapses system workflow runs in details block');
+  assert.ok(runsSrc.includes('<optgroup'), 'Runs launch and filter dropdowns group custom workflows before system defaults');
+  assert.ok(runsSrc.indexOf('<optgroup label={zh ? \'自定义工作流\'') < runsSrc.indexOf('<optgroup label={zh ? \'系统默认工作流\''), 'Custom optgroup appears before system optgroup');
+});
+
+test('schedule manual trigger result helpers map statuses, match polled runs and format durations', () => {
+  const loadPure = (rel: string) => {
+    const filename = path.resolve(process.cwd(), rel);
+    const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+      fileName: filename,
+    }).outputText;
+    const mod = { exports: {} as Record<string, any> };
+    new vm.Script(output).runInContext(vm.createContext({ module: mod, exports: mod.exports }));
+    return mod.exports as Record<string, any>;
+  };
+  const m = loadPure('web/src/features/agents/schedule-run-result.ts');
+
+  assert.equal(m.scheduleRunPresentation('succeeded', true).tone, 'ok');
+  assert.equal(m.scheduleRunPresentation('failed', true).tone, 'err');
+  assert.equal(m.scheduleRunPresentation('overlap_skipped', true).isActive, false);
+  assert.ok(m.scheduleRunPresentation('circuit_open', true).headlineZh.includes('重置熔断'));
+  assert.equal(m.scheduleRunPresentation('dispatched', false).isActive, true);
+
+  const t0 = Date.parse('2026-12-30T08:00:00.000Z');
+  const run = m.normalizeScheduleRun({
+    runSeqId: 'srun_1', status: 'succeeded', summary: 'done output', dispatchedRunId: 'wfrun_1', tokensUsed: 123,
+    triggerReason: 'manual', startedAt: new Date(t0 + 1000).toISOString(), finishedAt: new Date(t0 + 3500).toISOString(),
+  });
+  assert.equal(run.dispatchedRunId, 'wfrun_1');
+  assert.equal(m.pickPolledScheduleRun([run], { startedAtMs: t0 })?.runSeqId, 'srun_1');
+  const scheduledOld = m.normalizeScheduleRun({ runSeqId: 'srun_old', status: 'succeeded', triggerReason: 'scheduled', startedAt: new Date(t0 - 60_000).toISOString() });
+  assert.equal(m.pickPolledScheduleRun([scheduledOld], { startedAtMs: t0 }), null);
+  assert.equal(m.formatScheduleRunDuration(t0, t0 + 2500), '2.5s');
+  assert.equal(m.formatScheduleRunDuration(t0, t0 + 65_000), '1m 5s');
+  assert.match(m.formatScheduleTime('2026-12-30T08:00:00.000Z'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+
+  const panelSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/agents/SchedulesPanel.tsx'), 'utf8');
+  assert.ok(panelSrc.includes('data-schedule-run-result={scheduleId}'), 'Inline manual run result panel rendered per schedule');
+  assert.ok(panelSrc.includes('data-schedule-run-now={sc.scheduleId}'), 'Run Now button uses per-schedule manual trigger handler');
+  assert.ok(!panelSrc.includes('.slice(0, 300)'), 'Run summaries are no longer truncated to 300 chars');
+});

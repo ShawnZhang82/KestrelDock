@@ -39,6 +39,7 @@ interface AgentsWorkbenchProps {
   nodeContextNonce?: number;
   initialSubTab?: AgentsSubTab | null;
   onSubTabChange?: (tab: AgentsSubTab) => void;
+  onOpenWorkflowRunDetail?: (runId: string) => void;
 }
 
 type AgentsSubTab = 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules' | 'ops';
@@ -65,6 +66,7 @@ export function AgentsWorkbench({
   nodeContextNonce = 0,
   initialSubTab,
   onSubTabChange,
+  onOpenWorkflowRunDetail,
 }: AgentsWorkbenchProps) {
   const zh = lang === 'zh';
   const [subTab, setSubTab] = useState<AgentsSubTab>(initialSubTab ?? 'assistants');
@@ -201,7 +203,7 @@ export function AgentsWorkbench({
         />
       )}
       {subTab === 'schedules' && (
-        <SchedulesPanel zh={zh} agents={agents} workflows={workflows} schedules={schedules} onRefresh={onRefresh} />
+        <SchedulesPanel zh={zh} agents={agents} workflows={workflows} schedules={schedules} onRefresh={onRefresh} onOpenWorkflowRunDetail={onOpenWorkflowRunDetail} />
       )}
       {subTab === 'ops' && (
         <AgentOpsPanel lang={lang} roleGroups={roleGroups} externalNodeId={externalNodeId} nodeContextNonce={nodeContextNonce} />
