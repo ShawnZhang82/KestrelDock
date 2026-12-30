@@ -17,7 +17,7 @@ import type {
 } from './state-store.js';
 import { PolicyViolationError } from './policy.js';
 import { detectReviewVerificationIntent, type SubagentPolicy } from './subagent-instance.js';
-import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
+import { TERMINAL_TASK_STATUSES, type ReasoningMode, type TaskAuditContext } from './types.js';
 import { OPS_ASSISTANT_AGENT_ID, OPS_CONSULT_EVENT } from './ops-consult.js';
 import {
   GroupChatOrchestrator,
@@ -522,6 +522,7 @@ export class AgentTeamService {
     delegationAllowedSubagents?: string[];
     delegationTargetMode?: 'subagents_only' | 'team_members';
     subagentPolicy?: SubagentPolicy;
+    reasoningMode?: ReasoningMode;
     workflowNestingDepth?: number;
     workflowCallStack?: readonly string[];
     rawAssistantOutput?: boolean;
@@ -557,6 +558,7 @@ export class AgentTeamService {
           : {}),
         task: params.prompt,
         wait_seconds: 25,
+        ...(params.reasoningMode ? { reasoning_mode: params.reasoningMode } : {}),
         ...(params.workspace ? { inputs: { workspace: params.workspace } } : {}),
       },
       {
@@ -1399,6 +1401,7 @@ export class AgentTeamService {
     workspace?: string;
     allowRuntimeDelegation?: boolean;
     subagentPolicy?: SubagentPolicy;
+    reasoningMode?: ReasoningMode;
     tenantId?: string;
   }): Promise<{
     threadId: string;
@@ -1479,6 +1482,7 @@ export class AgentTeamService {
         targetNode: input.targetNode,
         prompt: contextualPrompt,
         workspace: input.workspace,
+        ...(input.reasoningMode ? { reasoningMode: input.reasoningMode } : {}),
         traceId: `tr_chat_${randomUUID().slice(0, 12)}`,
         tenantId: input.tenantId ?? null,
         chatThreadId: threadId,
@@ -1641,6 +1645,7 @@ export class AgentTeamService {
           taskRunId: task.run_id,
           status: task.status,
           result: task.result ?? null,
+          ...(input.reasoningMode ? { reasoningMode: input.reasoningMode } : {}),
           ...(linkedWorkflows.length > 0 ? { linkedWorkflows } : {}),
           childRuns,
           ...(opsConsultItems.length > 0 ? { opsConsulted: true } : {}),

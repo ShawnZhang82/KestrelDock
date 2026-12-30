@@ -247,6 +247,7 @@ const ALLOWED_TOP_LEVEL_FIELDS = new Set([
   'wait_seconds',
   'batch_id',
   'task_contract',
+  'reasoning_mode',
 ]);
 
 const ALLOWED_INPUT_FIELDS = new Set([
@@ -756,6 +757,12 @@ export function validateDispatchRequest(
     }
   }
 
+  if (record['reasoning_mode'] !== undefined
+    && record['reasoning_mode'] !== 'off' && record['reasoning_mode'] !== 'low'
+    && record['reasoning_mode'] !== 'medium' && record['reasoning_mode'] !== 'high') {
+    throw new PolicyViolationError('invalid_request', '"reasoning_mode" must be one of off, low, medium, high');
+  }
+
   // Clamp wait_seconds
   let effectiveWaitSeconds = 0;
   if (record['wait_seconds'] !== undefined) {
@@ -819,6 +826,7 @@ export function validateDispatchRequest(
     wait_seconds: effectiveWaitSeconds,
     batch_id: typeof record['batch_id'] === 'string' ? record['batch_id'] : undefined,
     ...(validatedTaskContract ? { task_contract: validatedTaskContract } : {}),
+    ...(record['reasoning_mode'] !== undefined ? { reasoning_mode: record['reasoning_mode'] as DispatchRequest['reasoning_mode'] } : {}),
   };
 
   return {

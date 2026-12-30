@@ -2101,6 +2101,7 @@ export const api = {
     workspace?: string;
     allow_runtime_delegation?: boolean;
     subagent_policy?: 'auto_review' | 'always_ask' | 'auto_all';
+    reasoning_mode?: 'off' | 'low' | 'medium' | 'high';
   }) =>
     apiJson<{
       thread_id?: string;

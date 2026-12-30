@@ -1278,6 +1278,7 @@ export function App() {
               return linkedProj?.root_path ? { workspace: linkedProj.root_path } : {};
             })()),
         ...(payload.allowRuntimeDelegation ? { allow_runtime_delegation: true } : {}),
+        ...(payload.reasoningMode ? { reasoning_mode: payload.reasoningMode } : {}),
       });
       const tid = res.thread_id ?? res.threadId ?? res.thread?.threadId ?? targetTid;
       if (tid && activeThreadIdRef.current === tid) {

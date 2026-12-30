@@ -497,6 +497,11 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
 
   if (method === 'POST' && pathname === '/api/agent-chat/send') {
     const body = (await readJsonBody(req, 4 * 1024 * 1024)) as Record<string, unknown>;
+    const rm = body['reasoning_mode'];
+    if (rm !== undefined && rm !== 'off' && rm !== 'low' && rm !== 'medium' && rm !== 'high') {
+      sendJson(res, 400, { error: { code: 'invalid_request', message: 'reasoning_mode must be off, low, medium, or high' } });
+      return true;
+    }
     try {
       const kindRaw = strField(body, 'target_kind', 'targetKind') ?? 'agent';
       const targetKind: ChatTargetKind =
@@ -526,6 +531,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         ...(body['subagent_policy'] === 'auto_review' || body['subagent_policy'] === 'always_ask' || body['subagent_policy'] === 'auto_all'
           ? { subagentPolicy: body['subagent_policy'] }
           : {}),
+        ...(rm ? { reasoningMode: rm } : {}),
         tenantId,
       });
       sendJson(res, 200, result);

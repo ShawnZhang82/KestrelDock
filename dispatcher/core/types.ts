@@ -752,6 +752,7 @@ export interface DispatchRequest {
   wait_seconds?: number;
   batch_id?: string;
   task_contract?: Record<string, unknown>;
+  reasoning_mode?: ReasoningMode;
 }
 
 // ============================================================================

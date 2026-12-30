@@ -2,6 +2,7 @@ import { resolveEffectiveAgentRuntime, buildPreQueueEffectiveRole } from '../age
 import { applyPermissionProfileEnvelope } from '../permission-profile.js';
 import { applyAgentModelOverride } from '../agent-model-override.js';
 import { createRuntimeDelegationHook } from './delegation-runtime.js';
+import { applyReasoningModeOverride } from '../reasoning-override.js';
 import type { SubagentProposalItem, SubagentProposalSelectionMode } from '../store/subagent-proposal-repository.js';
 import type { SubagentPolicy } from '../subagent-instance.js';
 import { randomUUID } from 'node:crypto';
@@ -2620,6 +2621,7 @@ export class TaskExecutionEngine {
             }
           : undefined;
 
+      const effectiveExecCapability = applyReasoningModeOverride(capability, request.reasoning_mode);
       const execCtx: WorkerExecutionContext = {
         runId,
         role: effectiveExecRole,
@@ -2630,7 +2632,7 @@ export class TaskExecutionEngine {
         prePipelineArtifacts: allArtifacts,
         prePipelineSummaryText,
         backend,
-        capability,
+        capability: effectiveExecCapability,
         extractorBackend: extractor?.backend,
         extractorCapability: extractor?.capability,
         ...(this.loopbackProxy ? { loopbackProxy: this.loopbackProxy } : {}),

@@ -27,7 +27,7 @@ import { AgentAvatar } from './AgentAvatar';
 import { formatGroupFailureMessage, groupMemberColor, groupStageBadgeLabel } from '../features/chat/group-chat-model';
 import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
 import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
-import { partitionSubagentProposals } from '../lib/subagent-cards';
+import { partitionSubagentProposals, reasoningModeBadgeLabel } from '../lib/subagent-cards';
 import { filterWorkflowRunsForChatStage } from '../lib/chat-workflow-scope';
 
 function formatAttachmentSize(bytes?: number): string | null {
@@ -341,6 +341,9 @@ export function ConversationStage({
                       {sender && <AgentAvatar avatar={sender.avatar} agentId={sender.agentId ?? m.targetId} size="sm" />}
                       <strong>{m.role === 'user' ? (m.senderLabel || 'You') : (sender?.label ?? m.senderLabel ?? selectedAgentId ?? 'Agent')}</strong>
                       {groupBadge && <span class="status-chip accent" style={{ fontSize: '10.5px' }}>{groupBadge}</span>}
+                      {m.role !== 'user' && reasoningModeBadgeLabel(metaObj['reasoningMode'], lang) && (
+                        <span class="status-chip" data-reasoning-badge>{reasoningModeBadgeLabel(metaObj['reasoningMode'], lang)}</span>
+                      )}
                       {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
                       {m.role !== 'user' && <MarkdownCopyButton text={m.content} zh={lang !== 'en'} />}
                     </div>

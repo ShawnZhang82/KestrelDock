@@ -101,7 +101,7 @@ function setup(t: test.TestContext) {
   };
 
   return {
-    workdir, dir, store, service, messages, dispatched, makeProposal,
+    workdir, dir, store, service, messages, dispatched, makeProposal, fakeTasks,
     setChildBehavior: (b: 'succeed' | 'fail') => { childBehavior = b; },
   };
 }
@@ -215,4 +215,20 @@ test('single-mode inline synthesis prompt forbids docx masquerade and states fil
   const synthCall = env.dispatched.find((d) => d.req.role !== 'general/tool_runner');
   assert.ok(synthCall, 'inline dispatches continuation synthesis run');
   assert.match(String(synthCall.req.task), /尚未写入工作区/);
+});
+
+test('proposal LLM synthesis inherits reasoning_mode from parent request', async (t) => {
+  const env = setup(t);
+  const items = env.makeProposal('sp_rm_synth', '<html>x</html>', 2);
+  env.fakeTasks.set('parent_sp_rm_synth', {
+    runId: 'parent_sp_rm_synth', status: 'succeeded', summary: 'parent',
+    requestJson: JSON.stringify({ reasoning_mode: 'high' }),
+    metricsJson: null, resultJson: null, maxRetries: 0, timeoutSeconds: 600,
+  });
+  const kimiItem = items.find((it) => it.channelId === 'kimi_code_write')!;
+  await env.service.decide('sp_rm_synth', 'approve', { selectedItemIds: [kimiItem.itemId] });
+  await env.service.waitForIdle('sp_rm_synth', 15_000);
+  const synthCall = env.dispatched.find((d) => d.req.role === 'general/researcher');
+  assert.ok(synthCall, 'LLM synthesis should be dispatched');
+  assert.equal(synthCall.req.reasoning_mode, 'high');
 });

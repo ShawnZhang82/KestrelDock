@@ -8,7 +8,17 @@ import type {
 import type { RoleRegistry } from './registry.js';
 import { PolicyViolationError } from './policy.js';
 import { redactSensitiveText } from './secret-hygiene.js';
-import { TERMINAL_TASK_STATUSES, type TaskAuditContext } from './types.js';
+import { TERMINAL_TASK_STATUSES, type ReasoningMode, type TaskAuditContext } from './types.js';
+
+function resolveParentReasoningMode(stateStore: StateStore, parentRunId: string): ReasoningMode | undefined {
+  try {
+    const raw = stateStore.getTask(parentRunId)?.requestJson;
+    const rm = raw ? (JSON.parse(raw) as Record<string, unknown>)['reasoning_mode'] : undefined;
+    return rm === 'off' || rm === 'low' || rm === 'medium' || rm === 'high' ? rm : undefined;
+  } catch {
+    return undefined;
+  }
+}
 import { summarizeDelegationResultForTool } from './delegation-result-budget.js';
 import { resolveSubagentSessionGrantCategory, SUBAGENT_SESSION_GRANT_KIND, type SubagentPolicy } from './subagent-instance.js';
 import { applyPermissionProfileEnvelope, type PermissionProfileId } from './permission-profile.js';
@@ -484,11 +494,13 @@ export class SubagentProposalService {
       channelIds: selected.flatMap((it) => (it.channelId ? [it.channelId] : [])),
     });
 
+    const synthReasoningMode = resolveParentReasoningMode(this.deps.stateStore, proposal.parentRunId);
     const synthStart = await this.deps.dispatchTask(
       {
         role: proposal.parentRole,
         ...(proposal.parentAgentId ? { agent_id: proposal.parentAgentId } : {}),
         task: synthPrompt,
+        ...(synthReasoningMode ? { reasoning_mode: synthReasoningMode } : {}),
         ...(proposal.workspace ? { inputs: { workspace: proposal.workspace } } : {}),
         wait_seconds: 0,
       },

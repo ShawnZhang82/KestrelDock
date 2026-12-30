@@ -22,7 +22,8 @@ export class OmlxBackend extends OpenAICompatBackend {
       };
     }
     return {
-      chat_template_kwargs: { enable_thinking: true },
+      reasoning_effort: reasoningMode,
+      chat_template_kwargs: { enable_thinking: true, reasoning_effort: reasoningMode },
     };
   }
 }

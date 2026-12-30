@@ -8,6 +8,7 @@ import type {
 } from '../../lib/api';
 import { type Lang, t } from '../../lib/i18n';
 import { buildComposerProjectOptions, chatAgentCompactLabel } from '../../lib/domain-normalizers';
+import { normalizeReasoningModeSetting } from '../../lib/subagent-cards';
 import { collectGroupMentionIds } from './group-chat-model';
 
 export type ComposerMode = 'agent' | 'team' | 'arena' | 'workflow';
@@ -23,6 +24,7 @@ export interface OmniSubmitPayload {
   workspace?: string;
   allowRuntimeDelegation: boolean;
   mentionMemberIds?: string[];
+  reasoningMode?: 'off' | 'low' | 'medium' | 'high';
 }
 
 interface OmniComposerProps {
@@ -82,6 +84,9 @@ export function OmniComposer({
   const [workflowId, setWorkflowId] = useState<string>('');
   const [projectPath, setProjectPath] = useState<string>('');
   const [allowRuntimeDelegation, setAllowRuntimeDelegation] = useState(false);
+  const [reasoningSetting, setReasoningSetting] = useState<string>(() =>
+    normalizeReasoningModeSetting(typeof localStorage !== 'undefined' ? localStorage.getItem('kdk_composer_reasoning_mode') : null),
+  );
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const effectiveMode: ComposerMode = workflowActive ? 'workflow' : mode;
@@ -171,6 +176,7 @@ export function OmniComposer({
       nodeId: selectedNodeId,
       ...(projectPath ? { workspace: projectPath } : {}),
       allowRuntimeDelegation,
+      ...(reasoningSetting ? { reasoningMode: reasoningSetting as 'off' | 'low' | 'medium' | 'high' } : {}),
       ...(submitMode === 'team' ? { mentionMemberIds: collectGroupMentionIds(text, groupMembers) } : {}),
     });
   }
@@ -347,6 +353,27 @@ export function OmniComposer({
                 />
                 <span>{zh ? '允许委派' : 'Allow delegation'}</span>
               </label>
+            )}
+
+            {effectiveMode === 'agent' && (
+              <select
+                class="compact-select"
+                data-reasoning-mode-select
+                aria-label={zh ? '思考深度' : 'Reasoning depth'}
+                title={zh ? '本次消息的思考深度（主要作用于本地推理模型；选择会记住）' : 'Reasoning depth for this message (mainly local reasoning models; remembered)'}
+                value={reasoningSetting}
+                onChange={(e) => {
+                  const v = normalizeReasoningModeSetting((e.currentTarget as HTMLSelectElement).value);
+                  setReasoningSetting(v);
+                  try { localStorage.setItem('kdk_composer_reasoning_mode', v); } catch { /* ignore storage errors */ }
+                }}
+              >
+                <option value="">{zh ? '思考：默认' : 'Thinking: Default'}</option>
+                <option value="off">{zh ? '思考：关闭' : 'Thinking: Off'}</option>
+                <option value="low">{zh ? '思考：轻量' : 'Thinking: Low'}</option>
+                <option value="medium">{zh ? '思考：均衡' : 'Thinking: Medium'}</option>
+                <option value="high">{zh ? '思考：深度' : 'Thinking: High'}</option>
+              </select>
             )}
           </div>
 

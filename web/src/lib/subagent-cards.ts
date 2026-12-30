@@ -123,6 +123,19 @@ export function shouldPollSubagentProposals(
   return false;
 }
 
+export function normalizeReasoningModeSetting(raw: string | null | undefined): '' | 'off' | 'low' | 'medium' | 'high' {
+  return raw === 'off' || raw === 'low' || raw === 'medium' || raw === 'high' ? raw : '';
+}
+
+export function reasoningModeBadgeLabel(mode: unknown, lang: string): string {
+  const zh = lang !== 'en';
+  if (mode === 'off') return zh ? '思考：关闭' : 'Thinking: Off';
+  if (mode === 'low') return zh ? '思考：轻量' : 'Thinking: Low';
+  if (mode === 'medium') return zh ? '思考：均衡' : 'Thinking: Medium';
+  if (mode === 'high') return zh ? '思考：深度' : 'Thinking: High';
+  return '';
+}
+
 export function hasProposalCompletionMessage(
   proposalId: string,
   messages: ReadonlyArray<{ role?: string; senderRole?: string; metadata?: Record<string, unknown> | null }>,
