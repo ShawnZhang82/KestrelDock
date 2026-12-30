@@ -34,6 +34,16 @@ interface TeamsPanelProps {
 export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWithTeam, onStartArena, onOpenChatThread }: TeamsPanelProps) {
   const [teamForm, setTeamForm] = useState<{ edit: boolean; state: TeamFormState } | null>(null);
   const [arenaSelectedTeams, setArenaSelectedTeams] = useState<string[]>([]);
+  const [p48LauncherMode, setP48LauncherMode] = useState<'arena' | 'interrogate' | null>(null);
+  const [launcherPrompt, setLauncherPrompt] = useState('');
+  const [launcherTarget, setLauncherTarget] = useState('');
+  const [launcherRubricText, setLauncherRubricText] = useState('');
+  const [launcherJudgeRole, setLauncherJudgeRole] = useState('coding/reviewer');
+  const [launcherJudgeVendor, setLauncherJudgeVendor] = useState('');
+  const [launcherBlinded, setLauncherBlinded] = useState(true);
+  const [launcherSwapOrder, setLauncherSwapOrder] = useState(false);
+  const [launcherGraft, setLauncherGraft] = useState(false);
+  const [launcherError, setLauncherError] = useState<string | null>(null);
   const [teamRuns, setTeamRuns] = useState<TeamRunSummary[]>([]);
   const [archivedView, setArchivedView] = useState(false);
   const [detailRunId, setDetailRunId] = useState<string | null>(null);
@@ -138,6 +148,61 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
       onRefresh();
     } catch (err) {
       setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Delete failed' });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleLaunchP48Run() {
+    if (!p48LauncherMode) return;
+    const minTeams = p48LauncherMode === 'arena' ? 2 : 1;
+    if (arenaSelectedTeams.length < minTeams || arenaSelectedTeams.length > 4) {
+      setLauncherError(
+        p48LauncherMode === 'arena'
+          ? (zh ? '多队擂台需先在上方勾选 2–4 个团队' : 'Select 2–4 teams above for Arena')
+          : (zh ? '实证对抗审查需先在上方勾选 1–4 个团队' : 'Select 1–4 teams above for Interrogate'),
+      );
+      return;
+    }
+    const rubric = launcherRubricText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    setBusy(true);
+    setLauncherError(null);
+    try {
+      if (p48LauncherMode === 'arena') {
+        if (!launcherPrompt.trim()) {
+          setLauncherError(zh ? '请填写任务提示词' : 'Task prompt is required');
+          return;
+        }
+        const res = await api.runArena(arenaSelectedTeams, launcherPrompt.trim(), {
+          rubric,
+          ...(launcherJudgeRole.trim() ? { judge_role_id: launcherJudgeRole.trim() } : {}),
+          ...(launcherJudgeVendor.trim() ? { judge_vendor_hint: launcherJudgeVendor.trim() } : {}),
+          blinded: launcherBlinded,
+          swap_order: launcherSwapOrder,
+          graft: launcherGraft,
+        });
+        const runId = String(res.teamRun?.teamRunId ?? res.teamRun?.['runId'] ?? '');
+        setP48LauncherMode(null);
+        await loadRuns(archivedView);
+        if (runId) setDetailRunId(runId);
+      } else {
+        if (!launcherPrompt.trim() || !launcherTarget.trim()) {
+          setLauncherError(zh ? '请填写目标意图（Intent）与待审查范围' : 'Intent and target scope are required');
+          return;
+        }
+        const res = await api.runInterrogate(arenaSelectedTeams, launcherPrompt.trim(), launcherTarget.trim(), {
+          rubric,
+        });
+        const runId = String(res.teamRun?.teamRunId ?? res.teamRun?.['runId'] ?? '');
+        setP48LauncherMode(null);
+        await loadRuns(archivedView);
+        if (runId) setDetailRunId(runId);
+      }
+    } catch (err) {
+      setLauncherError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -339,6 +404,22 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
           <button type="button" class="pill-btn primary" data-arena-go-chat onClick={() => onStartArena(arenaSelectedTeams)}>
             {zh ? `在对话页发起擂台${arenaSelectedTeams.length > 0 ? `（已选 ${arenaSelectedTeams.length} 队）` : ''}` : 'Start Arena in Chat'}
           </button>
+          <button
+            type="button"
+            class="pill-btn"
+            data-open-p48-arena
+            onClick={() => { setLauncherError(null); setP48LauncherMode('arena'); }}
+          >
+            {zh ? '⚖️ 脱盲擂台 / Graft' : '⚖️ Blinded Arena / Graft'}
+          </button>
+          <button
+            type="button"
+            class="pill-btn"
+            data-open-p48-interrogate
+            onClick={() => { setLauncherError(null); setP48LauncherMode('interrogate'); }}
+          >
+            {zh ? '🛡️ 实证对抗审查' : '🛡️ Interrogate'}
+          </button>
           {arenaSelectedTeams.length > 0 && (
             <button type="button" class="pill-btn" onClick={() => setArenaSelectedTeams([])}>{zh ? '清空已选团队' : 'Clear selected'}</button>
           )}
@@ -365,7 +446,13 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
                 <span class="mono" style={{ fontSize: '11.5px' }}>{tr.runId}</span>
                 <span class={`status-chip ${tr.status === 'succeeded' ? 'ok' : tr.status === 'failed' ? 'err' : 'accent'}`}>{tr.status}</span>
-                <span class="status-chip">{tr.mode === 'arena' ? (zh ? '多队擂台' : 'Arena') : (zh ? '团队协作' : 'Team')}</span>
+                <span class="status-chip">
+                  {tr.mode === 'arena'
+                    ? (zh ? '多队擂台' : 'Arena')
+                    : tr.mode === 'interrogate'
+                      ? (zh ? '实证对抗' : 'Interrogate')
+                      : (zh ? '团队协作' : 'Team')}
+                </span>
               </div>
               <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{tr.createdAt ? new Date(tr.createdAt).toLocaleString(zh ? 'zh-CN' : 'en-US') : ''}</span>
             </div>
@@ -431,6 +518,107 @@ export function TeamsPanel({ zh, agents, roleGroups, teams, onRefresh, onChatWit
           onConfirm={confirmDlg.onConfirm}
           onCancel={() => setConfirmDlg(null)}
         />
+      )}
+
+      {p48LauncherMode && (
+        <ModalDialog
+          size="lg"
+          testId="p48-arena-interrogate-modal"
+          title={
+            p48LauncherMode === 'arena'
+              ? (zh ? '⚖️ 脱盲跨厂商擂台 / Pick+Graft（P48）' : '⚖️ Blinded Arena & Pick+Graft')
+              : (zh ? '🛡️ 实证对抗审查（Interrogate · P48）' : '🛡️ Adversarial Interrogate Review')
+          }
+          error={launcherError}
+          onClose={() => { if (!busy) setP48LauncherMode(null); }}
+          footer={(
+            <>
+              <button type="button" class="pill-btn" disabled={busy} onClick={() => setP48LauncherMode(null)}>{zh ? '取消' : 'Cancel'}</button>
+              <button type="button" class="pill-btn primary" data-submit-p48-run disabled={busy} onClick={() => void handleLaunchP48Run()}>
+                {busy
+                  ? (zh ? '执行中…' : 'Running…')
+                  : p48LauncherMode === 'arena'
+                    ? (zh ? '发起脱盲擂台' : 'Run Blinded Arena')
+                    : (zh ? '发起实证对抗审查' : 'Run Interrogate')}
+              </button>
+            </>
+          )}
+        >
+          <div class="field-stack" style={{ gap: '10px' }}>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <span class="field-label">{zh ? '已选团队：' : 'Selected teams:'}</span>
+              {arenaSelectedTeams.length === 0 ? (
+                <span class="status-chip warn">{zh ? '请先在团队卡片上点击「+ Arena」勾选团队' : 'Select teams on the cards above first'}</span>
+              ) : (
+                arenaSelectedTeams.map((tid) => <span key={tid} class="status-chip accent mono">{tid}</span>)
+              )}
+            </div>
+            <label class="field-group">
+              <span class="field-label">
+                {p48LauncherMode === 'arena'
+                  ? (zh ? '竞赛任务目标（Prompt）' : 'Arena Task Prompt')
+                  : (zh ? '预期意图（Stated Intent）' : 'Stated Intent')}
+              </span>
+              <textarea
+                class="field-textarea"
+                rows={3}
+                value={launcherPrompt}
+                placeholder={p48LauncherMode === 'arena' ? (zh ? '描述需要多队并行竞优的任务…' : 'Describe the task for competing teams…') : (zh ? '说明本次改动或设计必须满足的行为意图…' : 'State the behavior this change must preserve…')}
+                onInput={(e) => setLauncherPrompt((e.currentTarget as HTMLTextAreaElement).value)}
+              />
+            </label>
+            {p48LauncherMode === 'interrogate' && (
+              <label class="field-group">
+                <span class="field-label">{zh ? '待审查范围 / Diff / 目标说明' : 'Target Scope / Diff Description'}</span>
+                <textarea
+                  class="field-textarea"
+                  rows={3}
+                  value={launcherTarget}
+                  placeholder={zh ? '例如：分支 diff 涉及 workflow-coordinator.ts 取消与审批状态机…' : 'Describe target files, diff, or design to stress-test…'}
+                  onInput={(e) => setLauncherTarget((e.currentTarget as HTMLTextAreaElement).value)}
+                />
+              </label>
+            )}
+            <label class="field-group">
+              <span class="field-label">{zh ? '评分 / 审查维度（每行一条，可选）' : 'Rubric / Focus Areas (one per line, optional)'}</span>
+              <textarea
+                class="field-textarea"
+                rows={2}
+                value={launcherRubricText}
+                placeholder={zh ? '正确性与边界安全\n实现简洁度与可维护性' : 'Correctness & edge cases\nSimplicity & maintainability'}
+                onInput={(e) => setLauncherRubricText((e.currentTarget as HTMLTextAreaElement).value)}
+              />
+            </label>
+            {p48LauncherMode === 'arena' && (
+              <>
+                <div class="agent-form-grid">
+                  <label class="field-group">
+                    <span class="field-label">{zh ? '裁判角色（可选）' : 'Judge Role (optional)'}</span>
+                    <input class="field-input mono" value={launcherJudgeRole} onInput={(e) => setLauncherJudgeRole((e.currentTarget as HTMLInputElement).value)} />
+                  </label>
+                  <label class="field-group">
+                    <span class="field-label">{zh ? '裁判模型厂商提示（用于跨厂商校验）' : 'Judge Vendor Hint (cross-vendor check)'}</span>
+                    <input class="field-input mono" placeholder="e.g. gemini-4-neon / gpt-5 / deepseek" value={launcherJudgeVendor} onInput={(e) => setLauncherJudgeVendor((e.currentTarget as HTMLInputElement).value)} />
+                  </label>
+                </div>
+                <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '12.5px' }}>
+                  <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    <input type="checkbox" checked={launcherBlinded} onChange={(e) => setLauncherBlinded((e.currentTarget as HTMLInputElement).checked)} />
+                    <span>{zh ? '匿名脱盲裁判（隐藏队名与耗时）' : 'Blinded judge (hide identities)'}</span>
+                  </label>
+                  <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    <input type="checkbox" checked={launcherSwapOrder} onChange={(e) => setLauncherSwapOrder((e.currentTarget as HTMLInputElement).checked)} />
+                    <span>{zh ? 'A/B 换序双判（防位置偏置）' : 'Swap-order pass (position bias check)'}</span>
+                  </label>
+                  <label style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    <input type="checkbox" checked={launcherGraft} onChange={(e) => setLauncherGraft((e.currentTarget as HTMLInputElement).checked)} />
+                    <span>{zh ? '启用 Pick + Graft 择优嫁接' : 'Enable Pick + Graft synthesis'}</span>
+                  </label>
+                </div>
+              </>
+            )}
+          </div>
+        </ModalDialog>
       )}
 
       {detailRunId && (

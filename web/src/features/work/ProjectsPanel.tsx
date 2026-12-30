@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type NodeSummary, type ProjectSummary } from '../../lib/api';
 import { QuickDispatchModal } from './QuickDispatchModal';
+import { ProjectVerificationSection } from './ProjectVerificationSection';
 import { ModalDialog } from '../../components/ModalDialog';
 import { confirmAction } from '../../components/GlobalFeedbackHost';
 import { buildProjectPatchBody, buildProjectSaveBody, canDeleteProjectFiles } from './work-models';
@@ -342,6 +343,8 @@ export function ProjectsPanel({ zh }: { zh: boolean }) {
                 <strong style={{ fontSize: '12.5px' }}>PROJECT.md 上下文</strong>
                 <pre class="mono" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '11.5px', maxHeight: '220px', overflowY: 'auto' }}>{detail.context_markdown || '（无上下文文件）'}</pre>
               </div>
+
+              <ProjectVerificationSection zh={zh} projectId={detail.id} />
 
             </div>
           </div>

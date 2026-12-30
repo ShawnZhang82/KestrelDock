@@ -96,6 +96,33 @@ export function normalizeTeamRunSummary(input: unknown): TeamRunSummary {
   for (const [k, v] of Object.entries(scores)) {
     if (typeof v === 'number' && Number.isFinite(v)) scoresOut[k] = v;
   }
+  const candidateLabelsRaw = record(jv['candidateLabels']);
+  const candidateLabels: Record<string, string> = {};
+  for (const [k, v] of Object.entries(candidateLabelsRaw)) {
+    if (typeof v === 'string' && v.trim()) candidateLabels[k] = v.trim();
+  }
+  const participantVendors = Array.isArray(jv['participantVendors'])
+    ? jv['participantVendors'].map((x) => String(x)).filter(Boolean)
+    : undefined;
+  const graftedFromTeamIds = Array.isArray(jv['graftedFromTeamIds'])
+    ? jv['graftedFromTeamIds'].map((x) => String(x)).filter(Boolean)
+    : undefined;
+  const crossVendorRaw = text(jv['crossVendorStatus']);
+  const crossVendorStatus: 'verified' | 'same_vendor_warning' | 'unknown' | undefined =
+    crossVendorRaw === 'verified' ||
+    crossVendorRaw === 'same_vendor_warning' ||
+    crossVendorRaw === 'unknown'
+      ? crossVendorRaw
+      : undefined;
+  const interrogateReport =
+    jv['interrogateReport'] && typeof jv['interrogateReport'] === 'object' && !Array.isArray(jv['interrogateReport'])
+      ? (jv['interrogateReport'] as TeamRunSummary['judgeVerdict'] extends infer V
+          ? V extends { interrogateReport?: infer R }
+            ? R
+            : never
+          : never)
+      : undefined;
+
   const judgeVerdict = jvRaw && typeof jvRaw === 'object' && !Array.isArray(jvRaw)
     ? {
         ...(jv['winnerTeamId'] !== undefined ? { winnerTeamId: (jv['winnerTeamId'] as string | null) } : {}),
@@ -103,6 +130,16 @@ export function normalizeTeamRunSummary(input: unknown): TeamRunSummary {
         ...(text(jv['rationale']) ? { rationale: text(jv['rationale']) } : {}),
         ...(Object.keys(scoresOut).length > 0 ? { scoresByTeamId: scoresOut } : {}),
         ...(text(jv['judgedBy']) ? { judgedBy: text(jv['judgedBy']) } : {}),
+        ...(typeof jv['blinded'] === 'boolean' ? { blinded: jv['blinded'] } : {}),
+        ...(Object.keys(candidateLabels).length > 0 ? { candidateLabels } : {}),
+        ...(crossVendorStatus ? { crossVendorStatus } : {}),
+        ...(jv['judgeVendor'] !== undefined ? { judgeVendor: (jv['judgeVendor'] as string | null) } : {}),
+        ...(participantVendors ? { participantVendors } : {}),
+        ...(typeof jv['swapOrderChecked'] === 'boolean' ? { swapOrderChecked: jv['swapOrderChecked'] } : {}),
+        ...(typeof jv['positionBiasDetected'] === 'boolean' ? { positionBiasDetected: jv['positionBiasDetected'] } : {}),
+        ...(jv['graftSummary'] !== undefined ? { graftSummary: (jv['graftSummary'] as string | null) } : {}),
+        ...(graftedFromTeamIds ? { graftedFromTeamIds } : {}),
+        ...(interrogateReport !== undefined ? { interrogateReport } : {}),
       }
     : null;
 

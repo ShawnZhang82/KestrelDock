@@ -118,8 +118,28 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
           <div class="field-stack" style={{ marginTop: '10px' }}>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
               <span class={`status-chip ${run.status === 'succeeded' ? 'ok' : run.status === 'running' ? 'accent' : run.status === 'failed' ? 'err' : 'warn'}`}>{run.status}</span>
-              <span class="status-chip">{run.mode === 'arena' ? 'Arena 擂台' : '团队任务'}</span>
-              {run.winnerTeamId && <span class="status-chip ok">优胜: {run.winnerTeamId}</span>}
+              <span class="status-chip">
+                {run.mode === 'arena'
+                  ? (zh ? 'Arena 擂台' : 'Arena')
+                  : run.mode === 'interrogate'
+                    ? (zh ? 'Interrogate 实证对抗' : 'Interrogate')
+                    : (zh ? '团队任务' : 'Team')}
+              </span>
+              {run.judgeVerdict?.blinded && <span class="status-chip accent">{zh ? '已脱盲' : 'Blinded'}</span>}
+              {run.judgeVerdict?.crossVendorStatus === 'verified' && (
+                <span class="status-chip ok">{zh ? `跨厂商裁判 ✓ (${run.judgeVerdict.judgeVendor || 'verified'})` : `Cross-vendor ✓ (${run.judgeVerdict.judgeVendor || 'verified'})`}</span>
+              )}
+              {run.judgeVerdict?.crossVendorStatus === 'same_vendor_warning' && (
+                <span class="status-chip warn">{zh ? `同厂商裁判提醒 (${run.judgeVerdict.judgeVendor || ''})` : `Same-vendor judge (${run.judgeVerdict.judgeVendor || ''})`}</span>
+              )}
+              {run.judgeVerdict?.swapOrderChecked && (
+                <span class={`status-chip ${run.judgeVerdict.positionBiasDetected ? 'warn' : 'ok'}`}>
+                  {run.judgeVerdict.positionBiasDetected
+                    ? (zh ? 'A/B 换序检测到位置偏置 ⚠' : 'Position bias detected ⚠')
+                    : (zh ? 'A/B 换序一致 ✓' : 'Swap-order consistent ✓')}
+                </span>
+              )}
+              {run.winnerTeamId && <span class="status-chip ok">{zh ? `优胜: ${run.winnerTeamId}` : `Winner: ${run.winnerTeamId}`}</span>}
               {run.createdAt && <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>{run.createdAt}</span>}
             </div>
             {run.prompt && <div style={{ whiteSpace: 'pre-wrap', fontSize: '12.5px' }}><strong>Prompt: </strong>{run.prompt}</div>}
@@ -144,6 +164,62 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
                   </div>
                 )}
                 {run.judgeVerdict.rationale && <div style={{ fontSize: '12px', whiteSpace: 'pre-wrap', marginTop: '6px' }}>{run.judgeVerdict.rationale}</div>}
+                {run.judgeVerdict.graftSummary && (
+                  <div class="inline-card" data-arena-graft-summary style={{ marginTop: '8px', borderColor: 'var(--accent)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong>{zh ? '🧬 Pick + Graft 融合方案' : '🧬 Pick + Graft Synthesized Solution'}</strong>
+                      {run.judgeVerdict.graftedFromTeamIds && run.judgeVerdict.graftedFromTeamIds.length > 0 && (
+                        <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                          {zh ? '融合来源：' : 'Grafted from: '}{run.judgeVerdict.graftedFromTeamIds.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: '12px', whiteSpace: 'pre-wrap', marginTop: '4px' }}>{run.judgeVerdict.graftSummary}</div>
+                  </div>
+                )}
+              </div>
+            )}
+            {run.judgeVerdict?.interrogateReport && (
+              <div class="inline-card" data-interrogate-report style={{ background: 'var(--bg-canvas)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <strong>{zh ? '🛡️ 实证对抗审查报告（Interrogate）' : '🛡️ Adversarial Interrogate Report'}</strong>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    <span class={`status-chip ${run.judgeVerdict.interrogateReport.totalVerifiedFindings > 0 ? 'err' : 'ok'}`}>
+                      {zh
+                        ? `已实证缺陷 ${run.judgeVerdict.interrogateReport.totalVerifiedFindings}`
+                        : `Verified findings: ${run.judgeVerdict.interrogateReport.totalVerifiedFindings}`}
+                    </span>
+                    <span class="status-chip">
+                      {zh
+                        ? `已过滤无证据项 ${run.judgeVerdict.interrogateReport.totalDroppedFindings}`
+                        : `Dropped unverified: ${run.judgeVerdict.interrogateReport.totalDroppedFindings}`}
+                    </span>
+                  </div>
+                </div>
+                {run.judgeVerdict.interrogateReport.verifiedFindings.length === 0 ? (
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '6px' }}>
+                    {zh ? '无通过运行实证检验的缺陷。' : 'No verified findings survived evidence filtering.'}
+                  </div>
+                ) : (
+                  <div class="field-stack" style={{ gap: '8px', marginTop: '8px' }}>
+                    {run.judgeVerdict.interrogateReport.verifiedFindings.map((f, idx) => (
+                      <div key={idx} class="inline-card" style={{ padding: '8px 10px' }}>
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span class={`status-chip ${f.severity === 'critical' || f.severity === 'high' ? 'err' : 'warn'}`}>{f.severity}</span>
+                          <strong>{f.title}</strong>
+                          {f.location && <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{f.location}</span>}
+                          <span class="mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>by {f.reportedBy.join(', ')}</span>
+                        </div>
+                        <div style={{ fontSize: '12px', marginTop: '4px' }}>
+                          <div><strong>{zh ? '复现命令：' : 'Command: '}</strong><code class="mono">{f.command}</code></div>
+                          <div style={{ marginTop: '2px' }}><strong>{zh ? '实测输出：' : 'Observed: '}</strong><span class="mono">{f.observedOutput}</span></div>
+                          <div style={{ marginTop: '2px' }}><strong>{zh ? '预期行为：' : 'Expected: '}</strong>{f.expectedBehavior}</div>
+                          {f.rootCause && <div style={{ marginTop: '2px', color: 'var(--text-secondary)' }}><strong>{zh ? '根因：' : 'Root cause: '}</strong>{f.rootCause}</div>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
             {run.humanWinnerTeamId && (

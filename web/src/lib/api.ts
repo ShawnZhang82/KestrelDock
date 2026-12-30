@@ -593,6 +593,98 @@ export interface TeamRunOutcomeView {
   memberResults?: TeamRunMemberResultView[];
 }
 
+export type ReasoningBudgetPreset = 'small' | 'medium' | 'large';
+
+export interface InterrogateFindingView {
+  title: string;
+  severity: 'critical' | 'high' | 'medium' | 'low';
+  command: string;
+  observedOutput: string;
+  expectedBehavior: string;
+  rootCause: string;
+  location?: string | null;
+  reportedBy: string[];
+}
+
+export interface InterrogateReportView {
+  intent: string;
+  verifiedFindings: InterrogateFindingView[];
+  droppedCountsByReviewer: Record<string, number>;
+  droppedReasonsByReviewer?: Record<string, string[]>;
+  totalRawFindings: number;
+  totalVerifiedFindings: number;
+  totalDroppedFindings: number;
+  reviewerCount: number;
+  decidedAt: string;
+}
+
+export interface DecisionTrailEntryView {
+  ts: string;
+  runId: string;
+  phase: string;
+  decision: string;
+  why: string;
+  evidenceRef: string;
+  result: string;
+  actorId?: string | null;
+  relaxedGate?: boolean;
+  countersignedBy?: string | null;
+}
+
+export interface DecisionTrailAttentionFlagView {
+  code: string;
+  severity: 'high' | 'medium' | 'low';
+  entryIndex: number;
+  phase: string;
+  message: string;
+}
+
+export interface ProjectVerificationFeatureView {
+  id: string;
+  name: string;
+  entry_point: string;
+  steps: string[];
+  observable_end_state: string;
+  gotchas?: string[];
+}
+
+export interface ProjectVerificationSpecView {
+  schema_version: 1;
+  app_name: string;
+  surface: 'web_ui' | 'cli' | 'api' | 'service' | 'library';
+  launch: {
+    command: string;
+    ready_signal: string;
+    data_dir_isolation?: string;
+    env?: Record<string, string>;
+  };
+  doctor: {
+    command: string;
+    expected_signal: string;
+  };
+  drive: {
+    harness: string;
+    notes?: string;
+  };
+  evidence: {
+    output_dir: string;
+    artifacts: string[];
+    keep_after_cleanup: boolean;
+  };
+  cleanup: {
+    command: string;
+    kill_owned_only: boolean;
+  };
+  features: ProjectVerificationFeatureView[];
+  updated_at?: string;
+}
+
+export interface VerificationSpecAuditView {
+  ok: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
 export interface TeamRunSummary {
   runId: string;
   kind?: string;
@@ -613,6 +705,16 @@ export interface TeamRunSummary {
     rationale?: string;
     scoresByTeamId?: Record<string, number>;
     judgedBy?: string;
+    blinded?: boolean;
+    candidateLabels?: Record<string, string>;
+    crossVendorStatus?: 'verified' | 'same_vendor_warning' | 'unknown';
+    judgeVendor?: string | null;
+    participantVendors?: string[];
+    swapOrderChecked?: boolean;
+    positionBiasDetected?: boolean;
+    graftSummary?: string | null;
+    graftedFromTeamIds?: string[];
+    interrogateReport?: InterrogateReportView | null;
   } | null;
   createdAt?: string;
   updatedAt?: string;
@@ -846,6 +948,8 @@ export interface WorkflowApprovalContext {
     redoCandidateStages?: string[];
     allowedInputOverrideKeys?: string[];
   };
+  decisionTrail?: DecisionTrailEntryView[];
+  attentionFlags?: DecisionTrailAttentionFlagView[];
 }
 
 export interface WorkflowStageRecord {
@@ -1546,7 +1650,21 @@ export const api = {
     apiJson<{ teamRun: unknown }>(`/api/team-runs/${encodeURIComponent(runId)}`).then((res) => ({
       teamRun: normalizeTeamRunSummary(res.teamRun),
     })),
-  runArena: (teamIds: string[], prompt: string, options?: { rubric?: string[]; judge_agent_id?: string; judge_role_id?: string }) =>
+  runArena: (
+    teamIds: string[],
+    prompt: string,
+    options?: {
+      rubric?: string[];
+      judge_agent_id?: string;
+      judge_role_id?: string;
+      judge_vendor_hint?: string;
+      blinded?: boolean;
+      swap_order?: boolean;
+      graft?: boolean;
+      graft_agent_id?: string;
+      graft_role_id?: string;
+    },
+  ) =>
     apiJson<{ teamRun?: { teamRunId?: string; [key: string]: unknown } }>('/api/team-runs/arena', {
       method: 'POST',
       body: JSON.stringify({
@@ -1555,8 +1673,33 @@ export const api = {
         ...(options?.rubric?.length ? { rubric: options.rubric } : {}),
         ...(options?.judge_agent_id ? { judge_agent_id: options.judge_agent_id } : {}),
         ...(options?.judge_role_id ? { judge_role_id: options.judge_role_id } : {}),
+        ...(options?.judge_vendor_hint ? { judge_vendor_hint: options.judge_vendor_hint } : {}),
+        ...(typeof options?.blinded === 'boolean' ? { blinded: options.blinded } : {}),
+        ...(typeof options?.swap_order === 'boolean' ? { swap_order: options.swap_order } : {}),
+        ...(typeof options?.graft === 'boolean' ? { graft: options.graft } : {}),
+        ...(options?.graft_agent_id ? { graft_agent_id: options.graft_agent_id } : {}),
+        ...(options?.graft_role_id ? { graft_role_id: options.graft_role_id } : {}),
       }),
     }),
+  runInterrogate: (
+    teamIds: string[],
+    intent: string,
+    targetDescription: string,
+    options?: { rubric?: string[]; workspace?: string },
+  ) =>
+    apiJson<{ teamRun?: { teamRunId?: string; [key: string]: unknown }; report?: InterrogateReportView }>(
+      '/api/team-runs/interrogate',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          team_ids: teamIds,
+          intent,
+          target_description: targetDescription,
+          ...(options?.rubric?.length ? { rubric: options.rubric } : {}),
+          ...(options?.workspace ? { workspace: options.workspace } : {}),
+        }),
+      },
+    ),
   pickArenaWinner: (runId: string, winnerTeamId: string, note?: string) =>
     apiJson<Record<string, unknown>>(`/api/team-runs/${encodeURIComponent(runId)}/pick-winner`, {
       method: 'POST',
@@ -1747,6 +1890,7 @@ export const api = {
       backends?: BackendSummary[];
       capability_bindings?: Record<string, CapabilityBindingView>;
       allow_cloud_for_builtin_roles?: boolean;
+      reasoning_budget?: ReasoningBudgetPreset;
       role_policy_overrides?: Record<string, string>;
       available_drivers?: string[];
       config_path?: string;
@@ -1770,6 +1914,7 @@ export const api = {
     ),
   saveBackendConfig: (body: {
     allow_cloud_for_builtin_roles?: boolean;
+    reasoning_budget?: ReasoningBudgetPreset;
     capability_bindings?: Record<string, unknown>;
   }) =>
     apiJson<Record<string, unknown>>('/api/backends/config', {
@@ -1907,6 +2052,31 @@ export const api = {
   deleteProject: (id: string, deleteFiles = false) =>
     apiJson<{ deleted?: boolean }>(`/api/projects/${encodeURIComponent(id)}${deleteFiles ? '?delete_files=1' : ''}`, {
       method: 'DELETE',
+    }),
+  getProjectVerification: (id: string) =>
+    apiJson<{
+      project_id: string;
+      verification: ProjectVerificationSpecView | null;
+      audit: VerificationSpecAuditView | null;
+    }>(`/api/projects/${encodeURIComponent(id)}/verification`),
+  saveProjectVerification: (id: string, verification: ProjectVerificationSpecView) =>
+    apiJson<{
+      project_id: string;
+      verification: ProjectVerificationSpecView;
+      audit: VerificationSpecAuditView;
+    }>(`/api/projects/${encodeURIComponent(id)}/verification`, {
+      method: 'PUT',
+      body: JSON.stringify({ verification }),
+    }),
+  scaffoldProjectVerification: (id: string, persist = false) =>
+    apiJson<{
+      project_id: string;
+      verification: ProjectVerificationSpecView;
+      audit: VerificationSpecAuditView;
+      persisted: boolean;
+    }>(`/api/projects/${encodeURIComponent(id)}/verification/scaffold`, {
+      method: 'POST',
+      body: JSON.stringify({ persist }),
     }),
   saveNode: (id: string, body: Record<string, unknown>) =>
     apiJson<{ node?: Record<string, unknown> }>(`/api/nodes/${encodeURIComponent(id)}`, {

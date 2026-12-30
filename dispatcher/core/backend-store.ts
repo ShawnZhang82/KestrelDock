@@ -200,6 +200,7 @@ export interface SaveBackendInput {
 
 export interface SaveBackendConfigInput {
   allow_cloud_for_builtin_roles?: boolean;
+  reasoning_budget?: ReasoningBudgetPreset;
   role_policy_overrides?: Record<string, DataPolicy>;
   capability_bindings?: Record<
     string,
@@ -248,6 +249,7 @@ export interface PublicBackendView {
 export interface PublicBackendsSnapshot {
   config_path: string;
   allow_cloud_for_builtin_roles: boolean;
+  reasoning_budget: ReasoningBudgetPreset;
   role_policy_overrides: Record<string, DataPolicy>;
   backends: PublicBackendView[];
   capability_bindings: Record<string, CapabilityBinding>;
@@ -513,6 +515,7 @@ export class UserBackendStore {
   public getMerged(): {
     backends: Record<string, BackendConfig>;
     capabilityBindings: Record<string, CapabilityBinding>;
+    reasoningBudget: ReasoningBudgetPreset;
     cloudRolePolicy: CloudRolePolicy;
   } {
     return mergeBackendsAndBindings({
@@ -568,6 +571,7 @@ export class UserBackendStore {
     return {
       config_path: this.configPath,
       allow_cloud_for_builtin_roles: merged.cloudRolePolicy.allow_cloud_for_builtin_roles,
+      reasoning_budget: merged.reasoningBudget,
       role_policy_overrides: { ...merged.cloudRolePolicy.role_policy_overrides },
       backends,
       capability_bindings: merged.capabilityBindings,
@@ -877,12 +881,18 @@ export class UserBackendStore {
         ? { ...input.role_policy_overrides }
         : { ...this.userFile.role_policy_overrides };
 
+    const nextBudget =
+      input.reasoning_budget !== undefined
+        ? z.enum(REASONING_BUDGET_PRESETS).parse(input.reasoning_budget)
+        : this.userFile.reasoning_budget;
+
     const nextFile: UserBackendsFile = {
       ...this.userFile,
       allow_cloud_for_builtin_roles:
         input.allow_cloud_for_builtin_roles !== undefined
           ? Boolean(input.allow_cloud_for_builtin_roles)
           : this.userFile.allow_cloud_for_builtin_roles,
+      ...(nextBudget !== undefined ? { reasoning_budget: nextBudget } : {}),
       role_policy_overrides: nextOverrides,
       capability_bindings: nextBindings,
     };

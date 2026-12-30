@@ -314,8 +314,10 @@ function toOptionalPositiveInt(v: unknown): number | undefined {
 export function buildBindingsSavePayload(
   drafts: Record<string, CapabilityBindingDraft>,
   allowCloudForBuiltinRoles: boolean,
+  reasoningBudget?: 'small' | 'medium' | 'large',
 ): {
   allow_cloud_for_builtin_roles: boolean;
+  reasoning_budget?: 'small' | 'medium' | 'large';
   capability_bindings: Record<
     string,
     {
@@ -354,6 +356,7 @@ export function buildBindingsSavePayload(
   }
   return {
     allow_cloud_for_builtin_roles: Boolean(allowCloudForBuiltinRoles),
+    ...(reasoningBudget ? { reasoning_budget: reasoningBudget } : {}),
     capability_bindings: out,
   };
 }

@@ -1,8 +1,8 @@
 # KestrelDock 统一研发路线图（现行版）
 
 > - **定位**：日常维护的唯一现行路线图（仅保留产品方向、规范规则、里程碑状态总表与未结/暂缓事项）。
-> - **当前基线**：`main`（已推送 GitHub；最新正式 Release 为 **`v0.14.3`**；已完成 **P48 工程严谨度、实证验证与多模型治理增强**）。
-> - **最近核对日期**：2026-12-30（已完成 P47 开箱体验收敛与双模式简化；完成 P48.0–P48.5，吸收开源项目 [`cursor/plugins/pstack`](https://github.com/cursor/plugins/tree/main/pstack) 的验证与治理思想并在双语 README 增设开源致谢条款）。
+> - **当前基线**：`main`（已同步合并远端 `origin/main` `v0.14.4` / `d43f0c7`；已完成 **P48 工程严谨度、实证验证、多模型治理与 Dashboard 前端接入**）。
+> - **最近核对日期**：2026-12-30（已合并远端 `v0.14.4` 更新；完成 P48.0–P48.6 前后端与 Dashboard 全链路接入并在双语 README 增设开源致谢条款）。
 > - **详细历史记录**：P0–P45 每个阶段的逐项验收清单、原始基线快照与完整变更日志表（原 2564 行版本）已原样归档在 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)，避免现行路线图膨胀难读。各专题设计原理以 `docs/dev/` 下 8 份现行设计文档为准。
 > - **产品定位**：面向个人与小团队的分布式 Agent + Workflow 控制平面；默认个人优先（`trust_mode: personal`），团队治理（`trust_mode: team`）按需开启。
 
@@ -168,7 +168,7 @@ For each completed item, record:
 | P45 | 工作流会话归属/级联删除与通用助手→运维管家同会话专家转交（`consult_ops_assistant`） | 已完成（随 `v0.14.0` 发布；已确立为后续新增领域专属 Agent 的标准范式） | `agent-runtime-and-registry.md` §2.5 |
 | P46 | 权限档位（Permission Profile）与分层职责精简（权限一次配置） | **已完成（P46.1–P46.3）**：权限模型与持久化、默认「跟随 Role 基线」+ 显式三档覆盖、运行时按 Agent 显式档位裁决、会话级子代理同类免问授权、审批批量处理、Role 基线折叠 | `permission-profiles-design.md` |
 | P47 | 开箱体验收敛：Agent 树形单/群聊、两层配置、简洁/专业双模式与单包边缘运行模式 | **已完成（P47.1–P47.4）**：左侧 Agent/群聊树形导航与原地建 Agent/建群（`c54272b`）、设置与权限两层化 + 系统默认助手（`general-assistant` / `ops-assistant`）开箱引导与一键还原、Dashboard 全局「简洁模式 / 专业模式」一键切换、`kdk serve --mode edge` 边缘轻量运行模式（替代 P17 静态三包拆分） | `dashboard-guide.zh-CN.md`, `architecture.md` |
-| P48 | 工程严谨度、实证验证与多模型治理增强（参考 `cursor/plugins/pstack`） | **已完成（P48.0–P48.5，2026-12-30）**：双语 README 开源致谢条款、脱盲跨厂商 Arena/Pick+Graft 与 `interrogate` 实证对抗审查、追加式 Decision Trail + 事件流 `Attention` 审计与门禁防自审/放宽会签、项目级实证验证契约（`.kdk/verification.yaml` + Feature Map + REST API）、全局推理预算档位（`small`/`medium`/`large`）+ L1 执行底线 + Fresh Subagent 交接包、提示词反膨胀审计（`npm run audit:prompts`）与 2 份核心并发状态机 TLA+ 规格（`docs/dev/formal/`） | `p48-rigor-verification-and-governance.md` |
+| P48 | 工程严谨度、实证验证与多模型治理增强（参考 `cursor/plugins/pstack`） | **已完成（P48.0–P48.6，2026-12-30）**：双语 README 开源致谢条款、脱盲跨厂商 Arena/Pick+Graft 与 `interrogate` 实证对抗审查、追加式 Decision Trail + 事件流 `Attention` 审计与门禁防自审/放宽会签、项目级实证验证契约（`.kdk/verification.yaml` + Feature Map + REST API）、全局推理预算档位（`small`/`medium`/`large`）+ L1 执行底线 + Fresh Subagent 交接包、提示词反膨胀审计（`npm run audit:prompts`）与 2 份核心并发状态机 TLA+ 规格，以及 **Web Dashboard v3 全量 UI 接入**（模型设置全局预算档位、团队页脱盲擂台/对抗审查发起器与详情视图、审批抽屉/详情页 `Attention` 风险与决策轨迹、项目详情页验证契约自动脚手架与编辑器） | `p48-rigor-verification-and-governance.md` |
 
 ---
 

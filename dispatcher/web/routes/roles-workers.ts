@@ -789,11 +789,21 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
   if (method === 'PUT' && pathname === '/api/backends/config') {
     const body = await readJsonBody(req);
     try {
+      const rawBudget = typeof body['reasoning_budget'] === 'string' ? body['reasoning_budget'].trim() : undefined;
+      const reasoningBudget =
+        rawBudget === 'small' || rawBudget === 'medium' || rawBudget === 'large'
+          ? rawBudget
+          : rawBudget !== undefined
+            ? (() => {
+                throw new Error(`Invalid reasoning_budget '${rawBudget}': expected small | medium | large`);
+              })()
+            : undefined;
       const snapshot = dispatcher.backendStore.saveBindingsAndPolicy({
         allow_cloud_for_builtin_roles:
           typeof body['allow_cloud_for_builtin_roles'] === 'boolean'
             ? body['allow_cloud_for_builtin_roles']
             : undefined,
+        ...(reasoningBudget !== undefined ? { reasoning_budget: reasoningBudget } : {}),
         role_policy_overrides:
           body['role_policy_overrides'] &&
           typeof body['role_policy_overrides'] === 'object' &&

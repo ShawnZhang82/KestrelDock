@@ -10,6 +10,7 @@ import type { ArtifactPreviewTarget } from '../chat/InlineCards';
 import { JsonField } from './JsonTextField';
 import { WorkflowDag } from './WorkflowDag';
 import { buildStageApprovalPayload, extractStageStatusMap, stageEntries } from './workflow-model';
+import { ApprovalAuditBanner } from './ApprovalAuditBanner';
 import { JsonViewer } from '../../components/JsonViewer';
 
 export function StageApprovalForm({
@@ -78,11 +79,18 @@ export function StageApprovalForm({
   const summaryText = ctx
     ? (typeof ctx['summary'] === 'string' ? ctx['summary'] : typeof ctx['description'] === 'string' ? ctx['description'] : null)
     : null;
+  const attentionFlags = Array.isArray(ctx?.['attentionFlags'])
+    ? (ctx['attentionFlags'] as import('../../lib/api').DecisionTrailAttentionFlagView[])
+    : undefined;
+  const decisionTrail = Array.isArray(ctx?.['decisionTrail'])
+    ? (ctx['decisionTrail'] as import('../../lib/api').DecisionTrailEntryView[])
+    : undefined;
 
   return (
     <div class="inline-card" style={{ marginTop: '8px', border: '1px solid rgba(234,88,12,0.35)' }}>
       <div class="field-label" style={{ fontWeight: 700 }}>{zh ? '人工审批' : 'Approval'} · {stageId}</div>
       {summaryText && <div style={{ fontSize: '12.5px', margin: '4px 0' }}>{summaryText}</div>}
+      <ApprovalAuditBanner zh={zh} attentionFlags={attentionFlags} decisionTrail={decisionTrail} />
       {ctxError && <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '6px' }}>{zh ? `审批上下文提示（仍可提交决定）：${ctxError}` : ctxError}</div>}
       {ctx && !summaryText && (
         <details style={{ marginBottom: '6px' }}>

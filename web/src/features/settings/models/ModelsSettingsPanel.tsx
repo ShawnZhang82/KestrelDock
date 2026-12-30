@@ -6,6 +6,7 @@ import {
   type CapabilityBindingView,
   type KeyHealthSnapshotView,
   type ModelHealthSnapshotView,
+  type ReasoningBudgetPreset,
 } from '../../../lib/api';
 import type { Lang } from '../../../lib/i18n';
 import { BackendEditorModal } from './BackendEditorModal';
@@ -132,6 +133,7 @@ export function ModelsSettingsPanel({
   const [configPath, setConfigPath] = useState('');
   const [drafts, setDrafts] = useState<Record<string, CapabilityBindingDraft>>({});
   const [allowCloudDraft, setAllowCloudDraft] = useState(false);
+  const [reasoningBudget, setReasoningBudget] = useState<ReasoningBudgetPreset>('large');
   const [quickBackend, setQuickBackend] = useState('');
   const [quickModelId, setQuickModelId] = useState('');
   const [quickOverwrite, setQuickOverwrite] = useState(false);
@@ -164,6 +166,7 @@ export function ModelsSettingsPanel({
     if (resetDrafts) {
       setDrafts(bindingsToDraftMap(res.capability_bindings ?? {}));
       setAllowCloudDraft(res.allow_cloud_for_builtin_roles === true);
+      setReasoningBudget(res.reasoning_budget ?? 'large');
       const primaryBinding = res.capability_bindings?.['general_research']
         ?? Object.values(res.capability_bindings ?? {}).find((b) => b?.backend && b?.model_id);
       setQuickBackend((prev) => {
@@ -294,7 +297,7 @@ export function ModelsSettingsPanel({
     setBusyKey('save-bindings');
     const blankedSlots = findBlankedBoundSlots(capabilityBindings, drafts);
     try {
-      await api.saveBackendConfig(buildBindingsSavePayload(drafts, allowCloudDraft));
+      await api.saveBackendConfig(buildBindingsSavePayload(drafts, allowCloudDraft, reasoningBudget));
       await loadAll(false, true);
       if (blankedSlots.length > 0) {
         notify(
@@ -382,6 +385,26 @@ export function ModelsSettingsPanel({
     }
   }
 
+  async function handleSetReasoningBudget(preset: ReasoningBudgetPreset) {
+    setBusyKey(`budget:${preset}`);
+    try {
+      await api.saveBackendConfig({ reasoning_budget: preset });
+      setReasoningBudget(preset);
+      await loadAll(false, true);
+      onBackendsChanged?.();
+      notify(
+        'ok',
+        zh
+          ? `全局推理预算档位已切换为 ${preset === 'small' ? '精简 (small)' : preset === 'medium' ? '均衡 (medium)' : '深度 (large)'}`
+          : `Global reasoning budget set to ${preset}`,
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function handleToggleModel(bkName: string, modelId: string, enabled: boolean) {
     setBusyKey(`toggle-model:${bkName}:${modelId}`);
     try {
@@ -432,6 +455,41 @@ export function ModelsSettingsPanel({
   return (
     <div class="field-stack" data-models-settings-panel style={{ gap: '14px' }}>
       {localNotice && <div class={`status-chip ${localNotice.tone}`} style={{ whiteSpace: 'normal' }}>{localNotice.text}</div>}
+
+      {showBasic && (
+        <WorkbenchSection
+          title={zh ? '🎚️ 全局推理预算档位（Reasoning Budget）' : '🎚️ Global Reasoning Budget'}
+          subtitle={zh
+            ? '按阶梯统一调节未手动固定（unpinned）的默认能力推理深度；已单独配置的能力槽位保持原样不被覆盖。'
+            : 'Scales unpinned baseline capability reasoning effort in one click while preserving explicit per-capability pins.'}
+        >
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }} data-reasoning-budget-selector>
+            {([
+              { id: 'small' as const, zhLabel: '精简 · Small (-2 档)', enLabel: 'Small (-2 steps)', hint: zh ? '低配 VPS / 省配额优先' : 'Quota-saving / low-spec' },
+              { id: 'medium' as const, zhLabel: '均衡 · Medium (-1 档)', enLabel: 'Medium (-1 step)', hint: zh ? '速度与推理深度均衡' : 'Balanced latency & depth' },
+              { id: 'large' as const, zhLabel: '深度 · Large (默认基线)', enLabel: 'Large (Default baseline)', hint: zh ? '保持最高默认推理深度' : 'Full baseline reasoning' },
+            ]).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                data-reasoning-budget={opt.id}
+                aria-pressed={reasoningBudget === opt.id}
+                class={`pill-btn ${reasoningBudget === opt.id ? 'primary' : ''}`}
+                disabled={busyKey === `budget:${opt.id}`}
+                title={opt.hint}
+                onClick={() => void handleSetReasoningBudget(opt.id)}
+              >
+                {zh ? opt.zhLabel : opt.enLabel}
+              </button>
+            ))}
+            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+              {zh
+                ? `当前生效：${reasoningBudget}`
+                : `Active: ${reasoningBudget}`}
+            </span>
+          </div>
+        </WorkbenchSection>
+      )}
 
       {showBasic && (
         <WorkbenchSection

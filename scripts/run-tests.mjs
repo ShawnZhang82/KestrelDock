@@ -248,6 +248,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p48-project-verification.test.js',
   'unit/p48-reasoning-budget-and-contract.test.js',
   'unit/p48-prompt-hygiene-and-formal-specs.test.js',
+  'unit/p48-dashboard-ui-integration.test.js',
 ]);
 
 /**

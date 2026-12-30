@@ -92,7 +92,19 @@
 
 ## 3. 实施与验收记录（2026-12-30）
 
-- **状态**：P48.0–P48.5 全部完成，5 套专项测试已登记至 `scripts/run-tests.mjs` 的 `SECURITY_TEST_FILES` 安全回归白名单。
+- **状态**：P48.0–P48.6（含 Web Dashboard v3 前端接入与远端 `origin/main` `v0.14.4` 合并）全部完成，6 套专项测试已登记至 `scripts/run-tests.mjs` 的 `SECURITY_TEST_FILES` 安全回归白名单。
+- **Dashboard v3 前端新增/改动（P48.6）**：
+  - 全局推理预算档位：`dispatcher/core/backend-store.ts`、`dispatcher/web/routes/roles-workers.ts`、`web/src/features/settings/models/ModelsSettingsPanel.tsx`、`web/src/features/settings/models/backend-form-model.ts`
+  - 脱盲擂台 / Pick+Graft / 实证对抗审查 UI：`web/src/lib/api.ts`、`web/src/lib/domain-normalizers.ts`、`web/src/features/agents/TeamsPanel.tsx`、`web/src/components/ArenaRunDetailModal.tsx`
+  - 工作流审批 `Attention` 风险与决策轨迹：`web/src/features/workflows/ApprovalAuditBanner.tsx`、`web/src/features/workflows/WorkflowRunDetailModal.tsx`、`web/src/components/InspectorDrawer.tsx`
+  - 项目验证契约面板：`web/src/features/work/ProjectVerificationSection.tsx`、`web/src/features/work/ProjectsPanel.tsx`
+  - 前端/HTTP 端到端单测：`tests/unit/p48-dashboard-ui-integration.test.ts`
+- **合并远端后全量验证结果（基于 `origin/main` `d43f0c7` / `v0.14.4`）**：
+  - `npm run typecheck`（`tsc --noEmit -p tsconfig.json` + `tsc --noEmit -p web/tsconfig.json`）：通过（0 错误）。
+  - `npm run build`（`tsc` + `vite build`，134 模块）：通过（0 错误）。
+  - `npm run audit:prompts`：通过（`souls=20, skills=5, totalBytes=31706, estTokens=7935, findings=0`）。
+  - 6 套 P48 测试 + 前端/配置回归测试（共 43 项用例，含 `dashboard-v3-retire-legacy`、`dashboard-ux-polish`、`two-tier-settings-and-oob`、`reasoning-mode-selector-ui`、`user-backends`、`module-boundaries`）：**43/43 全部通过**。
+  - `git diff --check`：通过。
 - **核心新增/改动文件**：
   - 文档与致谢：`README.md`、`README.zh-CN.md`、`docs/dev/roadmap.md`、`docs/dev/README.md`、`docs/dev/p48-rigor-verification-and-governance.md`
   - P48.1：`dispatcher/core/arena-governance.ts`、`dispatcher/core/agent-team-service.ts`、`dispatcher/core/store/team-repository.ts`、`dispatcher/web/routes/teams.ts`、`dispatcher/web/auth.ts`

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { confirmAction } from './GlobalFeedbackHost';
 import { ArtifactPreviewBody } from '../features/artifacts/ArtifactPreviewDrawer';
 import type { ArtifactPreviewTarget } from '../features/chat/InlineCards';
+import { ApprovalAuditBanner } from '../features/workflows/ApprovalAuditBanner';
 import {
   api,
   parseArtifactUri,
@@ -310,6 +311,12 @@ export function InspectorDrawer({
                           <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>
                             {ctx?.summary || item.summary || ctx?.description || 'Awaiting approval'}
                           </div>
+
+                          <ApprovalAuditBanner
+                            zh={lang === 'zh'}
+                            attentionFlags={ctx?.attentionFlags}
+                            decisionTrail={ctx?.decisionTrail}
+                          />
 
                           {ctx?.reviewInputs?.validation_issues && ctx.reviewInputs.validation_issues.length > 0 && (
                             <div style={{ fontSize: '12px', color: 'var(--err)' }}>
