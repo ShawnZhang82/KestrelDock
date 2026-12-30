@@ -754,6 +754,46 @@ export class KestrelDockDispatcher {
       invokeWorkflowForAgent: (params) => this.invokeWorkflowForAgent(params),
       getWorkflowRunSummaryForAgent: (params) => this.getWorkflowRunSummaryForAgent(params),
       startWorkflowRunForChat: (workflowId, opts) => this.startWorkflowRun(workflowId, opts),
+      completeText: async ({ roleId, prompt, signal }) => {
+        const role = this.registry.get(roleId);
+        if (!role?.capability) {
+          throw new Error(`Role '${roleId}' has no capability binding for group text completion`);
+        }
+        const binding = this.config.capabilityBindings[role.capability];
+        if (!binding) {
+          throw new Error(`Capability '${role.capability}' is not bound for group text completion`);
+        }
+        const primaryBackend = this.backends.get(binding.backend);
+        if (!primaryBackend) {
+          throw new Error(`Backend '${binding.backend}' is unavailable for group text completion`);
+        }
+        assertDataPolicyCompliance(role, primaryBackend);
+        const backend = this.backendRouter
+          ? this.backendRouter.createRoutedBackend({
+              capabilityName: role.capability,
+              dataPolicy: role.data_policy,
+              ...(role.data_policy === 'local_only' ? { networkScope: 'local_only' as const } : {}),
+            })
+          : primaryBackend;
+        const resp = await backend.chatCompletion(
+          {
+            model: binding.model_id,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  '你是群聊团队的协调与决策助手。本次为纯文本决策/评审/总结调用，禁止调用任何工具或直接创建、修改文件。严格按用户要求输出 JSON 或正文，只基于给定材料作答，未实际执行的任务不得声称已完成。',
+              },
+              { role: 'user', content: prompt },
+            ],
+            maxTokens: Math.min(4096, binding.max_output_tokens || 4096),
+            temperature: 0.2,
+            reasoningMode: 'off',
+          },
+          signal,
+        );
+        return (resp.content ?? '').trim();
+      },
       defaultWorkspace: () =>
         this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
         ?? this.config.security.allowedWorkspaces[0]

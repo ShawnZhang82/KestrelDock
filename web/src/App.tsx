@@ -4,6 +4,7 @@ import kestreldockIconUrl from '../../assets/kestreldock-icon.svg';
 import { AuthGate } from './components/AuthGate';
 import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
 import { ConversationStage } from './components/ConversationStage';
+import { TaskDetailModal } from './features/work/TaskDetailModal';
 import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
 import { AgentChatTree, type NodeMenuAction } from './features/chat/AgentChatTree';
@@ -182,6 +183,7 @@ export function App() {
   const [fleetPopoverOpen, setFleetPopoverOpen] = useState(false);
   const [drawer, setDrawer] = useState<DrawerPayload>(null);
   const [activeWorkflowRunDetailId, setActiveWorkflowRunDetailId] = useState<string | null>(null);
+  const [activeTaskRunDetailId, setActiveTaskRunDetailId] = useState<string | null>(null);
 
   const [auth, setAuth] = useState<AuthSessionState | null>(null);
   const [authError, setAuthError] = useState('');
@@ -1124,12 +1126,36 @@ export function App() {
       setDrawer({ kind: 'workflow_run', run: cached });
       return;
     }
+    if (!runId.startsWith('run_')) {
+      try {
+        const res = await api.getWorkflowRun(runId);
+        if (res.run) {
+          setDrawer({ kind: 'workflow_run', run: res.run });
+          return;
+        }
+      } catch {
+        // fall through to task run lookup
+      }
+    }
+    try {
+      const t = await api.getTaskDetail(runId);
+      if (t.task) {
+        setActiveTaskRunDetailId(runId);
+        return;
+      }
+    } catch {
+      // fall through to workflow run fallback
+    }
     try {
       const res = await api.getWorkflowRun(runId);
-      if (res.run) setDrawer({ kind: 'workflow_run', run: res.run });
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Failed to load workflow run');
+      if (res.run) {
+        setDrawer({ kind: 'workflow_run', run: res.run });
+        return;
+      }
+    } catch {
+      // fall through to not found notice
     }
+    setSendError(lang === 'zh' ? `未找到对应的运行记录：${runId}` : `Run record not found: ${runId}`);
   }
 
   async function handleOmniSubmit(payload: OmniSubmitPayload) {
@@ -1961,6 +1987,16 @@ export function App() {
           />
         </div>
       </div>
+
+      {activeTaskRunDetailId && (
+        <TaskDetailModal
+          zh={lang === 'zh'}
+          runId={activeTaskRunDetailId}
+          onClose={() => setActiveTaskRunDetailId(null)}
+          onSelectRun={(id) => setActiveTaskRunDetailId(id)}
+          onRefreshList={() => void refreshAll()}
+        />
+      )}
 
       {activeWorkflowRunDetailId && (
         <WorkflowRunDetailModal

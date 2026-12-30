@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { statusLabel } from '../../../lib/labels';
+import { formatExecutionFallbackLabel, statusLabel } from '../../../lib/labels';
 import { api, type AgentRunSummaryItem } from '../../../lib/api';
 import { RUN_STATUS_OPTIONS, buildAgentRunsQuery, fmtMs, normalizeAgentRunSummary } from './ops-model';
 import { PaginationControls, usePagination } from '../../../components/PaginationBar';
@@ -131,7 +131,14 @@ export function AgentRunsSection({ zh, filter, onFilterChange, queryNonce, onOpe
                 <tr key={r.runId} data-run-row={r.runId} style={{ cursor: 'pointer' }} onClick={() => onOpenRun(r.runId)}>
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)', whiteSpace: 'nowrap' }}>{r.runId}</td>
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)', whiteSpace: 'nowrap' }}>{r.agentId}{r.agentVersion !== '—' ? `@${r.agentVersion}` : ''}</td>
-                  <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}>{r.role}</td>
+                  <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}>
+                    <div>{r.role}</div>
+                    {formatExecutionFallbackLabel(r.effectiveAdapter, r.fallbackReason, zh) && (
+                      <span class="status-chip warn" data-adapter-fallback-badge={r.runId} style={{ marginTop: '4px', whiteSpace: 'normal', fontSize: '10.5px' }} title={formatExecutionFallbackLabel(r.effectiveAdapter, r.fallbackReason, zh)!}>
+                        {zh ? `回退至 ${r.effectiveAdapter ?? 'generic_agent'}` : `Fell back to ${r.effectiveAdapter ?? 'generic_agent'}`}
+                      </span>
+                    )}
+                  </td>
                   <td style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}><span class={`status-chip ${statusTone(r.status)}`}>{statusLabel(r.status, zh)}</span></td>
                   <td style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)' }}>{r.nodeId}</td>
                   <td class="mono" style={{ padding: '7px 10px', borderBottom: '1px solid var(--border-subtle)', fontSize: '11px', whiteSpace: 'nowrap' }}>{r.createdAt}</td>

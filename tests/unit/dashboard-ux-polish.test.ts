@@ -196,3 +196,21 @@ test('schedule manual trigger result helpers map statuses, match polled runs and
   assert.ok(panelSrc.includes('data-schedule-run-now={sc.scheduleId}'), 'Run Now button uses per-schedule manual trigger handler');
   assert.ok(!panelSrc.includes('.slice(0, 300)'), 'Run summaries are no longer truncated to 300 chars');
 });
+
+test('execution fallback badge label maps pi_worker fallback reasons cleanly', () => {
+  const labelsFile = path.join(ROOT, 'web/src/lib/labels.ts');
+  const out = ts.transpileModule(fs.readFileSync(labelsFile, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+    fileName: labelsFile,
+  }).outputText;
+  const mod = { exports: {} as Record<string, any> };
+  new vm.Script(out).runInContext(vm.createContext({ module: mod, exports: mod.exports }));
+  const { formatExecutionFallbackLabel } = mod.exports as Record<string, any>;
+  assert.equal(formatExecutionFallbackLabel('pi_worker', null, true), null);
+  assert.equal(formatExecutionFallbackLabel(null, null, true), null);
+  assert.equal(
+    formatExecutionFallbackLabel('generic_agent', 'role_uses_mcp_tools', true),
+    'pi_worker → generic_agent（回退：角色绑定了 MCP 工具）',
+  );
+  assert.ok(formatExecutionFallbackLabel('generic_agent', 'mcp_bridge_setup_failed', false).includes('mcp_bridge_setup_failed'));
+});

@@ -51,6 +51,28 @@ export function groupStageBadgeLabel(stage: string | undefined, speakerKind: str
   return null;
 }
 
+export function groupTurnStageLabel(stage: string | undefined | null, zh: boolean): string {
+  const s = String(stage ?? '');
+  if (zh) {
+    if (s === 'planning') return '规划分工中';
+    if (s === 'executing') return '成员执行中';
+    if (s === 'reviewing') return '调度验收中';
+    if (s === 'rework') return '返工修订中';
+    if (s === 'summarizing') return '汇总交付中';
+    if (s === 'done') return '已完成';
+    if (s === 'failed') return '执行失败';
+    return '执行中';
+  }
+  if (s === 'planning') return 'Planning';
+  if (s === 'executing') return 'Executing';
+  if (s === 'reviewing') return 'Reviewing';
+  if (s === 'rework') return 'Reworking';
+  if (s === 'summarizing') return 'Summarizing';
+  if (s === 'done') return 'Done';
+  if (s === 'failed') return 'Failed';
+  return 'Running';
+}
+
 export function groupMemberColor(memberKey: string): string {
   let sum = 0;
   for (let i = 0; i < memberKey.length; i++) sum = (sum + memberKey.charCodeAt(i) * (i + 1)) >>> 0;

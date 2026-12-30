@@ -58,7 +58,7 @@ test('TeamsPanel initiates team conversations in Chat page and manages run archi
   const root = process.cwd();
   const src = fs.readFileSync(path.join(root, 'web/src/features/agents/TeamsPanel.tsx'), 'utf8');
   assert.equal(src.includes('api.runTeam('), false, 'TeamsPanel must not directly call api.runTeam in config page');
-  assert.equal(src.includes('api.runArena('), false, 'TeamsPanel must not directly call api.runArena in config page');
+  assert.ok(src.includes("p48LauncherMode === 'arena'"), 'P48 api.runArena calls stay scoped to the arena launcher modal, not plain team chat');
   assert.equal(src.includes('runPromptFor'), false, 'TeamsPanel inline run prompt state removed');
   assert.ok(src.includes('onChatWithTeam'), 'TeamsPanel delegates starting team chat to App');
   assert.ok(src.includes('updateTeamRunArchived'));

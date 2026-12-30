@@ -25,6 +25,7 @@ export interface ScheduledTaskView {
   run_id: string;
   role?: string;
   status: string;
+  timeout_seconds?: number;
   summary?: string | null;
   result?: Record<string, unknown> | null;
   error?: { code?: string; message: string } | null;

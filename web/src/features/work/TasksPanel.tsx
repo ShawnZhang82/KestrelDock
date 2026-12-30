@@ -3,7 +3,7 @@ import { api, type RoleGroupSummary, type StatusSnapshot, type TaskSummary } fro
 import { QuickDispatchModal } from './QuickDispatchModal';
 import { TaskDetailModal } from './TaskDetailModal';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
-import { statusLabel } from '../../lib/labels';
+import { formatExecutionFallbackLabel, statusLabel } from '../../lib/labels';
 import {
   TASK_STATUS_FILTER_OPTIONS,
   filterTasksClientSide,
@@ -197,7 +197,26 @@ export function TasksPanel({ zh, initialNodeFilter = '' }: { zh: boolean; initia
                     onMouseLeave={(e) => { (e.currentTarget as HTMLTableRowElement).style.background = ''; }}
                   >
                     <td class="mono" style={{ padding: '8px 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-muted)', fontSize: '11px' }} title={t.run_id}>{t.run_id}</td>
-                    <td class="mono" style={{ padding: '8px 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.role}>{t.role}</td>
+                    <td class="mono" style={{ padding: '8px 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.role}>
+                      <div>{t.role}</div>
+                      {formatExecutionFallbackLabel(
+                        typeof rec(t.metrics)['effectiveAdapter'] === 'string' ? String(rec(t.metrics)['effectiveAdapter']) : null,
+                        typeof rec(t.metrics)['fallbackReason'] === 'string' ? String(rec(t.metrics)['fallbackReason']) : null,
+                        zh,
+                      ) && (
+                        <span class="status-chip warn" data-adapter-fallback-badge={t.run_id} style={{ marginTop: '3px', fontSize: '10.5px', whiteSpace: 'normal' }} title={formatExecutionFallbackLabel(
+                          typeof rec(t.metrics)['effectiveAdapter'] === 'string' ? String(rec(t.metrics)['effectiveAdapter']) : null,
+                          typeof rec(t.metrics)['fallbackReason'] === 'string' ? String(rec(t.metrics)['fallbackReason']) : null,
+                          zh,
+                        )!}>
+                          {formatExecutionFallbackLabel(
+                            typeof rec(t.metrics)['effectiveAdapter'] === 'string' ? String(rec(t.metrics)['effectiveAdapter']) : null,
+                            typeof rec(t.metrics)['fallbackReason'] === 'string' ? String(rec(t.metrics)['fallbackReason']) : null,
+                            zh,
+                          )}
+                        </span>
+                      )}
+                    </td>
                     <td style={{ padding: '8px 10px' }}>
                       <span class={`status-chip ${t.status === 'succeeded' ? 'ok' : t.status === 'failed' || t.status === 'timed_out' ? 'err' : 'warn'}`}>{statusLabel(t.status, zh)}</span>
                     </td>

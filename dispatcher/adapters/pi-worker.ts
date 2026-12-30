@@ -10,6 +10,7 @@ import { buildFrozenPrefixPrompt } from '../core/prefix.js';
 import { redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
 import type { GenericAgentAdapter } from './generic-agent.js';
+import { PiMcpBridgeSession } from './pi-mcp-bridge.js';
 import type {
   ReasoningMode,
   TaskMetrics,
@@ -399,47 +400,87 @@ export class PiWorkerAdapter implements WorkerAdapter {
       );
     }
 
+    const runFallback = async (
+      reason: string,
+      extraEvent: Record<string, unknown> = {},
+      logLine?: string,
+    ): Promise<WorkerExecutionOutput> => {
+      if (!this.fallbackAdapter) {
+        throw new Error(`pi_worker unavailable (${reason}) and no fallback adapter is configured`);
+      }
+      if (logLine) {
+        await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), logLine, 'utf8', {}, buildWorkerLogCallback(ctx));
+      }
+      ctx.onEvent({
+        type: 'worker_fallback',
+        from: 'pi_worker',
+        to: 'generic_agent',
+        reason,
+        ...extraEvent,
+      });
+      const out = await this.fallbackAdapter.execute(ctx, {
+        enableWorkspaceTools: true,
+        fallbackFrom: reason,
+      });
+      out.metrics = {
+        ...(out.metrics ?? {}),
+        effectiveAdapter: 'generic_agent',
+        fallbackFrom: 'pi_worker',
+        fallbackReason: reason,
+      };
+      return out;
+    };
+
     // Primary path: prefer `pi` CLI inside OS sandbox; if missing, auto-fallback to built-in generic_agent
     const resolvedPi = resolveExecutable(this.piBinary);
     if (!resolvedPi) {
       if (this.fallbackAdapter) {
-        const msg = `[pi_worker] External worker binary '${this.piBinary}' not found on PATH; automatically falling back to built-in generic_agent with workspace-scoped tools.\n`;
-        await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8', {}, buildWorkerLogCallback(ctx));
-        ctx.onEvent({
-          type: 'worker_fallback',
-          from: 'pi_worker',
-          to: 'generic_agent',
-          reason: 'pi_binary_not_found',
-          binary: this.piBinary,
-        });
-        return this.fallbackAdapter.execute(ctx, {
-          enableWorkspaceTools: true,
-          fallbackFrom: 'pi_worker',
-        });
+        return runFallback(
+          'pi_binary_not_found',
+          { binary: this.piBinary },
+          `[pi_worker] External worker binary '${this.piBinary}' not found on PATH; automatically falling back to built-in generic_agent with workspace-scoped tools.\n`,
+        );
       }
       throw new Error(
         `External worker binary '${this.piBinary}' not found on PATH and no fallback adapter is configured`,
       );
     }
 
-    // If a pi_worker role also explicitly binds external MCP tools, delegate to generic_agent
-    // since pi runs with --no-mcp for sandbox isolation.
-    if (((ctx.role.mcp_tools && ctx.role.mcp_tools.length > 0) || ctx.delegation) && this.fallbackAdapter) {
-      const reason = ctx.delegation ? 'delegation_requires_generic_loop' : 'role_uses_mcp_tools';
-      const msg = ctx.delegation
-        ? `[pi_worker] Agent run enables subagent delegation; delegating to generic_agent so delegate_subtask runs inside the tool loop.\n`
-        : `[pi_worker] Role '${ctx.role.id}' binds external MCP tools; delegating to generic_agent (with workspace tools + MCP pool) because pi runs with --no-mcp.\n`;
-      await appendRotatingLog(path.join(ctx.runDir, 'worker.log'), msg, 'utf8', {}, buildWorkerLogCallback(ctx));
-      ctx.onEvent({
-        type: 'worker_fallback',
-        from: 'pi_worker',
-        to: 'generic_agent',
-        reason,
-      });
-      return this.fallbackAdapter.execute(ctx, {
-        enableWorkspaceTools: true,
-        fallbackFrom: ctx.delegation ? 'pi_worker_delegation' : 'pi_worker_mcp',
-      });
+    if (ctx.delegation && this.fallbackAdapter) {
+      return runFallback(
+        'delegation_requires_generic_loop',
+        {},
+        `[pi_worker] Agent run enables subagent delegation; delegating to generic_agent so delegate_subtask runs inside the tool loop.\n`,
+      );
+    }
+
+    const hasMcpTools = Boolean(ctx.role.mcp_tools && ctx.role.mcp_tools.length > 0);
+    let bridgeToolsResolved: Awaited<ReturnType<NonNullable<WorkerExecutionContext['mcpPool']>['resolveToolsForRole']>> | null = null;
+    let bridgeSetupError: string | null = null;
+    if (hasMcpTools) {
+      if (!ctx.mcpPool) {
+        if (this.fallbackAdapter) {
+          return runFallback(
+            'mcp_pool_unavailable',
+            {},
+            `[pi_worker] Role '${ctx.role.id}' binds MCP tools but host mcpPool is unavailable; delegating to generic_agent.\n`,
+          );
+        }
+        throw new Error(`Role '${ctx.role.id}' requires MCP tools but host mcpPool is unavailable`);
+      }
+      try {
+        bridgeToolsResolved = await ctx.mcpPool.resolveToolsForRole(ctx.role, ctx.signal);
+      } catch (err) {
+        bridgeSetupError = err instanceof Error ? err.message : String(err);
+        if (this.fallbackAdapter) {
+          return runFallback(
+            'mcp_bridge_setup_failed',
+            { error: bridgeSetupError },
+            `[pi_worker] Failed to resolve MCP tools for bridge: ${bridgeSetupError}; falling back to generic_agent.\n`,
+          );
+        }
+        throw new Error(`pi_worker MCP bridge setup failed: ${bridgeSetupError}`);
+      }
     }
 
     const start = Date.now();
@@ -460,6 +501,8 @@ export class PiWorkerAdapter implements WorkerAdapter {
     const agentDir = path.join(ctx.runDir, 'pi-agent');
     await fsp.mkdir(agentDir, { recursive: true });
     let proxySession: Awaited<ReturnType<NonNullable<WorkerExecutionContext['loopbackProxy']>['registerRunSession']>> | null = null;
+    let bridgeSession: PiMcpBridgeSession | null = null;
+    let bridgeExtPath: string | null = null;
     if (ctx.loopbackProxy) {
       proxySession = await ctx.loopbackProxy.registerRunSession({
         runId: ctx.runId,
@@ -502,6 +545,33 @@ export class PiWorkerAdapter implements WorkerAdapter {
     });
     if (process.platform !== 'win32') await fsp.chmod(modelsConfigPath, 0o600);
 
+    if (bridgeToolsResolved && bridgeToolsResolved.length > 0 && ctx.mcpPool) {
+      try {
+        bridgeSession = await PiMcpBridgeSession.create({
+          mcpPool: ctx.mcpPool,
+          role: ctx.role,
+          resolvedTools: bridgeToolsResolved,
+          runId: ctx.runId,
+          signal: ctx.signal,
+          remainingMs: () => Math.max(0, start + ctx.timeoutMs - Date.now()),
+          onEvent: (ev) => ctx.onEvent(ev),
+        });
+        bridgeExtPath = await bridgeSession.writeExtensionFile(agentDir);
+      } catch (err) {
+        bridgeSession = null;
+        bridgeExtPath = null;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (this.fallbackAdapter) {
+          return await runFallback(
+            'mcp_bridge_setup_failed',
+            { error: msg },
+            `[pi_worker] MCP bridge creation failed: ${msg}; falling back to generic_agent.\n`,
+          );
+        }
+        throw new Error(`pi_worker MCP bridge creation failed: ${msg}`);
+      }
+    }
+
     const piArgs: string[] = [
       '--agent-dir',
       agentDir,
@@ -523,8 +593,14 @@ export class PiWorkerAdapter implements WorkerAdapter {
       'json',
     ];
 
-    if (ctx.role.tools.length > 0) {
-      piArgs.push('--tools', ctx.role.tools.join(','));
+    if (bridgeExtPath) {
+      piArgs.push('--extension', bridgeExtPath);
+    }
+
+    const bridgeNames = bridgeSession ? bridgeSession.tools.map((t) => t.bridgeName) : [];
+    const combinedToolNames = Array.from(new Set([...ctx.role.tools, ...bridgeNames]));
+    if (combinedToolNames.length > 0) {
+      piArgs.push('--tools', combinedToolNames.join(','));
     } else {
       piArgs.push('--no-tools');
     }
@@ -552,6 +628,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
       workdir: ctx.workspace.workdir,
       runDir: ctx.runDir,
       ...(allowLoopbackPort ? { allowLoopbackPort } : {}),
+      ...(bridgeSession ? { allowLoopbackPorts: [bridgeSession.port] } : {}),
       env: {
         PI_OFFLINE: '1',
         PI_CODING_AGENT_DIR: agentDir,
@@ -835,6 +912,14 @@ export class PiWorkerAdapter implements WorkerAdapter {
 
     if (!finalAssistantText.trim()) {
       const stderrSummary = stderrChunks.join('').trim().slice(0, 500);
+      if (bridgeSession && this.fallbackAdapter && /extension|kdk-mcp-bridge/i.test(stderrSummary)) {
+        await bridgeSession.close();
+        return await runFallback(
+          'mcp_bridge_runtime_failed',
+          { stderr: stderrSummary },
+          `[pi_worker] pi failed to load MCP bridge extension (${stderrSummary}); falling back to generic_agent.\n`,
+        );
+      }
       throw new Error(
         `pi worker produced an empty assistant response (exit=${exitResult.code ?? 'null'}, signal=${exitResult.signal ?? 'none'})${stderrSummary ? `: ${stderrSummary}` : ''}`,
       );
@@ -860,6 +945,8 @@ export class PiWorkerAdapter implements WorkerAdapter {
       cachedTokens,
       reasoningTokens,
       cacheHitRatio,
+      effectiveAdapter: 'pi_worker',
+      ...(bridgeSession ? { mcpBridgeTools: bridgeSession.tools.length } : {}),
     };
 
     return {
@@ -870,6 +957,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
       sandboxType: wrapped.sandboxType,
     };
     } finally {
+      await bridgeSession?.close();
       proxySession?.release();
     }
   }

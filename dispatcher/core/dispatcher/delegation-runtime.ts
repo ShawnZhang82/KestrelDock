@@ -1,3 +1,4 @@
+import { TERMINAL_TASK_STATUSES } from '../types.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentRegistry, AgentRegistryEntry, ValidateMcpBindingsFn } from '../agent-registry.js';
 import type { RoleRegistry } from '../registry.js';
@@ -40,6 +41,10 @@ type DelegateChildResult = {
 
 export interface CreateRuntimeDelegationArgs {
   runId: string;
+  getTaskViewAsync?: (runId: string) => Promise<{ run_id: string; status: string; summary?: string | null; result?: Record<string, unknown> | null } | null>;
+  cancelTask?: (runId: string) => Promise<unknown> | unknown;
+  childPollIntervalMs?: number;
+  childMaxWaitMsOverride?: number;
   agentRegistry: Pick<AgentRegistry, 'getAgent' | 'listAgents'>;
   roleRegistry: RoleRegistry;
   stateStore: Pick<StateStore, 'getTask' | 'listChildTasks'> & {
@@ -231,6 +236,31 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
       status: 'awaiting_user_confirmation',
     };
   };
+
+  async function awaitChildTerminal<
+    T extends { run_id: string; status: string; summary?: string | null; result?: Record<string, unknown> | null },
+  >(child: T, waitSeconds: number): Promise<T> {
+    if (!args.getTaskViewAsync || TERMINAL_TASK_STATUSES.has(child.status as never)) return child;
+    const timeoutSec = stateStore.getTask(child.run_id)?.timeoutSeconds ?? 900;
+    const maxWaitMs =
+      args.childMaxWaitMsOverride
+      ?? Math.min(3_660_000, Math.max(waitSeconds * 1000 + 15_000, timeoutSec * 1000 + 30_000));
+    const deadline = Date.now() + maxWaitMs;
+    const pollMs = Math.max(2, args.childPollIntervalMs ?? 1000);
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, pollMs));
+      const v = await args.getTaskViewAsync(child.run_id);
+      if (v && TERMINAL_TASK_STATUSES.has(v.status as never)) return v as T;
+    }
+    if (args.cancelTask) {
+      try { await args.cancelTask(child.run_id); } catch { /* best-effort cancel */ }
+    }
+    return {
+      ...child,
+      status: 'timed_out',
+      summary: child.summary || `Delegated child task ${child.run_id} timed out after ${Math.round(maxWaitMs / 1000)}s and was cancelled`,
+    } as T;
+  }
 
   const hook: DelegationRuntimeHook = {
     proposeFileWrite,
@@ -467,14 +497,15 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
                   (delRes.escalation_reason ?? issues.map((i) => i.message).join('; ')) || `Delegation ${delRes.decision}`,
               };
             }
+            const finalChild = await awaitChildTerminal(delRes.child_task, waitSeconds);
             return {
-              ok: delRes.child_task.status === 'succeeded',
+              ok: finalChild.status === 'succeeded',
               decision: 'approved',
               ...(instanceIdForItem !== null ? { instanceId: instanceIdForItem } : {}),
-              runId: delRes.child_task.run_id,
-              status: delRes.child_task.status,
-              summary: delRes.child_task.summary ?? null,
-              result: delRes.child_task.result ?? null,
+              runId: finalChild.run_id,
+              status: finalChild.status,
+              summary: finalChild.summary ?? null,
+              result: finalChild.result ?? null,
             };
           }
           if (!dispatchChildTaskFn) {
@@ -499,14 +530,15 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
               },
             },
           );
+          const finalChild = await awaitChildTerminal(child, waitSeconds);
           return {
-            ok: child.status === 'succeeded',
+            ok: finalChild.status === 'succeeded',
             decision: 'approved',
             ...(instanceIdForItem !== null ? { instanceId: instanceIdForItem } : {}),
-            runId: child.run_id,
-            status: child.status,
-            summary: child.summary ?? null,
-            result: child.result ?? null,
+            runId: finalChild.run_id,
+            status: finalChild.status,
+            summary: finalChild.summary ?? null,
+            result: finalChild.result ?? null,
           };
         }
 
@@ -534,13 +566,14 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
               (delRes.escalation_reason ?? issues.map((i) => i.message).join('; ')) || `Delegation ${delRes.decision}`,
           };
         }
+        const finalChild = await awaitChildTerminal(delRes.child_task, waitSeconds);
         return {
-          ok: delRes.child_task.status === 'succeeded',
+          ok: finalChild.status === 'succeeded',
           decision: 'approved',
-          runId: delRes.child_task.run_id,
-          status: delRes.child_task.status,
-          summary: delRes.child_task.summary ?? null,
-          result: delRes.child_task.result ?? null,
+          runId: finalChild.run_id,
+          status: finalChild.status,
+          summary: finalChild.summary ?? null,
+          result: finalChild.result ?? null,
         };
       } catch (err) {
         return denied('delegation_error', err instanceof Error ? err.message : String(err));

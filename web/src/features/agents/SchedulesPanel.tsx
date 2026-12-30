@@ -8,7 +8,7 @@ import {
   type WorkflowCatalogSummary,
 } from '../../lib/api';
 import { agentDisplayName, isAgentOptionAvailable } from '../../lib/domain-normalizers';
-import { statusLabel, statusTone } from '../../lib/labels';
+import { formatExecutionFallbackLabel, statusLabel, statusTone } from '../../lib/labels';
 import { MemoryPanel } from './MemoryPanel';
 import { PaginatedItems } from '../../components/PaginationBar';
 import { ModalDialog } from '../../components/ModalDialog';
@@ -782,6 +782,19 @@ function ScheduleTaskOutputPanel({ runId, zh }: { runId: string; zh: boolean }) 
       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: hasResult ? '6px' : '0', flexWrap: 'wrap' }}>
         <span class="field-label" style={{ marginBottom: 0 }}>{zh ? 'Agent 任务完整输出' : 'Agent Task Output'}</span>
         <span class={`status-chip ${statusTone(task.status)}`}>{statusLabel(task.status, zh)}</span>
+        {formatExecutionFallbackLabel(
+          task.metrics && typeof task.metrics['effectiveAdapter'] === 'string' ? task.metrics['effectiveAdapter'] as string : null,
+          task.metrics && typeof task.metrics['fallbackReason'] === 'string' ? task.metrics['fallbackReason'] as string : null,
+          zh,
+        ) && (
+          <span class="status-chip warn" data-adapter-fallback-badge style={{ fontSize: '11px' }}>
+            {formatExecutionFallbackLabel(
+              task.metrics && typeof task.metrics['effectiveAdapter'] === 'string' ? task.metrics['effectiveAdapter'] as string : null,
+              task.metrics && typeof task.metrics['fallbackReason'] === 'string' ? task.metrics['fallbackReason'] as string : null,
+              zh,
+            )}
+          </span>
+        )}
       </div>
       {hasResult && <JsonViewer value={task.result} zh={zh} maxHeight={260} compact />}
       {task.artifacts && task.artifacts.length > 0 && (

@@ -334,6 +334,8 @@ export interface SandboxWrapOptions {
   workdir: string;
   runDir: string;
   allowLoopbackPort?: number;
+  /** Additional per-run loopback ports (e.g. MCP bridge endpoint) permitted alongside allowLoopbackPort. */
+  allowLoopbackPorts?: number[];
   /** Optional host Unix domain socket path for a constrained local-inference broker (Linux bwrap --unshare-net). */
   inferenceBrokerSocketPath?: string;
   env?: Record<string, string>;
@@ -1270,6 +1272,12 @@ export interface TaskMetrics {
   ttftMs?: number;
   tokPerSec?: number;
   modelCalls?: number;
+  /** Actual adapter that produced this output (differs from declared adapter when fallback occurs). */
+  effectiveAdapter?: string;
+  fallbackFrom?: string;
+  fallbackReason?: string;
+  /** Number of MCP tools exposed through the pi_worker loopback bridge, if used. */
+  mcpBridgeTools?: number;
 }
 
 export interface ArtifactEntry {

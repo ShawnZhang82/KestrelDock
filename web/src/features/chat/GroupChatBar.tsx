@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { AgentSummary, RoleGroupSummary } from '../../lib/api';
-import { groupMemberColor, groupPolicyLabel, type GroupConfigView, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
+import { groupMemberColor, groupPolicyLabel, groupTurnStageLabel, type GroupConfigView, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
 import { GroupMembersModal } from './GroupMembersModal';
 
 interface GroupChatBarProps {
@@ -67,7 +67,7 @@ export function GroupChatBar({
         <span style={{ marginLeft: 'auto', display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
           {isRunning && (
             <>
-              <span class="status-chip accent" style={{ fontSize: '11px' }}>{zh ? `本轮进行中（${group.activeTurn?.stage ?? '执行中'}）` : 'Running…'}</span>
+              <span class="status-chip accent" data-group-running-stage={group.activeTurn?.stage ?? ''} style={{ fontSize: '12px' }}>● {zh ? `本轮进行中 · ${groupTurnStageLabel(group.activeTurn?.stage, zh)}` : groupTurnStageLabel(group.activeTurn?.stage, false)}</span>
               <button type="button" class="pill-btn" disabled={busy} onClick={async () => { setBusy(true); try { await onCancelTurn(); } finally { setBusy(false); } }}>{zh ? '停止本轮' : 'Stop turn'}</button>
             </>
           )}

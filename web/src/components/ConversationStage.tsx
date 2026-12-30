@@ -25,6 +25,7 @@ import type { ComponentChildren } from 'preact';
 import { chatAgentLabel, extractChatTeamRunId, resolveBubbleSenderDisplay } from '../lib/domain-normalizers';
 import { AgentAvatar } from './AgentAvatar';
 import { formatGroupFailureMessage, groupMemberColor, groupStageBadgeLabel } from '../features/chat/group-chat-model';
+import { statusLabel, statusTone } from '../lib/labels';
 import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/InlineChatCards';
 import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
 import { partitionSubagentProposals, reasoningModeBadgeLabel } from '../lib/subagent-cards';
@@ -341,6 +342,20 @@ export function ConversationStage({
                       {sender && <AgentAvatar avatar={sender.avatar} agentId={sender.agentId ?? m.targetId} size="sm" />}
                       <strong>{m.role === 'user' ? (m.senderLabel || 'You') : (sender?.label ?? m.senderLabel ?? selectedAgentId ?? 'Agent')}</strong>
                       {groupBadge && <span class="status-chip accent" style={{ fontSize: '10.5px' }}>{groupBadge}</span>}
+                      {m.role !== 'user' && typeof metaObj['taskRunId'] === 'string' && Boolean(metaObj['taskRunId']) && (
+                        <button
+                          type="button"
+                          class={`status-chip ${statusTone(typeof metaObj['status'] === 'string' ? metaObj['status'] : '')}`}
+                          data-group-task-status-chip={String(metaObj['taskRunId'])}
+                          style={{ cursor: 'pointer', fontSize: '10.5px' }}
+                          title={lang === 'zh' ? '点击查看本次执行的任务详情、日志与产物' : 'Click to inspect task run details'}
+                          onClick={() => onInspectRunById(String(metaObj['taskRunId']))}
+                        >
+                          {metaObj['status']
+                            ? `${lang === 'zh' ? '任务执行' : 'Task'}: ${statusLabel(String(metaObj['status']), lang === 'zh')}`
+                            : (lang === 'zh' ? '查看执行记录' : 'View task run')}
+                        </button>
+                      )}
                       {m.role !== 'user' && reasoningModeBadgeLabel(metaObj['reasoningMode'], lang) && (
                         <span class="status-chip" data-reasoning-badge>{reasoningModeBadgeLabel(metaObj['reasoningMode'], lang)}</span>
                       )}

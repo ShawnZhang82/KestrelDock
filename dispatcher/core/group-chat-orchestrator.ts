@@ -116,6 +116,17 @@ export function decideGroupRouting(input: {
   return 'host_plan';
 }
 
+/**
+ * Detects coordinator directReply text that promises future work or admits no deliverable was produced,
+ * so smart-host never presents a plan promise as a finished result.
+ */
+export function isUnfulfilledWorkPromise(text: string): boolean {
+  const t = String(text ?? '').trim();
+  if (!t) return false;
+  if (/(尚未生成|尚未完成|尚未开始|还没有生成|还没生成|未实际生成|还没有开始|尚未写入)/.test(t)) return true;
+  return /(我会|我将|我稍后|稍后|接下来|马上|立即|立刻|我这就|正在为你|随后会)(?:[^。\n]{0,24})(生成|创建|编写|制作|执行|运行|写入|开发|实现|修复|开始)/.test(t);
+}
+
 export function parsePlanAssignments(raw: Record<string, unknown> | null, validMemberKeys: Set<string>): ParsedPlan {
   if (!raw) return { action: 'direct', directReply: null, assignments: [] };
   const action = raw['action'] === 'delegate' ? 'delegate' : 'direct';
@@ -371,11 +382,13 @@ export class GroupChatOrchestrator {
 
       if (turn.mode === 'direct_mentions' || (turn.mode !== 'coordinator_loop' && mentionedMembers.length > 0 && !mentionedMembers.some((m) => m.memberKey === coordinator.memberKey))) {
         store.updateGroupTurn(turnId, { stage: 'executing', mode: 'direct_mentions' });
+        const mentionStatuses: string[] = [];
         for (const wave of chunkArray(mentionedMembers, 4)) {
           if (this.isCancelled(turnId)) return;
           await Promise.all(
             wave.map(async (m) => {
               const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n你在群聊中被用户点名，请针对用户的点名要求作答。'), 'execute');
+              mentionStatuses.push(res.status);
               if (this.isCancelled(turnId)) return;
               bubble('member', m.label, m.memberKey, 'reply', res.summary, {
                 taskRunId: res.taskRunId,
@@ -384,7 +397,15 @@ export class GroupChatOrchestrator {
             }),
           );
         }
-        if (!this.isCancelled(turnId)) finishTurn('succeeded');
+        if (!this.isCancelled(turnId)) {
+          const failedCount = mentionStatuses.filter((s) => s !== 'succeeded').length;
+          if (failedCount > 0) {
+            bubble('system', '系统提示', null, 'error', `本轮有 ${failedCount} 位被点名成员未成功完成任务，请查看上方回复详情。`);
+            finishTurn('failed', `${failedCount} mentioned member task(s) did not succeed`);
+          } else {
+            finishTurn('succeeded');
+          }
+        }
         return;
       }
 
@@ -398,18 +419,25 @@ export class GroupChatOrchestrator {
           status: res.status,
           isCoordinatorAnswer: true,
         });
-        finishTurn('succeeded');
+        if (res.status !== 'succeeded') {
+          bubble('system', '系统提示', null, 'error', `协调者本次执行未成功（状态：${res.status}），详情见上方回复。`);
+          finishTurn('failed', `coordinator execution ended with status '${res.status}'`);
+        } else {
+          finishTurn('succeeded');
+        }
         return;
       }
 
       if (turn.mode === 'all_discuss') {
         store.updateGroupTurn(turnId, { stage: 'executing' });
         const discussMembers = members.length > 1 ? members.filter((m) => m.memberKey !== coordinator.memberKey) : members;
+        const discussStatuses: string[] = [];
         for (const wave of chunkArray(discussMembers, 4)) {
           if (this.isCancelled(turnId)) return;
           await Promise.all(
             wave.map(async (m) => {
               const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n请围绕话题发表你职责视角的观点与建议，供全群讨论。'), 'execute');
+              discussStatuses.push(res.status);
               if (this.isCancelled(turnId)) return;
               bubble('member', m.label, m.memberKey, 'reply', res.summary, {
                 taskRunId: res.taskRunId,
@@ -430,24 +458,34 @@ export class GroupChatOrchestrator {
         const sumRes = await run(coordinator, `你是群聊协调者「${coordinator.label}」。请把以下群成员的讨论整合成一份清晰、不冗余的总结结论，指出共识与分歧。\n\n## 原始话题\n${turn.prompt}\n\n## 成员发言\n${contrib}\n\n只输出总结正文。`, 'summary');
         if (this.isCancelled(turnId)) return;
         bubble('coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
-          taskRunId: sumRes.taskRunId,
+          ...(sumRes.taskRunId ? { taskRunId: sumRes.taskRunId } : {}),
           status: sumRes.status,
         });
-        finishTurn('succeeded');
+        const failedDiscuss = discussStatuses.filter((s) => s !== 'succeeded').length;
+        if (failedDiscuss > 0) {
+          bubble('system', '系统提示', null, 'error', `本轮讨论中有 ${failedDiscuss} 位成员执行未成功，详见上方发言。`);
+          finishTurn('failed', `${failedDiscuss} discussion member task(s) failed`);
+        } else {
+          finishTurn('succeeded');
+        }
         return;
       }
 
       // host_plan (smart host) or coordinator_loop (@coordinator explicit delegation)
       store.updateGroupTurn(turnId, { stage: 'planning' });
       const rosterLines = members.map((m) =>
-        `- memberKey="${m.memberKey}" 名称="${m.label}"${m.memberKey === coordinator.memberKey ? '（你是协调者/调度）' : ''} 角色=${m.roleId}${m.responsibility ? ` 职责=${m.responsibility}` : ''}`,
+        `- memberKey="${m.memberKey}" 名称="${m.label}"${m.memberKey === coordinator.memberKey ? '（协调者/调度，也可承接执行任务）' : ''} 角色=${m.roleId}${m.responsibility ? ` 职责=${m.responsibility}` : ''}`,
       );
       const allowDirect = turn.mode === 'host_plan';
       const planPrompt = [
         `你是群聊团队的协调者/调度「${coordinator.label}」。`,
         allowDirect
-          ? '请判断用户这句话适合【你直接回复】还是【拆解分派给群成员执行并验收】。简单闲聊、常识问答、一句话即可回答的问题用 direct 直接答；需要多人专业分工、调研、写代码/审查等多步骤任务用 delegate 分派给最匹配的 1–3 个非协调者成员。'
-          : '用户明确要求你负责调度分工，请用 delegate 模式把任务合理拆解分派给群内成员（memberKey 必须从成员名单中选择，优先非协调者成员）。',
+          ? [
+              '请判断用户这句话适合【纯文字直接回复】还是【分派任务实际执行并验收】。',
+              '仅当问题是闲聊、常识问答或纯咨询建议（不需要创建/修改文件、不需要运行代码或命令、不需要检索实时资料）时用 action="direct"，且 directReply 必须直接给出完整答案，严禁写“我稍后去做/我会生成/完成后给你”等未来承诺。',
+              '凡涉及制作网页/游戏、编写代码或文档文件、运行脚本命令、修改代码、实时信息检索或需要真实产出交付物的任务，必须用 action="delegate" 分派执行。分派给最相关的 1–3 位成员（memberKey 可包含协调者自己；若群内只有你一位成员且任务需要动手执行，必须把任务分派给你的 memberKey 执行，不能选 direct）。',
+            ].join('')
+          : '用户明确要求你负责调度分工，请用 delegate 模式把任务合理拆解分派给群内成员（memberKey 必须从成员名单中选择，优先非协调者成员，也可分配给最匹配的成员包括协调者自己）。',
         '严格只输出一个 JSON 对象，不要输出任何其他文字或 Markdown 代码围栏：',
         allowDirect
           ? '{"action":"direct"|"delegate","directReply":"当 action=direct 时给用户的完整回复","assignments":[{"memberKey":"成员memberKey","subTask":"该成员具体任务","expectedDeliverable":"验收交付标准","dependsOn":["前置成员memberKey，可空数组"]}]}'
@@ -460,27 +498,57 @@ export class GroupChatOrchestrator {
       const planRes = await run(coordinator, `${planPrompt}\n\n## 近期群聊背景\n${ctxSummary}\n\n## 用户当前消息\n${turn.prompt}`, 'plan');
       if (this.isCancelled(turnId)) return;
 
-      const delegateKeys = new Set(members.filter((m) => m.memberKey !== coordinator.memberKey || members.length === 1).map((m) => m.memberKey));
+      if (planRes.status !== 'succeeded') {
+        bubble('system', '系统提示', null, 'error', `协调者规划调用未成功（状态：${planRes.status}），本轮已中止：${(planRes.summary || '').slice(0, 200)}`);
+        finishTurn('failed', `group planning call failed with status '${planRes.status}'`);
+        return;
+      }
+
+      const delegateKeys = new Set(members.map((m) => m.memberKey));
       const parsed = parsePlanAssignments(extractJsonObjectFromText(planRes.summary), delegateKeys);
 
       const shouldDelegate = turn.mode === 'coordinator_loop' ? parsed.assignments.length > 0 : parsed.action === 'delegate' && parsed.assignments.length > 0;
       if (!shouldDelegate) {
-        let answer = parsed.directReply ?? '';
-        if (!answer) {
-          const directRes = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary), 'direct');
-          answer = directRes.summary;
+        if (turn.mode === 'coordinator_loop' || !parsed.directReply) {
+          const directRes = await run(coordinator, this.memberPrompt(coordinator, turn.prompt, ctxSummary, '## 说明\n请直接完成用户的执行诉求（如需生成文件请真实写入当前工作区），并如实汇报执行结果与文件路径。'), 'execute');
           if (this.isCancelled(turnId)) return;
-          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', answer, {
+          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', directRes.summary, {
             taskRunId: directRes.taskRunId,
             status: directRes.status,
             isCoordinatorAnswer: true,
           });
-        } else {
-          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', answer, {
+          if (directRes.status !== 'succeeded') {
+            bubble('system', '系统提示', null, 'error', `本轮执行未成功（状态：${directRes.status}），详情见上方回复。`);
+            finishTurn('failed', `coordinator fallback execution ended with status '${directRes.status}'`);
+          } else {
+            finishTurn('succeeded');
+          }
+        } else if (turn.mode === 'host_plan' && isUnfulfilledWorkPromise(parsed.directReply)) {
+          const directRes = await run(
+            coordinator,
+            this.memberPrompt(coordinator, turn.prompt, ctxSummary, '## 说明\n用户要求产出真实交付物（文件/代码/执行结果）。请立即在当前工作区实际完成并核实结果，禁止只给计划或承诺；完成后如实汇报结果与文件路径。'),
+            'execute',
+          );
+          if (this.isCancelled(turnId)) return;
+          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', directRes.summary, {
+            taskRunId: directRes.taskRunId,
+            status: directRes.status,
             isCoordinatorAnswer: true,
           });
+          if (directRes.status !== 'succeeded') {
+            bubble('system', '系统提示', null, 'error', `本轮执行未成功（状态：${directRes.status}），详情见上方回复。`);
+            finishTurn('failed', `anti-promise execution ended with status '${directRes.status}'`);
+          } else {
+            finishTurn('succeeded');
+          }
+        } else {
+          bubble('coordinator', coordinator.label, coordinator.memberKey, 'reply', parsed.directReply, {
+            ...(planRes.taskRunId ? { taskRunId: planRes.taskRunId } : {}),
+            status: planRes.status,
+            isCoordinatorAnswer: true,
+          });
+          finishTurn('succeeded');
         }
-        finishTurn('succeeded');
         return;
       }
 
@@ -598,21 +666,32 @@ export class GroupChatOrchestrator {
       if (this.isCancelled(turnId)) return;
 
       store.updateGroupTurn(turnId, { stage: 'summarizing' });
+      const failedFinalMembers = parsed.assignments.filter(
+        (a) => (byKeyOut.get(a.memberKey)?.status ?? 'unknown') !== 'succeeded',
+      );
       const finalContrib = parsed.assignments.map((a) => {
         const m = memberByKey.get(a.memberKey)!;
-        return `### ${m.label}（负责：${a.subTask}）\n${(byKeyOut.get(a.memberKey)?.summary ?? '').slice(0, 3000)}`;
+        const out = byKeyOut.get(a.memberKey);
+        return `### ${m.label}（负责：${a.subTask}，执行状态：${out?.status ?? 'unknown'}）\n${(out?.summary ?? '').slice(0, 3000)}`;
       }).join('\n\n');
       const sumRes = await run(
         coordinator,
-        `你是群聊团队协调者「${coordinator.label}」。请把已通过验收（或已完成返工）的成员成果整合成一份面向用户的最终交付结论，条理清晰、可直接使用，不要描述内部协调过程。\n\n## 用户原始需求\n${turn.prompt}\n\n## 成员最终交付\n${finalContrib}\n\n只输出最终交付正文。`,
+        `你是群聊团队协调者「${coordinator.label}」。请把成员的最终交付整合成一份面向用户的中文最终交付结论，条理清晰、可直接使用，不要描述内部协调过程。必须如实反映各项执行状态：若某项失败、超时或未达交付标准，必须明确写出来，严禁把未完成的任务说成已完成；保留成员给出的真实文件路径（若有）。\n\n## 用户原始需求\n${turn.prompt}\n\n## 成员最终交付\n${finalContrib}\n\n只输出最终交付正文。`,
         'summary',
       );
       if (this.isCancelled(turnId)) return;
       bubble('coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
-        taskRunId: sumRes.taskRunId,
+        ...(sumRes.taskRunId ? { taskRunId: sumRes.taskRunId } : {}),
         status: sumRes.status,
       });
-      finishTurn('succeeded');
+      if (failedFinalMembers.length > 0 || sumRes.status !== 'succeeded') {
+        bubble('system', '系统提示', null, 'error', failedFinalMembers.length > 0
+          ? `本轮有 ${failedFinalMembers.length} 项成员任务未成功完成（${failedFinalMembers.map((a) => labelOf(a.memberKey)).join('、')}），请查看上方交付详情或重试。`
+          : `本轮总结生成未成功（状态：${sumRes.status}）。`);
+        finishTurn('failed', `${failedFinalMembers.length} member task(s) failed to complete successfully`);
+      } else {
+        finishTurn('succeeded');
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!this.isCancelled(turnId)) {

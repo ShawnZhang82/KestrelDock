@@ -347,6 +347,8 @@ export interface AgentVersionEventItem {
 
 export interface AgentRunSummaryItem {
   run_id: string;
+  effective_adapter?: string | null;
+  fallback_reason?: string | null;
   agent_id: string | null;
   agent_version: string | null;
   role: string;

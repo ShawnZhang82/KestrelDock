@@ -28,6 +28,12 @@ export interface LinuxBwrapDiagnostics {
   remediation?: string;
 }
 
+function hasDeclaredLoopbackPort(options: SandboxWrapOptions): boolean {
+  const valid = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n > 0 && n <= 65535;
+  if (valid(options.allowLoopbackPort)) return true;
+  return Array.isArray(options.allowLoopbackPorts) && options.allowLoopbackPorts.some(valid);
+}
+
 export function buildBwrapArgs(
   command: string,
   args: string[],
@@ -45,13 +51,9 @@ export function buildBwrapArgs(
       : null;
   // Keep full network-namespace isolation (--unshare-net) for test/post-pipeline runs
   // AND for readonly_local_only when backed by the constrained Unix-socket inference broker.
-  // Permit host loopback only when a writable local model worker explicitly declares allowLoopbackPort.
+  // Permit host loopback only when a writable local model worker explicitly declares loopback port(s).
   const needsLocalInferenceLoopback =
-    options.profile === 'worktree_rw_no_net' &&
-    typeof options.allowLoopbackPort === 'number' &&
-    Number.isInteger(options.allowLoopbackPort) &&
-    options.allowLoopbackPort > 0 &&
-    options.allowLoopbackPort <= 65535;
+    options.profile === 'worktree_rw_no_net' && hasDeclaredLoopbackPort(options);
   const noNetwork =
     (writableWorkdir && !needsLocalInferenceLoopback) || brokerSocket !== null;
 
@@ -217,11 +219,7 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
       // - readonly_local_only without broker: honestly reports host networking
       sandboxType: `${
         options.profile === 'worktree_rw_no_net' || options.profile === 'workspace_test_no_net'
-          ? (options.profile === 'worktree_rw_no_net' &&
-              typeof options.allowLoopbackPort === 'number' &&
-              Number.isInteger(options.allowLoopbackPort) &&
-              options.allowLoopbackPort > 0 &&
-              options.allowLoopbackPort <= 65535
+          ? (options.profile === 'worktree_rw_no_net' && hasDeclaredLoopbackPort(options)
               ? 'linux_bwrap_loopback_local_backend'
               : 'linux_bwrap_network_none')
           : hasBroker

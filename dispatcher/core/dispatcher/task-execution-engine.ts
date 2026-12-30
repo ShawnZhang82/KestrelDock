@@ -2,6 +2,7 @@ import { resolveEffectiveAgentRuntime, buildPreQueueEffectiveRole } from '../age
 import { applyPermissionProfileEnvelope } from '../permission-profile.js';
 import { applyAgentModelOverride } from '../agent-model-override.js';
 import { createRuntimeDelegationHook } from './delegation-runtime.js';
+import { computeTaskTimeoutSeconds, resolveLocalModelTimeoutMultiplier } from '../timeout-policy.js';
 import { applyReasoningModeOverride } from '../reasoning-override.js';
 import type { SubagentProposalItem, SubagentProposalSelectionMode } from '../store/subagent-proposal-repository.js';
 import type { SubagentPolicy } from '../subagent-instance.js';
@@ -373,6 +374,7 @@ function normalizeTaskAuditContext(
 
 export interface TaskSummaryView {
   run_id: string;
+  timeout_seconds?: number;
   node_id?: string;
   work_mode?: WorkMode;
   project_id?: string | null;
@@ -718,6 +720,7 @@ export class TaskExecutionEngine {
     return {
       run_id: task.runId,
       node_id: 'local',
+      timeout_seconds: task.timeoutSeconds,
       work_mode: workMode,
       project_id: projectId,
       project_dir: project?.root_path ?? null,
@@ -1610,6 +1613,22 @@ export class TaskExecutionEngine {
         `Role '${role.name}' resolved adapter '${resolvedWorker.adapterName}', which is not implemented in this phase`,
       );
     }
+    const explicitTimeoutRaw = localRequest && typeof localRequest === 'object' && !Array.isArray(localRequest)
+      ? (localRequest as Record<string, unknown>)['timeout_seconds']
+      : undefined;
+    const callerExplicitTimeout =
+      typeof explicitTimeoutRaw === 'number' && Number.isFinite(explicitTimeoutRaw) && explicitTimeoutRaw > 0;
+    const scaledLocalTimeout = computeTaskTimeoutSeconds({
+      roleTimeoutSeconds: role.timeout_seconds,
+      ...(callerExplicitTimeout ? { requestedTimeoutSeconds: explicitTimeoutRaw as number } : {}),
+      backendIsLocal: Boolean(backend?.isLocal),
+      adapterKind: adapter.kind,
+      multiplier: resolveLocalModelTimeoutMultiplier(),
+    });
+    if (!callerExplicitTimeout && scaledLocalTimeout !== validated.effectiveTimeoutSeconds) {
+      validated.effectiveTimeoutSeconds = scaledLocalTimeout;
+      validated.request = { ...validated.request, timeout_seconds: scaledLocalTimeout };
+    }
     const {
       role: canonicalRole,
       agent_route_status: _agentRouteStatus,
@@ -1797,7 +1816,7 @@ export class TaskExecutionEngine {
         roleKey: effectiveRole.id,
         roleConcurrencyLimit: effectiveRole.max_concurrent_tasks ?? null,
         enqueuedAt: Date.now(),
-        timeoutMs: validated.effectiveTimeoutSeconds * 1000,
+        timeoutMs: effectiveTimeoutSeconds * 1000,
         execute: async (signal) => {
           await this.executeTaskLifecycle({
             runId,
@@ -1808,7 +1827,7 @@ export class TaskExecutionEngine {
             workspacePath: validated.workspacePath,
             capability,
             backend,
-            timeoutMs: validated.effectiveTimeoutSeconds * 1000,
+            timeoutMs: effectiveTimeoutSeconds * 1000,
             tenantId: auditContext.tenantId ?? null,
             ...(dispatchOpts.blackboardContext ? { blackboardContext: dispatchOpts.blackboardContext } : {}),
             ...(dispatchOpts.allowRuntimeDelegation ? { allowRuntimeDelegation: true } : {}),
@@ -2537,6 +2556,11 @@ export class TaskExecutionEngine {
         agentRegistry: this.agentRegistry,
         roleRegistry: this.getRegistry(),
         stateStore: this.stateStore,
+        getTaskViewAsync: async (id) => {
+          const t = this.stateStore.getTask(id);
+          return t ? this.formatTaskView(t) : null;
+        },
+        cancelTask: (id) => this.cancelTask(id),
         mode: delegationTargetMode,
         ...(delegationAllowedSubagents !== undefined ? { allowedSubagents: delegationAllowedSubagents } : {}),
         parentDataPolicy: effectiveExecRole.data_policy ?? role.data_policy,

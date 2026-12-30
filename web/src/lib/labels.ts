@@ -113,3 +113,26 @@ export function statusTone(value: string | undefined | null): 'ok' | 'warn' | 'e
   if (value === 'circuit_open') return 'err';
   return '';
 }
+
+const FALLBACK_REASON_ZH: Record<string, string> = {
+  pi_binary_not_found: 'pi 二进制缺失',
+  delegation_requires_generic_loop: '需子代理委派循环',
+  mcp_pool_unavailable: '宿主机 MCP 池不可用',
+  mcp_bridge_setup_failed: 'MCP 桥接初始化失败',
+  mcp_bridge_runtime_failed: 'MCP 桥接扩展加载失败',
+  role_uses_mcp_tools: '角色绑定了 MCP 工具',
+};
+
+export function formatExecutionFallbackLabel(
+  effectiveAdapter: string | null | undefined,
+  fallbackReason: string | null | undefined,
+  zh: boolean,
+): string | null {
+  if (!fallbackReason && !effectiveAdapter) return null;
+  if (!fallbackReason) return null;
+  const reason = zh
+    ? (FALLBACK_REASON_ZH[fallbackReason] ?? fallbackReason)
+    : fallbackReason;
+  const target = effectiveAdapter || 'generic_agent';
+  return zh ? `pi_worker → ${target}（回退：${reason}）` : `pi_worker → ${target} (fallback: ${reason})`;
+}

@@ -67,6 +67,13 @@ export interface AgentTeamServiceDeps {
     auditContext?: Partial<TaskAuditContext>,
   ) => Promise<ScheduledTaskView | null>;
   cancelTask?: (runId: string) => Promise<unknown> | unknown;
+  /** Pure text-only model completion for coordination decisions/reviews/summaries — never spawns tool workers. */
+  completeText?: (params: {
+    roleId: string;
+    agentId?: string | null;
+    prompt: string;
+    signal?: AbortSignal;
+  }) => Promise<string>;
   resolveAgentTarget: (
     targetId: string,
   ) => {
@@ -167,6 +174,22 @@ export class AgentTeamService {
         const canonical = p.member.agentId
           ? this.resolveCanonicalAgentRole(p.member.agentId, p.member.roleId)
           : { roleId: p.member.roleId, agentId: null };
+        if (
+          this.deps.completeText
+          && (p.purpose === 'plan' || p.purpose === 'review' || p.purpose === 'summary')
+        ) {
+          if (p.isCancelled?.()) {
+            return { taskRunId: null, status: 'cancelled', summary: 'Cancelled' };
+          }
+          const timeoutMs = Math.min(Math.max(this.memberPollTimeoutMs, 120_000), 600_000);
+          const text = await this.deps.completeText({
+            roleId: canonical.roleId,
+            agentId: canonical.agentId,
+            prompt: p.prompt,
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          return { taskRunId: null, status: 'succeeded', summary: text.trim() };
+        }
         const { task } = await this.dispatchAndAwaitMember({
           roleId: canonical.roleId,
           agentId: canonical.agentId,
@@ -181,7 +204,18 @@ export class AgentTeamService {
           ...(p.chatThreadId ? { chatThreadId: p.chatThreadId } : {}),
           ...(p.onTaskDispatched ? { onTaskDispatched: p.onTaskDispatched } : {}),
           ...(p.isCancelled ? { isCancelled: p.isCancelled } : {}),
+          allowTaskBudgetDeadline: true,
         });
+        if (task.status !== 'succeeded' && task.status !== 'failed' && task.status !== 'timed_out' && task.status !== 'cancelled') {
+          if (this.deps.cancelTask) {
+            await Promise.resolve(this.deps.cancelTask(task.run_id)).catch(() => {});
+          }
+          return {
+            taskRunId: task.run_id,
+            status: 'timed_out',
+            summary: task.summary || `成员任务超时未完成（原状态 ${task.status}），已清理仍在后台运行的执行进程。`,
+          };
+        }
         return { taskRunId: task.run_id, status: task.status, summary: extractSummaryFromTask(task) };
       },
     });
@@ -536,6 +570,7 @@ export class AgentTeamService {
     workflowNestingDepth?: number;
     workflowCallStack?: readonly string[];
     rawAssistantOutput?: boolean;
+    allowTaskBudgetDeadline?: boolean;
     onTaskDispatched?: (runId: string) => void;
     isCancelled?: () => boolean;
   }): Promise<{ task: ScheduledTaskView; durationMs: number }> {
@@ -584,7 +619,11 @@ export class AgentTeamService {
 
     params.onTaskDispatched?.(res.run_id);
 
-    const deadline = Date.now() + this.memberPollTimeoutMs;
+    const taskTimeoutSec = res.timeout_seconds ?? 600;
+    const pollBudgetMs = params.allowTaskBudgetDeadline
+      ? Math.min(3_600_000, Math.max(this.memberPollTimeoutMs, taskTimeoutSec * 1000 + 60_000))
+      : this.memberPollTimeoutMs;
+    const deadline = Date.now() + pollBudgetMs;
     while (!TERMINAL_TASK_STATUSES.has(res.status as never) && Date.now() < deadline) {
       if (params.isCancelled?.()) {
         if (this.deps.cancelTask) {

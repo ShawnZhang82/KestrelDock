@@ -90,3 +90,13 @@ test('Group UI wiring guards: composer group mention, bubble badges, App async g
   assert.ok(app.includes('api.sendGroupMessage'));
   assert.ok(app.includes('useGroupChatController'));
 });
+
+test('groupTurnStageLabel renders readable Chinese/English labels for turn stages', () => {
+  const m = loadModel();
+  assert.equal(m.groupTurnStageLabel('planning', true), '规划分工中');
+  assert.equal(m.groupTurnStageLabel('executing', true), '成员执行中');
+  assert.equal(m.groupTurnStageLabel('reviewing', true), '调度验收中');
+  assert.equal(m.groupTurnStageLabel('summarizing', true), '汇总交付中');
+  assert.equal(m.groupTurnStageLabel(undefined, true), '执行中');
+  assert.equal(m.groupTurnStageLabel('executing', false), 'Executing');
+});

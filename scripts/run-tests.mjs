@@ -224,6 +224,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/dashboard-v3-data-contracts.test.js',
   'unit/dashboard-v3-agent-lifecycle.test.js',
   'unit/pi-worker-synthesis-and-loop.test.js',
+  'unit/pi-mcp-bridge.test.js',
   'unit/dashboard-e2e-domain.test.js',
   'unit/dashboard-e2e-workflow.test.js',
   'unit/daily-assistant-policy.test.js',

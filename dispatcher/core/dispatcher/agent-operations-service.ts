@@ -130,6 +130,8 @@ export interface AgentRunSummaryView {
   summary: string | null;
   error: { code: string; message: string } | null;
   stop_reason: string | null;
+  effective_adapter?: string | null;
+  fallback_reason?: string | null;
   turns_used: number | null;
   tool_calls_used: number | null;
   tokens_used: number | null;
@@ -404,6 +406,8 @@ export class AgentOperationsService {
         summary: task.summary,
         error: view.error,
         stop_reason: stopReason,
+        effective_adapter: view.metrics?.effectiveAdapter ?? null,
+        fallback_reason: view.metrics?.fallbackReason ?? null,
         turns_used: task.agentCheckpoint?.turnsUsed ?? view.metrics?.turns ?? null,
         tool_calls_used: task.agentCheckpoint?.toolCallsUsed ?? view.metrics?.toolCalls ?? null,
         tokens_used: task.agentCheckpoint?.tokensUsed ?? null,

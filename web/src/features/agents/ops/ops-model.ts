@@ -72,6 +72,8 @@ export function normalizeAgentRunSummary(item: AgentRunSummaryItem): {
   childRunsCount: number;
   artifactsCount: number;
   stopReason: string | null;
+  effectiveAdapter: string | null;
+  fallbackReason: string | null;
 } {
   let durationMs: number | null = null;
   if (item.finished_at && item.started_at) {
@@ -94,6 +96,8 @@ export function normalizeAgentRunSummary(item: AgentRunSummaryItem): {
     childRunsCount: item.child_runs_count ?? 0,
     artifactsCount: item.artifacts_count ?? 0,
     stopReason: item.stop_reason ?? null,
+    effectiveAdapter: item.effective_adapter ?? null,
+    fallbackReason: item.fallback_reason ?? null,
   };
 }
 

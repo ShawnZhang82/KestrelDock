@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, artifactDownloadUrl, type AgentRunDetailData } from '../../../lib/api';
 import { JsonViewer } from '../../../components/JsonViewer';
+import { formatExecutionFallbackLabel } from '../../../lib/labels';
 
 interface AgentRunDetailModalProps {
   zh: boolean;
@@ -85,6 +86,20 @@ export function AgentRunDetailModal({ zh, runId, onClose, onNavigateRun }: Agent
               <span class="status-chip">{detail.role || '—'}</span>
               <span class="status-chip">node: {detail.node_id || '—'}</span>
               {detail.stop_reason && <span class="status-chip">stop: {detail.stop_reason}</span>}
+              {(() => {
+                const m = (detail.run && typeof detail.run === 'object' && detail.run['metrics'] && typeof detail.run['metrics'] === 'object')
+                  ? detail.run['metrics'] as Record<string, unknown> : null;
+                const eff = m && typeof m['effectiveAdapter'] === 'string' ? m['effectiveAdapter'] : null;
+                const fb = m && typeof m['fallbackReason'] === 'string' ? m['fallbackReason'] : null;
+                const bridgeTools = m && typeof m['mcpBridgeTools'] === 'number' ? m['mcpBridgeTools'] : 0;
+                const fbLabel = formatExecutionFallbackLabel(eff, fb, zh);
+                return (
+                  <>
+                    {eff && !fb && <span class="status-chip accent" data-actual-adapter>{zh ? '执行器' : 'Executor'}: {eff}{bridgeTools ? ` (MCP bridge ×${bridgeTools})` : ''}</span>}
+                    {fbLabel && <span class="status-chip warn" data-adapter-fallback-badge title={fbLabel}>{fbLabel}</span>}
+                  </>
+                );
+              })()}
             </div>
             {detail.trace_id && <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>trace_id: {detail.trace_id}</div>}
 
