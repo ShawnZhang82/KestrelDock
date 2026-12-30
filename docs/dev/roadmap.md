@@ -1,8 +1,8 @@
 # KestrelDock 统一研发路线图（现行版）
 
 > - **定位**：日常维护的唯一现行路线图（仅保留产品方向、规范规则、里程碑状态总表与未结/暂缓事项）。
-> - **当前基线**：`main`（已推送 GitHub；最新正式 Release 为 **`v0.14.0`**，tag 提交 `4d13685`；本机与 Hub 及 4 台托管 VPS 已升级至 `0.14.0`）。
-> - **最近核对日期**：2026-12-28（节点为 `kdk-hub`、`gcp-us`、`nanjing-vps`、`shanghai-vps`、`tokyo-vps`、`mac-m5` 在线 `0.14.0`，`allen-laptop` 离线）。
+> - **当前基线**：`main`（已推送 GitHub；最新正式 Release 为 **`v0.14.3`**；正在推进 P47 开箱体验收敛与双模式简化）。
+> - **最近核对日期**：2026-12-30（已完成 Agent-Centric 树形单/群聊、两层配置与系统默认智能体开箱即用，确立“单包 + 简洁/专业双模式 + 边缘轻量运行模式”路线）。
 > - **详细历史记录**：P0–P45 每个阶段的逐项验收清单、原始基线快照与完整变更日志表（原 2564 行版本）已原样归档在 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)，避免现行路线图膨胀难读。各专题设计原理以 `docs/dev/` 下 8 份现行设计文档为准。
 > - **产品定位**：面向个人与小团队的分布式 Agent + Workflow 控制平面；默认个人优先（`trust_mode: personal`），团队治理（`trust_mode: team`）按需开启。
 
@@ -151,7 +151,7 @@ For each completed item, record:
 | P14 | Agent Execution Fabric（契约、上下文装配、委派守卫、验收与运行状态机） | 已完成 | `agent-runtime-and-registry.md` |
 | P15 | Workflow Platform Core（版本化 DAG、三门禁审批、质量门禁） | 已完成 | `workflow-platform-design.md` |
 | P16 | 标杆工作流 `topic-to-narrated-video`（v2–v4 模板与门禁） | 模板/契约/集成测试已完成；全网含三道人工审批的完整实跑**按操作者决定暂缓（暂时不做）** | `workflow-platform-design.md` |
-| P17 | KDK 版型（Lite / Standard / Pro）与 Hub 控制平面 | 运行时版型档案、MCP 工具分组过滤与 Hub 控制已完成；静态三包独立构建 `P17.2–P17.3/P17.7` 暂缓 | `architecture.md` |
+| P17 | KDK 版型（Lite / Standard / Pro）与 Hub 控制平面 | 运行时版型档案、MCP 工具分组过滤与 Hub 控制已完成；**静态三包独立拆分（`P17.2–P17.3/P17.7`）由 P47 正式替代**（改采单包 + UI 简洁/专业双模式 + 边缘运行模式） | `architecture.md` |
 | P18 / P19A | Dashboard v2 与 Session Hub / 系统优化基础 | 已完成（v2 界面后在 P41 被 v3 完全替代并退役） | `observability-assets-and-lifecycle.md` |
 | P20–P25 | 多 Worker 执行、`.kdkwf` 便携包、多 Key 池与探活、Windows 沙箱、自适应放置、凭据与就绪治理 | 已完成 | `worker-routing-and-readiness.md`, `workflow-platform-design.md` |
 | P26（Phase 1） | 统一托管升级 `DeploymentCore`、Watchdog 回滚、滚动发布 | 已完成 | `federation-and-deployment.md`, `upgrade-management.zh-CN.md` |
@@ -167,6 +167,7 @@ For each completed item, record:
 | P44 | 运维专属 Agent `ops-assistant`（`ops/operator`）与 5 个内置 `ops.*` 工作流、自治策略、CLI/Dashboard | P44.1–P44.4 已完成（随 `v0.14.0` 发布）；**仅 P44.5 多跳请求头硬化未做**；运维定时计划默认 `enabled: false` | `agent-runtime-and-registry.md`, `cli-reference.zh-CN.md` |
 | P45 | 工作流会话归属/级联删除与通用助手→运维管家同会话专家转交（`consult_ops_assistant`） | 已完成（随 `v0.14.0` 发布；已确立为后续新增领域专属 Agent 的标准范式） | `agent-runtime-and-registry.md` §2.5 |
 | P46 | 权限档位（Permission Profile）与分层职责精简（权限一次配置） | **已完成（P46.1–P46.3）**：权限模型与持久化、默认「跟随 Role 基线」+ 显式三档覆盖、运行时按 Agent 显式档位裁决、会话级子代理同类免问授权、审批批量处理、Role 基线折叠 | `permission-profiles-design.md` |
+| P47 | 开箱体验收敛：Agent 树形单/群聊、两层配置、简洁/专业双模式与单包边缘运行模式 | **已完成（P47.1–P47.4）**：左侧 Agent/群聊树形导航与原地建 Agent/建群（`c54272b`）、设置与权限两层化 + 系统默认助手（`general-assistant` / `ops-assistant`）开箱引导与一键还原、Dashboard 全局「简洁模式 / 专业模式」一键切换、`kdk serve --mode edge` 边缘轻量运行模式（替代 P17 静态三包拆分） | `dashboard-guide.zh-CN.md`, `architecture.md` |
 
 ---
 
@@ -195,7 +196,7 @@ For each completed item, record:
 | **Dashboard 登录 UX 重新设计** | **暂不考虑**（保持现有个人优先 / 本机直连模型；远程既有 Gateway Token / OAuth 鉴权继续有效） |
 | **Dashboard 待办审批登录/公网多租户治理（P19 Track B `trust_mode: team`）** | 暂缓（团队/企业场景再开启） |
 | **`P26.7` 自动滚动升级调度器（`FleetAutoRolloutScheduler`）后台实跑** | 暂缓 / 按需开启（默认 `plan_only`） |
-| **`P17.2–P17.3 / P17.7` 静态三包独立 npm 发行（`dist/lite`/`dist/standard`/`dist/pro`）** | 暂缓（运行时分级与工具过滤已够用） |
+| **`P17.2–P17.3 / P17.7` 静态三包独立 npm 发行（`dist/lite`/`dist/standard`/`dist/pro`）** | **正式替代（2026-12-30）**：为避免选型门槛与 3 倍发版/托管升级维护成本，由 **P47 单一发行包 + Dashboard 简洁/专业双模式 + `kdk serve --mode edge` 边缘运行模式** 替代；仅在未来出现商业闭源付费墙或嵌入式极小体积硬约束时再重估 |
 | **`video.product_promo@1.0.0` MVP 模板** | 暂缓（输入输出契约与阶段未建，按需立项） |
 | **`P21` Bundle 签名与离线 wheelhouse / `P22` 每 Key RPM 令牌桶** | 可选加固项，暂不排期 |
 | **安装 `pi_worker` 为默认组件** | 不作为默认必装项；用户需要时通过 `kdk` 自行安装后启用 |
@@ -217,7 +218,7 @@ For each completed item, record:
 11. **Node diversity is explicit.** A general Workflow uses capability-based fleet placement; a node-restricted Workflow declares its allowed node scope; a distributed Workflow can assign stages to different compatible nodes. Never hide these differences in a prompt or hard-code a hostname when a capability/pool requirement is sufficient.
 12. **Hard requirements and preferences are different.** Unknown hard capability evidence blocks placement; soft preferences rank eligible candidates but never override security, scope or hard constraints.
 
-13. **One codebase, one federation protocol, multiple editions.** Lite, Standard and Pro are build/runtime product profiles over shared contracts, not separate repositories or incompatible networks.
+13. **One unified package, progressive UI modes, and explicit runtime deployment modes.** Ship a single distribution package to eliminate edition-selection friction and 3× release/upgrade overhead. Separate user ergonomics via Dashboard `simple` (default out-of-the-box) vs `pro` (full fleet/governance) UI modes, and separate machine footprints via runtime deployment modes (`full` Hub/standalone vs `edge` lightweight worker node via `kdk serve --mode edge` / `KESTRELDOCK_EDITION=lite`) over shared federation contracts.
 14. **Edition, capability and authorization are orthogonal.** Edition determines shipped features, capability evidence determines technical compatibility, and explicit policy determines permission/deployability; none may grant another.
 15. **Separate Role policy from optional inference.** Role permissions, sandbox and tool constraints remain common; model/backend bindings and multi-turn inference are optional edition capabilities.
 16. **Hub is the normal control plane; Workers stay minimal.** Prefer authenticated star-oriented federation and keep local diagnostics available without exposing every Worker Dashboard or proxy.

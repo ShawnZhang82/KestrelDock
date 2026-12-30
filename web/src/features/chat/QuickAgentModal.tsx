@@ -9,6 +9,7 @@ import {
   type WorkflowCatalogSummary,
 } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
+import { confirmAction, showToast } from '../../components/GlobalFeedbackHost';
 import { AgentConfigForm } from '../agents/AgentConfigForm';
 import { buildAgentSaveRequest, type AgentFormSubmitValues } from '../agents/agent-form-payload';
 import { MemoryPanel } from '../agents/MemoryPanel';
@@ -19,6 +20,7 @@ interface QuickAgentModalProps {
   zh: boolean;
   mode: 'create' | 'edit' | 'memory';
   agentId?: string;
+  uiMode?: 'simple' | 'pro';
   agents: AgentSummary[];
   roleGroups: RoleGroupSummary[];
   skills: SharedSkillSummary[];
@@ -33,6 +35,7 @@ export function QuickAgentModal({
   zh,
   mode,
   agentId,
+  uiMode = 'pro',
   agents,
   roleGroups,
   skills,
@@ -117,6 +120,33 @@ export function QuickAgentModal({
 
   const isEdit = mode === 'edit' && Boolean(agentId);
   const isSystem = Boolean(agentId && isSystemAssistantId(agentId));
+  const agentSummaryObj = agentId ? agents.find((a) => a.id === agentId) : undefined;
+
+  async function handleRestoreDefault() {
+    if (!agentId || !isSystem) return;
+    const ok = await confirmAction({
+      title: zh ? '恢复系统默认助手配置' : 'Restore system assistant defaults',
+      message: zh
+        ? `确定将「${agentSummaryObj?.nickname || agentSummaryObj?.name || agentId}」恢复为出厂默认配置？当前自定义人设、权限、技能与模型覆盖将被清除。`
+        : `Reset "${agentId}" to factory defaults? Local persona, permission, skill, and model overrides will be cleared.`,
+      confirmText: zh ? '恢复默认' : 'Restore',
+      cancelText: zh ? '取消' : 'Cancel',
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.restoreAgentDefault(agentId);
+      const refreshed = await api.getAgentConfig(agentId);
+      setDetail(refreshed.agent ?? {});
+      await onSaved(agentId, false);
+      showToast('ok', zh ? `已恢复 ${agentId} 出厂默认配置` : `Restored ${agentId} defaults`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <ModalDialog
@@ -138,10 +168,14 @@ export function QuickAgentModal({
         <div class="empty-state" style={{ padding: '18px' }}>{zh ? '正在加载 Agent 配置…' : 'Loading configuration…'}</div>
       ) : (
         <AgentConfigForm
+          key={`${agentId ?? '__new__'}:${detail.updated_at ?? ''}:${agentSummaryObj?.has_local_override ? '1' : '0'}`}
           mode="assistant"
           initialId={isEdit ? agentId : undefined}
           initial={detail}
           lockRole={isSystem}
+          hasLocalOverride={Boolean(agentSummaryObj?.has_local_override)}
+          onRestoreDefault={isSystem ? handleRestoreDefault : undefined}
+          uiMode={uiMode}
           roles={roleGroups}
           skills={skills}
           mcpServers={mcpServers}

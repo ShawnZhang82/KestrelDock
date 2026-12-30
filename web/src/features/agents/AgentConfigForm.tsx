@@ -45,6 +45,9 @@ interface AgentConfigFormProps {
   onCatalogsChanged?: () => void;
   onCancel: () => void;
   onSubmit: (values: AgentFormSubmitValues, scope: SaveScope) => void;
+  onRestoreDefault?: () => Promise<void> | void;
+  hasLocalOverride?: boolean;
+  uiMode?: 'simple' | 'pro';
   embedded?: boolean;
   defaultTab?: 'persona' | 'basic';
 }
@@ -65,6 +68,9 @@ export function AgentConfigForm({
   onCatalogsChanged,
   onCancel,
   onSubmit,
+  onRestoreDefault,
+  hasLocalOverride,
+  uiMode = 'pro',
   embedded = false,
   defaultTab,
 }: AgentConfigFormProps) {
@@ -167,24 +173,33 @@ export function AgentConfigForm({
             {zh ? '人设与能力' : 'Persona & Skills'}
           </button>
           <button type="button" role="tab" aria-selected={innerTab === 'basic'} class={`mode-tab ${innerTab === 'basic' ? 'active' : ''}`} data-agent-inner-tab="basic" onClick={() => setInnerTab('basic')}>
-            {zh ? '基础配置' : 'Basic Config'}
+            {zh ? '权限与模型' : 'Permissions & Model'}
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={innerTab === 'versions'}
-            class={`mode-tab ${innerTab === 'versions' ? 'active' : ''}`}
-            data-agent-inner-tab="versions"
-            onClick={() => { setInnerTab('versions'); if (canGovernVersions) setVersionsEverOpened(true); }}
-          >
-            {zh ? '版本治理' : 'Versions'}
-          </button>
+          {uiMode !== 'simple' && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={innerTab === 'versions'}
+              class={`mode-tab ${innerTab === 'versions' ? 'active' : ''}`}
+              data-agent-inner-tab="versions"
+              onClick={() => { setInnerTab('versions'); if (canGovernVersions) setVersionsEverOpened(true); }}
+            >
+              {zh ? '版本治理' : 'Versions'}
+            </button>
+          )}
         </div>
-        {initialId && innerTab !== 'versions' && (
-          <button type="button" class="pill-btn" style={{ marginTop: '8px' }} onClick={() => setActiveMemNs(v.memory_namespace.trim() || `agent:${v.id.trim()}`)}>
-            🧠 {zh ? '记忆' : 'Memory'}
-          </button>
-        )}
+        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '8px' }}>
+          {sysOverlay && (initialId === 'general-assistant' || initialId === 'ops-assistant') && (
+            <span class={`status-chip ${hasLocalOverride ? 'ok' : 'accent'}`} style={{ fontSize: '11px' }}>
+              {hasLocalOverride ? (zh ? '系统内置 · 已自定义' : 'Built-in · Customized') : (zh ? '系统内置 · 出厂默认' : 'Built-in · Default')}
+            </span>
+          )}
+          {initialId && innerTab !== 'versions' && (
+            <button type="button" class="pill-btn" onClick={() => setActiveMemNs(v.memory_namespace.trim() || `agent:${v.id.trim()}`)}>
+              🧠 {zh ? '记忆' : 'Memory'}
+            </button>
+          )}
+        </div>
       </div>
 
       {localError && <div class="status-chip" style={{ color: 'var(--err)', marginTop: '8px' }} role="alert">{localError}</div>}
@@ -265,6 +280,11 @@ export function AgentConfigForm({
             <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginRight: 'auto' }}>
               {zh ? '昵称与头像修改不覆盖版本、不清空灰度' : 'Identity edits preserve version & rollout'}
             </span>
+          )}
+          {sysOverlay && (initialId === 'general-assistant' || initialId === 'ops-assistant') && onRestoreDefault && hasLocalOverride && (
+            <button type="button" class="pill-btn" data-restore-agent-default disabled={busy} onClick={() => void onRestoreDefault()}>
+              ↺ {zh ? '恢复出厂默认' : 'Restore defaults'}
+            </button>
           )}
           <button type="button" class="pill-btn" onClick={onCancel}>{zh ? '取消' : 'Cancel'}</button>
           {!initialId ? (

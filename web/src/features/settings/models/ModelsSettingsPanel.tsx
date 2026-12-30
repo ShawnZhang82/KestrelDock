@@ -15,6 +15,7 @@ import {
   bindModelToCapability,
   bindingsToDraftMap,
   buildBindingsSavePayload,
+  buildQuickDefaultModelBindings,
   capabilitySlots,
   findBlankedBoundSlots,
   mergeModelRows,
@@ -28,8 +29,11 @@ import { WorkbenchSection } from '../../../components/WorkbenchLayout';
 
 interface ModelsSettingsPanelProps {
   lang: Lang;
+  tier?: 'basic' | 'advanced' | 'all';
   highlightCapability?: string;
   onNotify?: (tone: 'ok' | 'err' | 'accent', text: string) => void;
+  onOpenAdvancedRouting?: () => void;
+  onBackendsChanged?: () => void;
 }
 
 interface QuickBindResult {
@@ -109,8 +113,17 @@ function ModelCatalogItem(props: {
   );
 }
 
-export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: ModelsSettingsPanelProps) {
+export function ModelsSettingsPanel({
+  lang,
+  tier = 'all',
+  highlightCapability,
+  onNotify,
+  onOpenAdvancedRouting,
+  onBackendsChanged,
+}: ModelsSettingsPanelProps) {
   const zh = lang === 'zh';
+  const showBasic = tier !== 'advanced';
+  const showAdvanced = tier !== 'basic';
   const [backends, setBackends] = useState<BackendSummary[]>([]);
   const [capabilityBindings, setCapabilityBindings] = useState<Record<string, CapabilityBindingView>>({});
   const [drivers, setDrivers] = useState<string[]>(DEFAULT_BACKEND_DRIVERS);
@@ -119,6 +132,9 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
   const [configPath, setConfigPath] = useState('');
   const [drafts, setDrafts] = useState<Record<string, CapabilityBindingDraft>>({});
   const [allowCloudDraft, setAllowCloudDraft] = useState(false);
+  const [quickBackend, setQuickBackend] = useState('');
+  const [quickModelId, setQuickModelId] = useState('');
+  const [quickOverwrite, setQuickOverwrite] = useState(false);
   const [selectedCatalogBackend, setSelectedCatalogBackend] = useState('');
   const [modelFilter, setModelFilter] = useState('');
   const [discoveredExtra, setDiscoveredExtra] = useState<Record<string, string[]>>({});
@@ -148,6 +164,18 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
     if (resetDrafts) {
       setDrafts(bindingsToDraftMap(res.capability_bindings ?? {}));
       setAllowCloudDraft(res.allow_cloud_for_builtin_roles === true);
+      const primaryBinding = res.capability_bindings?.['general_research']
+        ?? Object.values(res.capability_bindings ?? {}).find((b) => b?.backend && b?.model_id);
+      setQuickBackend((prev) => {
+        if (prev && list.some((b) => b.name === prev)) return prev;
+        if (primaryBinding?.backend && list.some((b) => b.name === primaryBinding.backend)) return primaryBinding.backend;
+        return list[0]?.name ?? '';
+      });
+      setQuickModelId((prev) => {
+        if (prev.trim()) return prev;
+        if (primaryBinding?.model_id) return primaryBinding.model_id;
+        return list[0]?.models?.[0]?.id ?? '';
+      });
     }
     setSelectedCatalogBackend((prev) => {
       if (prev && list.some((b) => b.name === prev)) return prev;
@@ -278,6 +306,40 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
       } else {
         notify('ok', zh ? '能力绑定与云端策略已保存' : 'Capability bindings and cloud policy saved');
       }
+      onBackendsChanged?.();
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleApplyQuickDefaultModel() {
+    const bk = quickBackend.trim();
+    const mid = quickModelId.trim();
+    if (!bk || !mid) {
+      notify('err', zh ? '请先选择模型后端并填写默认模型 ID' : 'Select a model backend and enter a default model ID');
+      return;
+    }
+    setBusyKey('quick-default');
+    try {
+      const selectedBackendObj = backends.find((b) => b.name === bk);
+      const enableCloud = allowCloudDraft || selectedBackendObj?.is_local === false;
+      const { payload, updatedSlots, preservedSlots } = buildQuickDefaultModelBindings(
+        capabilityBindings,
+        bk,
+        mid,
+        { overwriteExisting: quickOverwrite, allowCloudForBuiltinRoles: enableCloud },
+      );
+      await api.saveBackendConfig(payload);
+      await loadAll(false, true);
+      onBackendsChanged?.();
+      notify(
+        'ok',
+        zh
+          ? `已设置默认模型 ${bk} :: ${mid}（更新 ${updatedSlots.length} 个槽位${preservedSlots.length > 0 ? `，保留 ${preservedSlots.length} 个已自定义槽位` : ''}）`
+          : `Default model set to ${bk} :: ${mid} (${updatedSlots.length} slots updated${preservedSlots.length > 0 ? `, ${preservedSlots.length} custom preserved` : ''})`,
+      );
     } catch (err) {
       notify('err', err instanceof Error ? err.message : String(err));
     } finally {
@@ -362,10 +424,103 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
   const boundSlotCount = Object.values(drafts).filter((d) => d.backend && d.model_id.trim()).length;
   const totalSlotCount = Object.keys(drafts).length;
 
+  const quickBackendObj = backends.find((b) => b.name === quickBackend) ?? backends[0];
+  const quickModelOptions = quickBackendObj
+    ? mergeModelRows(quickBackendObj, poolModels, discoveredExtra[quickBackendObj.name], '').map((r) => r.id)
+    : [];
+
   return (
     <div class="field-stack" data-models-settings-panel style={{ gap: '14px' }}>
       {localNotice && <div class={`status-chip ${localNotice.tone}`} style={{ whiteSpace: 'normal' }}>{localNotice.text}</div>}
 
+      {showBasic && (
+        <WorkbenchSection
+          title={zh ? '⚡ 快速配置默认模型（开箱推荐）' : '⚡ Quick Default Model Setup'}
+          subtitle={zh
+            ? '选定 1 个模型后端与默认模型后，系统会自动绑定尚未配置的核心日常槽位，通用助手与运维管家立即可用。'
+            : 'Pick 1 default backend & model to auto-bind core slots so built-in assistants work right away.'}
+          actions={(
+            <button
+              type="button"
+              class="pill-btn primary"
+              data-apply-quick-default-model
+              disabled={busyKey === 'quick-default' || !quickBackend || !quickModelId.trim()}
+              onClick={() => void handleApplyQuickDefaultModel()}
+            >
+              {busyKey === 'quick-default' ? (zh ? '应用中…' : 'Applying…') : (zh ? '一键设为默认模型' : 'Set as Default Model')}
+            </button>
+          )}
+        >
+          <div class="field-stack" data-quick-model-setup style={{ gap: '10px' }}>
+            {backends.length === 0 ? (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', padding: '10px 12px', borderRadius: '8px', border: '1px dashed var(--border-default)' }}>
+                <span style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+                  {zh ? '还没有模型后端，请先在下方选一个预设（如 OpenAI、DeepSeek、Gemini 或本地 oMLX）添加后端。' : 'No model backends configured yet. Add one from the presets below.'}
+                </span>
+                <button type="button" class="pill-btn primary" onClick={() => setEditing({ backend: null, preset: BACKEND_PRESETS[0] ?? null })}>
+                  + {zh ? '添加第一个模型后端' : 'Add first backend'}
+                </button>
+              </div>
+            ) : (
+              <>
+                <div class="agent-form-grid">
+                  <label class="field-group">
+                    <span class="field-label">{zh ? '默认模型后端' : 'Default backend'}</span>
+                    <select
+                      class="field-select"
+                      data-quick-default-backend
+                      value={quickBackend}
+                      onChange={(e) => {
+                        const nb = (e.currentTarget as HTMLSelectElement).value;
+                        setQuickBackend(nb);
+                        const bObj = backends.find((x) => x.name === nb);
+                        const firstModel = bObj?.models?.[0]?.id ?? discoveredExtra[nb]?.[0] ?? '';
+                        setQuickModelId(firstModel);
+                      }}
+                    >
+                      {backends.map((b) => (
+                        <option key={b.name} value={b.name}>
+                          {b.name}{b.is_local === false ? (zh ? '（云端）' : ' (cloud)') : (zh ? '（本地）' : ' (local)')}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label class="field-group">
+                    <span class="field-label">{zh ? '默认模型 ID' : 'Default model ID'}</span>
+                    <input
+                      class="field-input mono"
+                      list="quick-default-model-list"
+                      data-quick-default-model-id
+                      value={quickModelId}
+                      placeholder={zh ? '选择或输入模型 ID（如 gpt-4o / deepseek-chat / qwen）' : 'Select or enter model ID'}
+                      onInput={(e) => setQuickModelId((e.currentTarget as HTMLInputElement).value)}
+                    />
+                    <datalist id="quick-default-model-list">
+                      {quickModelOptions.map((mid) => <option key={mid} value={mid} />)}
+                    </datalist>
+                  </label>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                    <input type="checkbox" data-quick-overwrite-slots checked={quickOverwrite} onChange={(e) => setQuickOverwrite((e.currentTarget as HTMLInputElement).checked)} />
+                    <span>{zh ? '同时覆盖高级路由中已手动绑定的槽位（默认仅填充未绑定槽位）' : 'Overwrite already-bound capability slots (default fills unbound only)'}</span>
+                  </label>
+                  <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                    {zh ? `当前已绑定 ${boundSlotCount}/${totalSlotCount} 个能力槽位` : `${boundSlotCount}/${totalSlotCount} slots bound`}
+                    {onOpenAdvancedRouting && (
+                      <button type="button" class="pill-btn" style={{ marginLeft: '8px', fontSize: '11.5px' }} onClick={onOpenAdvancedRouting}>
+                        {zh ? '微调高级路由 →' : 'Advanced routing →'}
+                      </button>
+                    )}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+        </WorkbenchSection>
+      )}
+
+      {showBasic && (
       <WorkbenchSection
         title={zh ? '模型后端' : 'Model Backends'}
         subtitle={zh
@@ -477,7 +632,9 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
           </div>
         )}
       </WorkbenchSection>
+      )}
 
+      {showAdvanced && (
       <WorkbenchSection
         title={zh ? '能力绑定' : 'Capability Bindings'}
         subtitle={zh
@@ -566,7 +723,9 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
           </table>
         </div>
       </WorkbenchSection>
+      )}
 
+      {showAdvanced && (
       <WorkbenchSection
         title={zh ? '模型目录与探活' : 'Model Catalog & Probing'}
         subtitle={zh
@@ -634,6 +793,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
           )}
         </div>
       </WorkbenchSection>
+      )}
 
       {editing && (
         <BackendEditorModal
@@ -643,7 +803,7 @@ export function ModelsSettingsPanel({ lang, highlightCapability, onNotify }: Mod
           preset={editing.preset ?? null}
           drivers={drivers}
           onClose={() => setEditing(null)}
-          onSaved={async () => { await loadAll(false, true); }}
+          onSaved={async () => { await loadAll(false, true); onBackendsChanged?.(); }}
         />
       )}
     </div>

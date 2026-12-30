@@ -82,8 +82,18 @@ import {
 } from './lib/chat-workflow-launch';
 import { detectLang, type Lang, t } from './lib/i18n';
 import { formatHashRoute, parseHashRoute } from './lib/hash-route';
+import {
+  isProOnlyAgentsTab,
+  isProOnlySettingsTab,
+  isProOnlyWorkbench,
+  persistUiMode,
+  readInitialUiMode,
+  shouldAutoElevateUiModeForHash,
+  type DashboardUiMode,
+} from './lib/ui-mode';
 import { WorkbenchErrorBoundary } from './components/WorkbenchErrorBoundary';
 import { confirmAction, GlobalFeedbackHost, showToast } from './components/GlobalFeedbackHost';
+import { computeModelReadiness, type ModelReadinessState } from './features/settings/models/backend-form-model';
 
 type ThemeMode = 'system' | 'light' | 'dark';
 type WorkbenchId = 'chat' | 'work' | 'workflows' | 'agents' | 'fleet' | 'settings';
@@ -102,6 +112,7 @@ export function App() {
   const initialHash = useMemo(() => (typeof window !== 'undefined' ? parseHashRoute(window.location.hash) : null), []);
   const [lang, setLang] = useState<Lang>(detectLang);
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [uiMode, setUiMode] = useState<DashboardUiMode>(() => readInitialUiMode(initialHash));
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [workbench, setWorkbench] = useState<WorkbenchId>(initialHash?.workbench ?? 'chat');
   const [subTabs, setSubTabs] = useState<Partial<Record<Exclude<WorkbenchId, 'chat'>, string>>>(() =>
@@ -131,7 +142,34 @@ export function App() {
   const [openGroupMembersNonce, setOpenGroupMembersNonce] = useState(0);
   const [sseDisconnectedBanner, setSseDisconnectedBanner] = useState(false);
   const wasSseConnectedRef = useRef(false);
+  const changeUiMode = useCallback((next: DashboardUiMode, opts?: { silent?: boolean }) => {
+    setUiMode(next);
+    persistUiMode(next);
+    if (next === 'simple') {
+      setWorkbench((cur) => (isProOnlyWorkbench(cur) ? 'chat' : cur));
+      setSubTabs((prev) => ({
+        ...prev,
+        ...(isProOnlyAgentsTab(prev.agents) ? { agents: 'assistants' } : {}),
+        ...(isProOnlySettingsTab(prev.settings) ? { settings: 'models' } : {}),
+      }));
+      if (!opts?.silent) {
+        showToast('accent', lang === 'zh' ? '已切换到简洁模式：聚焦对话、工作流与基础设置' : 'Switched to Simple Mode');
+      }
+    } else if (!opts?.silent) {
+      showToast('accent', lang === 'zh' ? '已切换到专业模式：已展开节点运维、任务项目与系统高级设置' : 'Switched to Pro Mode');
+    }
+  }, [lang]);
   const navigateTo = useCallback((wb: WorkbenchId, subTab?: string | null) => {
+    if (
+      isProOnlyWorkbench(wb)
+      || (wb === 'agents' && isProOnlyAgentsTab(subTab))
+      || (wb === 'settings' && isProOnlySettingsTab(subTab))
+    ) {
+      setUiMode((cur) => {
+        if (cur !== 'pro') persistUiMode('pro');
+        return 'pro';
+      });
+    }
     setWorkbench(wb);
     if (wb !== 'chat' && subTab) {
       setSubTabs((prev) => (prev[wb] === subTab ? prev : { ...prev, [wb]: subTab }));
@@ -161,6 +199,7 @@ export function App() {
   const [runs, setRuns] = useState<WorkflowRunSummary[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
   const [openIncidents, setOpenIncidents] = useState<IncidentSummary[]>([]);
+  const [modelReadiness, setModelReadiness] = useState<ModelReadinessState | null>(null);
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
   const threadsRef = useRef<ChatThreadSummary[]>([]);
   threadsRef.current = threads;
@@ -268,7 +307,7 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [st, nd, ag, tm, rg, sk, mc, sc, pr, tk, wf, wr, pa, inc, th] = await Promise.allSettled([
+      const [st, nd, ag, tm, rg, sk, mc, sc, pr, tk, wf, wr, pa, inc, th, bk] = await Promise.allSettled([
         api.getStatus(),
         api.getNodes(),
         api.getAgentsCatalog(),
@@ -284,6 +323,7 @@ export function App() {
         api.getPendingWorkflowApprovals(),
         api.getOpenIncidents(),
         api.getChatThreads('active', { limit: 500 }),
+        api.getBackends(false),
       ]);
       const nextStatus = st.status === 'fulfilled' ? normalizeStatusSnapshot(st.value) : null;
       if (nextStatus) setStatus(nextStatus);
@@ -311,6 +351,9 @@ export function App() {
       if (pa.status === 'fulfilled') setPendingApprovals(pa.value.approvals ?? []);
       if (inc.status === 'fulfilled') setOpenIncidents(inc.value.incidents ?? []);
       if (th.status === 'fulfilled') setThreads(th.value.threads ?? []);
+      if (bk.status === 'fulfilled') {
+        setModelReadiness(computeModelReadiness(bk.value.backends, bk.value.capability_bindings));
+      }
     } catch {
       // non-fatal poll refresh
     }
@@ -417,6 +460,10 @@ export function App() {
     const onHash = () => {
       const parsed = parseHashRoute(window.location.hash);
       if (!parsed) return;
+      if (shouldAutoElevateUiModeForHash(parsed)) {
+        setUiMode('pro');
+        persistUiMode('pro');
+      }
       setWorkbench(parsed.workbench);
       if (parsed.workbench !== 'chat' && parsed.subTab) {
         setSubTabs((prev) => ({ ...prev, [parsed.workbench]: parsed.subTab! }));
@@ -1301,11 +1348,21 @@ export function App() {
       { id: 'sub-ops', label: lang === 'zh' ? '运维自动化与白名单' : 'Ops Automation & Whitelist', sub: 'Fleet', group: 'Quick Jump', onSelect: () => navigateTo('fleet', 'ops_automation') },
       { id: 'sub-sched', label: lang === 'zh' ? '定时任务管理' : 'Schedules', sub: 'Agents', group: 'Quick Jump', onSelect: () => navigateTo('agents', 'schedules') },
       { id: 'sub-teams', label: lang === 'zh' ? '团队与群聊配置' : 'Teams & Group Chat', sub: 'Agents', group: 'Quick Jump', onSelect: () => navigateTo('agents', 'teams') },
-      { id: 'sub-models', label: lang === 'zh' ? '模型池与密钥配置' : 'Model Pools & Keys', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'models') },
+      { id: 'sub-models', label: lang === 'zh' ? '默认模型与后端（基础设置）' : 'Default Model & Backends', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'models') },
+      { id: 'sub-routing', label: lang === 'zh' ? '能力槽位路由与探活（高级）' : 'Capability Routing & Probing', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'routing') },
+      { id: 'sub-roles', label: lang === 'zh' ? '角色权限蓝图（高级）' : 'Role Blueprints', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'roles') },
       { id: 'sub-workers', label: lang === 'zh' ? '外部执行器 (Workers)' : 'External Workers', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'workers') },
       { id: 'sub-mcp', label: lang === 'zh' ? 'MCP 服务管理' : 'MCP Servers', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'mcp') },
       { id: 'sub-sessions', label: lang === 'zh' ? '会话管理' : 'Sessions', sub: 'Work', group: 'Quick Jump', onSelect: () => navigateTo('work', 'sessions') },
       { id: 'sub-projects', label: lang === 'zh' ? '项目工作区管理' : 'Projects', sub: 'Work', group: 'Quick Jump', onSelect: () => navigateTo('work', 'projects') },
+      {
+        id: 'act-ui-mode',
+        label: uiMode === 'simple'
+          ? (lang === 'zh' ? '界面模式：切换到专业模式（展开全部工作台与高级设置）' : 'UI Mode: Switch to Pro Mode')
+          : (lang === 'zh' ? '界面模式：切换到简洁模式（聚焦日常对话与基础设置）' : 'UI Mode: Switch to Simple Mode'),
+        group: 'Preference',
+        onSelect: () => changeUiMode(uiMode === 'simple' ? 'pro' : 'simple'),
+      },
       {
         id: 'act-theme',
         label: `Theme: ${theme === 'dark' ? 'Light' : 'Dark'}`,
@@ -1347,7 +1404,7 @@ export function App() {
       });
     }
     return base;
-  }, [chatAgents, teams, inboxCount, lang, openInboxDrawer, theme, workflows, composerMode, groupChatTeamId, selectedAgentId]);
+  }, [chatAgents, teams, inboxCount, lang, openInboxDrawer, theme, uiMode, changeUiMode, workflows, composerMode, groupChatTeamId, selectedAgentId]);
 
   if (auth && !auth.authenticated) {
     return (
@@ -1448,32 +1505,60 @@ export function App() {
 
         <div class="rail-workbenches">
           <div class="rail-section-title" style={{ paddingTop: '2px' }}>{t(lang, 'workbenches')}</div>
-          <button type="button" class={`rail-nav-item ${workbench === 'work' ? 'active' : ''}`} onClick={() => setWorkbench('work')}>
-            <span>🗂</span>
-            <span class="rail-label">{t(lang, 'wbWork')}</span>
-          </button>
-          <button type="button" class={`rail-nav-item ${workbench === 'workflows' ? 'active' : ''}`} onClick={() => setWorkbench('workflows')}>
+          {uiMode === 'pro' && (
+            <button type="button" class={`rail-nav-item ${workbench === 'work' ? 'active' : ''}`} data-rail-wb="work" onClick={() => setWorkbench('work')}>
+              <span>🗂</span>
+              <span class="rail-label">{t(lang, 'wbWork')}</span>
+            </button>
+          )}
+          <button type="button" class={`rail-nav-item ${workbench === 'workflows' ? 'active' : ''}`} data-rail-wb="workflows" onClick={() => setWorkbench('workflows')}>
             <span>⚡</span>
             <span class="rail-label">{t(lang, 'wbWorkflows')}</span>
             <span class="rail-badge">{workflows.length}</span>
           </button>
-          <button type="button" class={`rail-nav-item ${workbench === 'agents' ? 'active' : ''}`} onClick={() => setWorkbench('agents')}>
+          <button type="button" class={`rail-nav-item ${workbench === 'agents' ? 'active' : ''}`} data-rail-wb="agents" onClick={() => setWorkbench('agents')}>
             <span>🤖</span>
             <span class="rail-label">{t(lang, 'wbAgents')}</span>
-            <span class="rail-badge">{agents.length}</span>
+            <span class="rail-badge">{uiMode === 'simple' ? chatAgents.length : agents.length}</span>
           </button>
-          <button type="button" class={`rail-nav-item ${workbench === 'fleet' ? 'active' : ''}`} onClick={() => setWorkbench('fleet')}>
-            <span>🖥</span>
-            <span class="rail-label">{t(lang, 'wbFleet')}</span>
-            <span class="rail-badge">{onlineNodesCount}/{nodes.length || 1}</span>
-          </button>
-          <button type="button" class={`rail-nav-item ${workbench === 'settings' ? 'active' : ''}`} onClick={() => setWorkbench('settings')}>
+          {uiMode === 'pro' && (
+            <button type="button" class={`rail-nav-item ${workbench === 'fleet' ? 'active' : ''}`} data-rail-wb="fleet" onClick={() => setWorkbench('fleet')}>
+              <span>🖥</span>
+              <span class="rail-label">{t(lang, 'wbFleet')}</span>
+              <span class="rail-badge">{onlineNodesCount}/{nodes.length || 1}</span>
+            </button>
+          )}
+          <button type="button" class={`rail-nav-item ${workbench === 'settings' ? 'active' : ''}`} data-rail-wb="settings" onClick={() => setWorkbench('settings')}>
             <span>⚙</span>
             <span class="rail-label">{t(lang, 'wbSettings')}</span>
           </button>
         </div>
 
         <div class="rail-footer">
+          <div class="rail-foot-mode" data-ui-mode-switcher>
+            <div class="seg-group" role="group" aria-label={lang === 'zh' ? '界面模式' : 'UI Mode'} style={{ width: '100%' }}>
+              <button
+                type="button"
+                class={`seg-btn ${uiMode === 'simple' ? 'active' : ''}`}
+                data-ui-mode="simple"
+                style={{ flex: 1 }}
+                title={lang === 'zh' ? '简洁模式：聚焦日常助手、群聊、工作流与基础设置' : 'Simple Mode: everyday chat, workflows, and basic settings'}
+                onClick={() => changeUiMode('simple')}
+              >
+                {lang === 'zh' ? '简洁模式' : 'Simple'}
+              </button>
+              <button
+                type="button"
+                class={`seg-btn ${uiMode === 'pro' ? 'active' : ''}`}
+                data-ui-mode="pro"
+                style={{ flex: 1 }}
+                title={lang === 'zh' ? '专业模式：展开多节点运维、任务审计、外部执行器与角色蓝图' : 'Pro Mode: full fleet ops, tasks, workers, and role blueprints'}
+                onClick={() => changeUiMode('pro')}
+              >
+                {lang === 'zh' ? '专业模式' : 'Pro'}
+              </button>
+            </div>
+          </div>
           <div class="rail-foot-controls">
             <div class="seg-group" role="group" aria-label="Theme">
               {(['system', 'light', 'dark'] as const).map((m) => (
@@ -1519,14 +1604,27 @@ export function App() {
           </button>
 
           <div class="topbar-right">
+            {(uiMode === 'pro' || nodes.length > 1 || !sseConnected) && (
+              <button
+                type="button"
+                class="pill-btn"
+                onClick={() => setFleetPopoverOpen((v) => !v)}
+                aria-expanded={fleetPopoverOpen}
+              >
+                <span class={`dot ${sseConnected ? 'ok' : 'warn'}`} />
+                <span class="tabular">{onlineNodesCount}/{nodes.length || 1} {t(lang, 'fleetReady')}</span>
+              </button>
+            )}
             <button
               type="button"
               class="pill-btn"
-              onClick={() => setFleetPopoverOpen((v) => !v)}
-              aria-expanded={fleetPopoverOpen}
+              data-topbar-ui-mode
+              onClick={() => changeUiMode(uiMode === 'simple' ? 'pro' : 'simple')}
+              title={uiMode === 'simple'
+                ? (lang === 'zh' ? '当前为简洁模式，点击切换到专业模式' : 'Simple mode active; click for Pro mode')
+                : (lang === 'zh' ? '当前为专业模式，点击切回简洁模式' : 'Pro mode active; click for Simple mode')}
             >
-              <span class={`dot ${sseConnected ? 'ok' : 'warn'}`} />
-              <span class="tabular">{onlineNodesCount}/{nodes.length || 1} {t(lang, 'fleetReady')}</span>
+              {uiMode === 'simple' ? (lang === 'zh' ? '简洁' : 'Simple') : (lang === 'zh' ? '专业' : 'Pro')}
             </button>
             {auth?.mode === 'remote' && (
               <button
@@ -1550,7 +1648,7 @@ export function App() {
           status={status}
           nodes={nodes}
           sseConnected={sseConnected}
-          onOpenFleet={() => setWorkbench('fleet')}
+          onOpenFleet={() => navigateTo('fleet')}
           onClose={() => setFleetPopoverOpen(false)}
         />
 
@@ -1616,6 +1714,8 @@ export function App() {
               groupMembers={groupChat.group.members.map((m) => ({ memberKey: m.memberKey, label: m.label }))}
               onCreateAgent={() => setQuickAgentModal({ mode: 'create' })}
               onCreateGroup={() => setCreateGroupOpen(true)}
+              modelReadiness={modelReadiness}
+              onOpenModelSetup={() => navigateTo('settings', 'models')}
               topSlot={isGroupChatView && groupChatTeamId ? (
                 <GroupChatBar
                   zh={lang === 'zh'}
@@ -1725,9 +1825,12 @@ export function App() {
               }}
               onRefresh={() => void refreshAll()}
               onOpenCapabilityBinding={(capability) => {
-                setSettingsTabRequest((prev) => ({ tab: 'models', nonce: (prev?.nonce ?? 0) + 1, highlightCapability: capability }));
-                navigateTo('settings', 'models');
+                setSettingsTabRequest((prev) => ({ tab: 'routing', nonce: (prev?.nonce ?? 0) + 1, highlightCapability: capability }));
+                navigateTo('settings', 'routing');
               }}
+              onOpenRoleBlueprints={() => navigateTo('settings', 'roles')}
+              uiMode={uiMode}
+              onEnableProMode={() => changeUiMode('pro')}
               externalNodeId={hubContextNode.nodeId}
               nodeContextNonce={hubContextNode.nonce}
               initialSubTab={(subTabs.agents as 'assistants' | 'subagents' | 'roles' | 'teams' | 'schedules' | 'ops' | undefined) ?? null}
@@ -1779,7 +1882,20 @@ export function App() {
             <SettingsWorkbench
               lang={lang}
               mcpServers={mcpServers}
+              agents={agents}
+              roleGroups={roleGroups}
+              skills={skills}
+              uiMode={uiMode}
+              onEnableProMode={(targetTab) => {
+                changeUiMode('pro', { silent: true });
+                if (targetTab) navigateTo('settings', targetTab);
+                showToast('accent', lang === 'zh' ? '已开启专业模式并展开系统高级设置' : 'Pro Mode enabled');
+              }}
               onRefresh={() => void refreshAll()}
+              onCreateAgentFromRole={(_roleId, exposure) => {
+                if (exposure === 'assistant') setQuickAgentModal({ mode: 'create' });
+                else navigateTo('agents', 'subagents');
+              }}
               requestedTab={settingsTabRequest}
               initialSubTab={(subTabs.settings as SettingsTab | undefined) ?? null}
               onSubTabChange={(next) => setSubTabs((prev) => ({ ...prev, settings: next }))}
@@ -1978,6 +2094,7 @@ export function App() {
             zh={lang === 'zh'}
             mode={quickAgentModal.mode}
             agentId={quickAgentModal.agentId}
+            uiMode={uiMode}
             agents={agents}
             roleGroups={roleGroups}
             skills={skills}

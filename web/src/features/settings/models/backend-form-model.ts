@@ -465,3 +465,87 @@ export function syncDraftForCapability(
   const mapped = bindingsToDraftMap({ [capability]: b }, [capability]);
   return { ...drafts, [capability]: mapped[capability]! };
 }
+
+export function buildQuickDefaultModelBindings(
+  currentBindings: Record<string, CapabilityBindingView> | undefined,
+  backendName: string,
+  modelId: string,
+  options: {
+    overwriteExisting?: boolean;
+    allowCloudForBuiltinRoles?: boolean;
+  } = {},
+): {
+  payload: ReturnType<typeof buildBindingsSavePayload>;
+  updatedSlots: string[];
+  preservedSlots: string[];
+} {
+  const cleanBackend = backendName.trim();
+  const cleanModel = modelId.trim();
+  const drafts = bindingsToDraftMap(currentBindings);
+  const coreSlots = capabilitySlots(currentBindings);
+  const updatedSlots: string[] = [];
+  const preservedSlots: string[] = [];
+
+  for (const slot of coreSlots) {
+    const existing = drafts[slot];
+    const hasExisting = Boolean(existing?.backend?.trim() && existing?.model_id?.trim());
+    if (options.overwriteExisting || !hasExisting) {
+      drafts[slot] = {
+        ...(existing ?? { reasoning_mode: 'off', fallbacksText: '' }),
+        backend: cleanBackend,
+        model_id: cleanModel,
+      };
+      updatedSlots.push(slot);
+    } else {
+      preservedSlots.push(slot);
+    }
+  }
+
+  // If every slot was already bound and user didn't check overwrite, still update general_research so quick-set is actionable
+  if (updatedSlots.length === 0 && cleanBackend && cleanModel) {
+    const fallbackSlot = 'general_research';
+    const existing = drafts[fallbackSlot];
+    drafts[fallbackSlot] = {
+      ...(existing ?? { reasoning_mode: 'off', fallbacksText: '' }),
+      backend: cleanBackend,
+      model_id: cleanModel,
+    };
+    updatedSlots.push(fallbackSlot);
+    const idx = preservedSlots.indexOf(fallbackSlot);
+    if (idx >= 0) preservedSlots.splice(idx, 1);
+  }
+
+  return {
+    payload: buildBindingsSavePayload(drafts, Boolean(options.allowCloudForBuiltinRoles)),
+    updatedSlots,
+    preservedSlots,
+  };
+}
+
+export interface ModelReadinessState {
+  ready: boolean;
+  configuredBackendsCount: number;
+  boundSlotsCount: number;
+  reason?: 'no_backend' | 'no_binding';
+}
+
+export function computeModelReadiness(
+  backends: readonly BackendSummary[] | undefined,
+  capabilityBindings: Record<string, CapabilityBindingView> | undefined,
+): ModelReadinessState {
+  const list = backends ?? [];
+  const usableBackends = list.filter((b) => {
+    if (b.is_local !== false) return Boolean(b.base_url?.trim());
+    const hasSingleKey = Boolean(b.api_key_masked || b.api_key_env);
+    const hasPoolKey = (b.api_keys ?? []).some((k) => k.enabled !== false && (k.api_key_masked || k.api_key_env));
+    return Boolean(b.base_url?.trim()) && (hasSingleKey || hasPoolKey);
+  });
+  const boundSlots = Object.values(capabilityBindings ?? {}).filter((b) => Boolean(b?.backend?.trim() && b?.model_id?.trim()));
+  if (usableBackends.length === 0) {
+    return { ready: false, configuredBackendsCount: 0, boundSlotsCount: boundSlots.length, reason: 'no_backend' };
+  }
+  if (boundSlots.length === 0) {
+    return { ready: false, configuredBackendsCount: usableBackends.length, boundSlotsCount: 0, reason: 'no_binding' };
+  }
+  return { ready: true, configuredBackendsCount: usableBackends.length, boundSlotsCount: boundSlots.length };
+}

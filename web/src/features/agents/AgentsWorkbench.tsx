@@ -32,6 +32,9 @@ interface AgentsWorkbenchProps {
   onOpenChatThread?: (threadId: string) => void;
   onRefresh: () => void;
   onOpenCapabilityBinding?: (capability: string) => void;
+  onOpenRoleBlueprints?: () => void;
+  uiMode?: 'simple' | 'pro';
+  onEnableProMode?: () => void;
   externalNodeId?: string | null;
   nodeContextNonce?: number;
   initialSubTab?: AgentsSubTab | null;
@@ -55,6 +58,9 @@ export function AgentsWorkbench({
   onOpenChatThread,
   onRefresh,
   onOpenCapabilityBinding,
+  onOpenRoleBlueprints,
+  uiMode = 'pro',
+  onEnableProMode,
   externalNodeId = null,
   nodeContextNonce = 0,
   initialSubTab,
@@ -75,6 +81,12 @@ export function AgentsWorkbench({
   const [subPrefill, setSubPrefill] = useState<{ roleId?: string; nonce: number }>({ nonce: 0 });
   const [asstTemplate, setAsstTemplate] = useState<{ roleId?: string; nonce: number }>({ nonce: 0 });
 
+  useEffect(() => {
+    if (uiMode === 'simple' && (subTab === 'subagents' || subTab === 'roles' || subTab === 'ops')) {
+      changeSubTab('assistants');
+    }
+  }, [uiMode]);
+
   const subagentCount = agents.filter((a) => a.chat_exposure !== 'assistant').length;
   const assistantCount = agents.filter((a) => a.chat_exposure === 'assistant').length;
   const roleCount = roleGroups.reduce((n, g) => n + (g.roles?.length ?? 0), 0);
@@ -84,7 +96,28 @@ export function AgentsWorkbench({
       header={(
         <WorkbenchHeader
           title={zh ? '智能体与团队' : 'Agents & Teams'}
-          subtitle={zh ? '日常助手负责对话，子 Agent 与团队负责专项执行，Role 蓝图定义底层能力边界' : 'Daily assistants handle conversations; subagents and teams execute; role blueprints define boundaries'}
+          subtitle={uiMode === 'simple'
+            ? (zh ? '开箱即用的系统助手与自定义助手、协作群聊与定时任务' : 'Out-of-the-box system & custom assistants, group teams, and schedules')
+            : (zh ? '日常助手开箱即用，支持按需定制；团队与定时任务管理协作与常驻自动化' : 'Out-of-the-box daily assistants, collaborative teams, schedules, and subagent runs')}
+          actions={uiMode === 'simple' ? (
+            onEnableProMode ? (
+              <button type="button" class="pill-btn" data-agents-unlock-pro onClick={onEnableProMode}>
+                ⚡ {zh ? '切换到专业模式（子智能体 / 角色蓝图 / 质量分析）' : 'Switch to Pro Mode (Subagents / Roles / Ops)'}
+              </button>
+            ) : undefined
+          ) : (
+            onOpenRoleBlueprints ? (
+              <button
+                type="button"
+                class="pill-btn"
+                data-open-role-blueprints
+                onClick={onOpenRoleBlueprints}
+                title={zh ? '底层 Role 蓝图已归入「设置 → 系统高级设置」' : 'Role blueprints live under Settings → Advanced'}
+              >
+                ⚙ {zh ? `进阶：角色蓝图 (${roleCount}) →` : `Advanced: Roles (${roleCount}) →`}
+              </button>
+            ) : undefined
+          )}
         />
       )}
       tabs={(
@@ -92,13 +125,17 @@ export function AgentsWorkbench({
           active={subTab}
           onChange={changeSubTab}
           label={zh ? '智能体分类' : 'Agent sections'}
-          tabs={[
+          tabs={uiMode === 'simple' ? [
             { id: 'assistants', label: zh ? '日常助手' : 'Daily Assistants', count: assistantCount },
-            { id: 'subagents', label: zh ? '子智能体' : 'Subagents', count: subagentCount },
-            { id: 'roles', label: zh ? '角色蓝图' : 'Role Blueprints', count: roleCount },
-            { id: 'teams', label: zh ? '团队' : 'Teams', count: teams.length },
+            { id: 'teams', label: zh ? '团队与群聊' : 'Teams & Groups', count: teams.length },
             { id: 'schedules', label: zh ? '定时任务' : 'Schedules', count: schedules.length },
+          ] : [
+            { id: 'assistants', label: zh ? '日常助手' : 'Daily Assistants', count: assistantCount },
+            { id: 'teams', label: zh ? '团队与群聊' : 'Teams & Groups', count: teams.length },
+            { id: 'schedules', label: zh ? '定时任务' : 'Schedules', count: schedules.length },
+            { id: 'subagents', label: zh ? '子智能体' : 'Subagents', count: subagentCount },
             { id: 'ops', label: zh ? '运行与质量' : 'Runs & Quality' },
+            ...(subTab === 'roles' ? [{ id: 'roles' as const, label: zh ? '角色蓝图' : 'Role Blueprints', count: roleCount }] : []),
           ]}
         />
       )}
@@ -107,6 +144,7 @@ export function AgentsWorkbench({
       {subTab === 'assistants' && (
         <AssistantsPanel
           zh={zh}
+          uiMode={uiMode}
           agents={agents}
           roleGroups={roleGroups}
           skills={skills}

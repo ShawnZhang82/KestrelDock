@@ -4,6 +4,19 @@
  */
 export const KDK_EDITION_SCHEMA_VERSION = 1 as const;
 export type KdkEditionId = 'lite' | 'standard' | 'pro';
+export type RuntimeDeploymentMode = 'full' | 'edge';
+
+/**
+ * Maps high-level CLI deployment modes (`full` Hub/Standalone vs `edge` lightweight worker node)
+ * onto the runtime edition profile without splitting distribution packages.
+ */
+export function resolveRuntimeModeToEdition(rawMode: string | undefined): KdkEditionId | null {
+  if (rawMode === undefined || rawMode.trim() === '') return null;
+  const normalized = rawMode.trim().toLowerCase();
+  if (normalized === 'edge' || normalized === 'lite') return 'lite';
+  if (normalized === 'full' || normalized === 'pro') return 'pro';
+  throw new Error(`Invalid --mode '${rawMode}': expected 'full' or 'edge'`);
+}
 
 export interface ProtocolVersionRange { min: number; max: number }
 

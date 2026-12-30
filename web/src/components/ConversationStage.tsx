@@ -75,6 +75,8 @@ interface ConversationStageProps {
   groupMembers?: Array<{ memberKey: string; label: string }>;
   onCreateAgent?: () => void;
   onCreateGroup?: () => void;
+  modelReadiness?: { ready: boolean; reason?: 'no_backend' | 'no_binding' } | null;
+  onOpenModelSetup?: () => void;
   topSlot?: ComponentChildren;
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
@@ -124,6 +126,8 @@ export function ConversationStage({
   groupMembers,
   onCreateAgent,
   onCreateGroup,
+  modelReadiness,
+  onOpenModelSetup,
   topSlot,
   subagentProposals = [],
   subagentBusyId = null,
@@ -162,6 +166,32 @@ export function ConversationStage({
               <button type="button" class="pill-btn" style={{ fontSize: '11.5px' }} onClick={() => void onRevokeSubagentGrants?.()}>
                 {lang === 'zh' ? '撤销免问' : 'Revoke'}
               </button>
+            </div>
+          )}
+          {modelReadiness && !modelReadiness.ready && (
+            <div class="inline-card first-run-banner" data-first-run-model-banner role="status">
+              <div class="inline-card-head">
+                <span class="inline-card-title">
+                  <span class="dot warn" />
+                  {lang === 'zh'
+                    ? '开箱 1 步引导：配置默认模型即可启用「通用助手」与「运维管家」'
+                    : 'Quick 1-Step Setup: Configure a default model to activate built-in assistants'}
+                </span>
+                {onOpenModelSetup && (
+                  <button type="button" class="pill-btn primary" data-first-run-setup-btn onClick={onOpenModelSetup}>
+                    ⚡ {lang === 'zh' ? '去配置默认模型' : 'Configure Default Model'}
+                  </button>
+                )}
+              </div>
+              <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
+                {modelReadiness.reason === 'no_backend'
+                  ? (lang === 'zh'
+                    ? '当前尚未配置可用的模型后端或 API 密钥。填入 1 个厂商 Key 或本地模型地址后，无需理解复杂角色与权限即可直接开聊。'
+                    : 'No usable model backend or API key detected yet. Add 1 provider key or local endpoint to start chatting right away.')
+                  : (lang === 'zh'
+                    ? '已检测到模型后端，但尚未选定默认对话模型。在基础设置中一键选择默认模型即可自动完成绑定。'
+                    : 'A backend exists, but no default model slot is bound yet. Pick a default model in Basic Settings to finish setup.')}
+              </div>
             </div>
           )}
           {totalInbox > 0 && (

@@ -19,7 +19,7 @@ const VALID_SUBTABS: Record<Exclude<HashWorkbenchId, 'chat'>, ReadonlySet<string
   workflows: new Set(['catalog', 'runs', 'templates', 'fleet']),
   agents: new Set(['assistants', 'subagents', 'roles', 'teams', 'schedules', 'ops']),
   fleet: new Set(['nodes', 'upgrade', 'incidents', 'storage', 'ops_automation']),
-  settings: new Set(['models', 'workers', 'mcp']),
+  settings: new Set(['models', 'mcp', 'routing', 'workers', 'roles']),
 };
 
 export function parseHashRoute(rawHash: string): ParsedHashRoute | null {

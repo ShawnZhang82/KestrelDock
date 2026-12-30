@@ -109,6 +109,7 @@ Commands:
     --port <num>              Port to listen on (default: 8790)
     --host <addr>             Bind host (default: 127.0.0.1; behind Tailscale Serve/Funnel, Caddy, Nginx, or LAN)
     --node-id <id>            Stable compute node ID for multi-node federation (default: <hostname>-<device_fp>)
+    --mode <full|edge>        Runtime mode: full (default Hub/standalone) or edge (lightweight worker node, lite profile)
     --public-url <origin>     Public HTTPS origin for OAuth 2.1 discovery (e.g. https://mac-m5.tailxxxx.ts.net)
     --allow-workspace <dirs>  Comma-separated allowed workspace root directories (defaults strictly to project root)
     --read-only               Force read-only mode across all endpoints (blocks isolated_worktree write roles)
@@ -1609,6 +1610,15 @@ async function main(): Promise<void> {
   const projectRoot = strFlag(parsed.flags, 'home');
   const asJson = boolFlag(parsed.flags, 'json');
 
+  const serveModeRaw = parsed.command === 'serve' ? strFlag(parsed.flags, 'mode') : undefined;
+  if (serveModeRaw !== undefined) {
+    const { resolveRuntimeModeToEdition } = await import('../core/edition-profile.js');
+    const mappedEdition = resolveRuntimeModeToEdition(serveModeRaw);
+    if (mappedEdition) {
+      process.env['KESTRELDOCK_EDITION'] = mappedEdition;
+    }
+  }
+
   const dispatcher = createRuntimeDispatcher({ projectRoot, profileName });
 
   if (parsed.command === 'mcp') {
@@ -1677,6 +1687,7 @@ async function main(): Promise<void> {
     }
     console.log(`KestrelDock Remote MCP Gateway listening at ${info.url}`);
     console.log(`  Node ID:            ${info.nodeId}`);
+    console.log(`  Deployment Mode:    ${process.env['KESTRELDOCK_EDITION'] === 'lite' ? 'edge (lite runtime)' : 'full'}`);
     console.log(`  Profile:            ${dispatcher.config.profileName}`);
     console.log(`  MCP Endpoint:       ${info.mcpUrl}`);
     console.log(`  Read-Only MCP:      ${info.mcpReadOnlyUrl}`);

@@ -20,6 +20,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog';
 
 interface AssistantsPanelProps {
   zh: boolean;
+  uiMode?: 'simple' | 'pro';
   agents: AgentSummary[];
   roleGroups: RoleGroupSummary[];
   skills: SharedSkillSummary[];
@@ -42,6 +43,7 @@ function findTemplate(roleGroups: RoleGroupSummary[], roleId?: string) {
 
 export function AssistantsPanel({
   zh,
+  uiMode = 'pro',
   agents,
   roleGroups,
   skills,
@@ -236,10 +238,15 @@ export function AssistantsPanel({
         >
           <AgentConfigForm
             embedded
-            key={`${editing.initialId ?? '__new__'}`}
+            key={`${editing.initialId ?? '__new__'}:${agents.find((a) => a.id === editing.initialId)?.has_local_override ? '1' : '0'}`}
             mode="assistant"
             initialId={editing.initialId}
             initial={editing.initial}
+            hasLocalOverride={Boolean(editing.initialId && agents.find((a) => a.id === editing.initialId)?.has_local_override)}
+            onRestoreDefault={editing.initialId && (editing.initialId === 'general-assistant' || editing.initialId === 'ops-assistant')
+              ? () => resetDefault(editing.initialId!)
+              : undefined}
+            uiMode={uiMode}
             roles={roleGroups}
             skills={skills}
             mcpServers={mcpServers}

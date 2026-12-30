@@ -223,38 +223,6 @@ export function PersonaConfigSection({
       </div>
 
       <div class="field-group">
-        <span class="field-label">{zh ? '语气与表达补充（persona_overlay）' : 'Tone & style supplement (persona_overlay)'}</span>
-        <textarea
-          class="field-textarea"
-          rows={3}
-          maxLength={2000}
-          value={v.persona_overlay}
-          placeholder={zh ? '例如：说话温和简洁，先给结论再解释；不使用emoji。' : 'Optional tone and expression preferences'}
-          onInput={(e) => patch({ persona_overlay: (e.currentTarget as HTMLTextAreaElement).value })}
-        />
-        <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-          {zh ? `在 Soul 之上补充口吻与风格（${v.persona_overlay.length}/2000），不会扩大工具或数据权限。` : 'Layers tone/style atop Soul; never widens permissions.'}
-        </span>
-      </div>
-
-      <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-        <label class="field-group" style={{ flex: '1 1 200px' }}>
-          <span class="field-label">{zh ? '思维风格 reasoning_style' : 'Reasoning style'}</span>
-          <select class="field-select" value={v.reasoning_style} onChange={(e) => patch({ reasoning_style: (e.currentTarget as HTMLSelectElement).value })}>
-            <option value="">{zh ? '默认' : 'Default'}</option>
-            <option value="balanced">balanced</option>
-            <option value="exploratory">exploratory</option>
-            <option value="conservative">conservative</option>
-            <option value="adversarial">adversarial</option>
-          </select>
-        </label>
-        <label class="field-group" style={{ flex: '2 1 260px' }}>
-          <span class="field-label">{zh ? '专注领域 focus_bias（逗号分隔，最多 8 个）' : 'Focus bias tags'}</span>
-          <input class="field-input" value={focusText} placeholder="security, concurrency" onInput={(e) => setFocusText((e.currentTarget as HTMLInputElement).value)} />
-        </label>
-      </div>
-
-      <div class="field-group">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
           <span class="field-label">{zh ? `个人技能 Skills（${v.skills.length}/12）` : `Personal skills (${v.skills.length}/12)`}</span>
           <button type="button" class="pill-btn" onClick={() => onOpenSkillEditor()}>+ {zh ? '新建 / 管理 Skill' : 'New / manage Skill'}</button>
@@ -266,7 +234,7 @@ export function PersonaConfigSection({
           onInput={(e) => setSkillQuery((e.currentTarget as HTMLInputElement).value)}
           style={{ marginBottom: '6px' }}
         />
-        <div class="skill-pick-list" style={{ maxHeight: '240px', overflowY: 'auto' }}>
+        <div class="skill-pick-list" style={{ maxHeight: '200px', overflowY: 'auto' }}>
           {filteredSkills.map((s) => {
             const checked = v.skills.includes(s.id);
             return (
@@ -290,73 +258,7 @@ export function PersonaConfigSection({
           })}
         </div>
         <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
-          {zh ? '技能所需工具必须已包含在下方个人工具或 Role 工具中，保存时校验，不会自动扩权。' : 'Skill required_tools must already be granted; never auto-expanded on save.'}
-        </span>
-      </div>
-
-      <div class="field-group" style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '12px' }}>
-        <span class="field-label" style={{ fontWeight: 600 }}>{zh ? '个人工具（内置工作区工具）' : 'Personal builtin tools'}</span>
-        <label class="field-group" style={{ maxWidth: 420, marginTop: '4px' }}>
-          <select
-            class="field-select"
-            data-field="builtin-tools-mode"
-            value={v.tools_mode}
-            onChange={(e) => {
-              const nextMode = (e.currentTarget as HTMLSelectElement).value as 'inherit' | 'custom';
-              if (nextMode === 'custom') {
-                patch({ tools_mode: 'custom', tools: [...defaultToolsSelection] });
-              } else {
-                patch({ tools_mode: 'inherit' });
-              }
-            }}
-          >
-            <option value="inherit">{zh ? '跟随 Role 默认工具集（推荐）' : 'Inherit Role default tools'}</option>
-            <option value="custom">{zh ? '自定义工具子集（在上限内选配）' : 'Custom tool subset'}</option>
-          </select>
-        </label>
-        {v.tools_mode === 'custom' && (
-          <div class="field-stack" style={{ gap: '8px', marginTop: '6px' }}>
-            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>{zh ? '角色基础工具' : 'Role baseline tools'}</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-              {roleBuiltinTools.map((tool) => {
-                const disabled = DIRECT_WRITE_TOOLS.has(tool) ? !workspaceWriteAllowed : OFFICE_WRITE_TOOLS.has(tool) ? !artifactWriteAllowed : false;
-                return (
-                  <label key={tool} style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center', opacity: disabled ? 0.5 : 1 }}>
-                    <input
-                      type="checkbox"
-                      data-extra-tool={tool}
-                      disabled={disabled}
-                      checked={v.tools.includes(tool)}
-                      onChange={(e) => patch({ tools: toggleItem(v.tools, tool, (e.currentTarget as HTMLInputElement).checked) })}
-                    />
-                    <span class="mono">{tool}</span>
-                  </label>
-                );
-              })}
-              {roleBuiltinTools.length === 0 && <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '当前 Role 未声明基础工具' : 'No baseline tools declared'}</span>}
-            </div>
-            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>{zh ? '附加工作区与办公工具' : 'Workspace & office tools'}</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-              {WORKSPACE_TOOL_POOL.map((tool) => {
-                const disabled = DIRECT_WRITE_TOOLS.has(tool) ? !workspaceWriteAllowed : OFFICE_WRITE_TOOLS.has(tool) ? !artifactWriteAllowed : false;
-                return (
-                  <label key={tool} style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center', opacity: disabled ? 0.5 : 1 }} title={disabled ? (zh ? `当前 write_access (${effectiveWriteAccess}) 下不可写` : 'Disabled by write policy') : tool}>
-                    <input
-                      type="checkbox"
-                      data-extra-tool={tool}
-                      disabled={disabled}
-                      checked={v.tools.includes(tool)}
-                      onChange={(e) => patch({ tools: toggleItem(v.tools, tool, (e.currentTarget as HTMLInputElement).checked) })}
-                    />
-                    <span>{tool}{disabled ? (zh ? '（禁写）' : ' (ro)') : ''}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-          {zh ? '跨节点远端执行时，工具挂载与写权限以目标节点的 Role / 沙箱策略为准。' : 'Remote node execution enforces the target node local Role/sandbox policy.'}
+          {zh ? '技能所需工具必须已包含在个人工具或 Role 工具中，保存时校验，不会自动扩权。' : 'Skill required_tools must already be granted; never auto-expanded on save.'}
         </span>
       </div>
 
@@ -441,6 +343,115 @@ export function PersonaConfigSection({
           )}
         </>)}
       </div>
+
+      {/* Layer 2: Fine-tuning & Builtin Workspace Tool Ceiling (collapsed by default) */}
+      <details class="advanced-config-disclosure" data-agent-persona-advanced>
+        <summary class="advanced-config-summary">
+          <span>⚙ {zh ? '高级人设与内置工具微调（语气补充 / 思维风格 / 内置工具裁剪）' : 'Advanced Persona & Built-in Tool Fine-Tuning'}</span>
+          {(Boolean(v.persona_overlay.trim()) || Boolean(v.reasoning_style) || Boolean(focusText.trim()) || v.tools_mode === 'custom') && (
+            <span class="status-chip accent" style={{ fontSize: '10.5px' }}>{zh ? '已自定义' : 'Customized'}</span>
+          )}
+        </summary>
+        <div class="field-stack" style={{ marginTop: '12px', gap: '12px' }}>
+          <div class="field-group">
+            <span class="field-label">{zh ? '语气与表达补充（persona_overlay）' : 'Tone & style supplement (persona_overlay)'}</span>
+            <textarea
+              class="field-textarea"
+              rows={3}
+              maxLength={2000}
+              value={v.persona_overlay}
+              placeholder={zh ? '例如：说话温和简洁，先给结论再解释；不使用emoji。' : 'Optional tone and expression preferences'}
+              onInput={(e) => patch({ persona_overlay: (e.currentTarget as HTMLTextAreaElement).value })}
+            />
+            <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+              {zh ? `在 Soul 之上补充口吻与风格（${v.persona_overlay.length}/2000），不会扩大工具或数据权限。` : 'Layers tone/style atop Soul; never widens permissions.'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+            <label class="field-group" style={{ flex: '1 1 200px' }}>
+              <span class="field-label">{zh ? '思维风格 reasoning_style' : 'Reasoning style'}</span>
+              <select class="field-select" value={v.reasoning_style} onChange={(e) => patch({ reasoning_style: (e.currentTarget as HTMLSelectElement).value })}>
+                <option value="">{zh ? '默认' : 'Default'}</option>
+                <option value="balanced">balanced</option>
+                <option value="exploratory">exploratory</option>
+                <option value="conservative">conservative</option>
+                <option value="adversarial">adversarial</option>
+              </select>
+            </label>
+            <label class="field-group" style={{ flex: '2 1 260px' }}>
+              <span class="field-label">{zh ? '专注领域 focus_bias（逗号分隔，最多 8 个）' : 'Focus bias tags'}</span>
+              <input class="field-input" value={focusText} placeholder="security, concurrency" onInput={(e) => setFocusText((e.currentTarget as HTMLInputElement).value)} />
+            </label>
+          </div>
+
+          <div class="field-group" style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '10px' }}>
+            <span class="field-label" style={{ fontWeight: 600 }}>{zh ? '个人工具（内置工作区工具裁剪）' : 'Personal builtin tools'}</span>
+            <label class="field-group" style={{ maxWidth: 420, marginTop: '4px' }}>
+              <select
+                class="field-select"
+                data-field="builtin-tools-mode"
+                value={v.tools_mode}
+                onChange={(e) => {
+                  const nextMode = (e.currentTarget as HTMLSelectElement).value as 'inherit' | 'custom';
+                  if (nextMode === 'custom') {
+                    patch({ tools_mode: 'custom', tools: [...defaultToolsSelection] });
+                  } else {
+                    patch({ tools_mode: 'inherit' });
+                  }
+                }}
+              >
+                <option value="inherit">{zh ? '跟随 Role 默认工具集（推荐）' : 'Inherit Role default tools'}</option>
+                <option value="custom">{zh ? '自定义工具子集（在上限内选配）' : 'Custom tool subset'}</option>
+              </select>
+            </label>
+            {v.tools_mode === 'custom' && (
+              <div class="field-stack" style={{ gap: '8px', marginTop: '6px' }}>
+                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>{zh ? '角色基础工具' : 'Role baseline tools'}</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                  {roleBuiltinTools.map((tool) => {
+                    const disabled = DIRECT_WRITE_TOOLS.has(tool) ? !workspaceWriteAllowed : OFFICE_WRITE_TOOLS.has(tool) ? !artifactWriteAllowed : false;
+                    return (
+                      <label key={tool} style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center', opacity: disabled ? 0.5 : 1 }}>
+                        <input
+                          type="checkbox"
+                          data-extra-tool={tool}
+                          disabled={disabled}
+                          checked={v.tools.includes(tool)}
+                          onChange={(e) => patch({ tools: toggleItem(v.tools, tool, (e.currentTarget as HTMLInputElement).checked) })}
+                        />
+                        <span class="mono">{tool}</span>
+                      </label>
+                    );
+                  })}
+                  {roleBuiltinTools.length === 0 && <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '当前 Role 未声明基础工具' : 'No baseline tools declared'}</span>}
+                </div>
+                <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>{zh ? '附加工作区与办公工具' : 'Workspace & office tools'}</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                  {WORKSPACE_TOOL_POOL.map((tool) => {
+                    const disabled = DIRECT_WRITE_TOOLS.has(tool) ? !workspaceWriteAllowed : OFFICE_WRITE_TOOLS.has(tool) ? !artifactWriteAllowed : false;
+                    return (
+                      <label key={tool} style={{ fontSize: '12px', display: 'flex', gap: '4px', alignItems: 'center', opacity: disabled ? 0.5 : 1 }} title={disabled ? (zh ? `当前 write_access (${effectiveWriteAccess}) 下不可写` : 'Disabled by write policy') : tool}>
+                        <input
+                          type="checkbox"
+                          data-extra-tool={tool}
+                          disabled={disabled}
+                          checked={v.tools.includes(tool)}
+                          onChange={(e) => patch({ tools: toggleItem(v.tools, tool, (e.currentTarget as HTMLInputElement).checked) })}
+                        />
+                        <span>{tool}{disabled ? (zh ? '（禁写）' : ' (ro)') : ''}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+              {zh ? '跨节点远端执行时，工具挂载与写权限以目标节点的 Role / 沙箱策略为准。' : 'Remote node execution enforces the target node local Role/sandbox policy.'}
+            </span>
+          </div>
+        </div>
+      </details>
 
       {eff && (
         <details class="field-group" style={{ border: '1px solid var(--border-subtle)', borderRadius: '8px', padding: '10px' }}>
