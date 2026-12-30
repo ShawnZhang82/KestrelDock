@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   McpToolExecutor,
@@ -18,6 +20,8 @@ export interface PreparedBridgeTool {
   description: string;
   promptSnippet: string;
   parameters: Record<string, unknown>;
+  /** Only tools explicitly annotated readOnlyHint=true are eligible for per-run result caching. */
+  readOnlyHint?: boolean;
 }
 
 export interface PiMcpBridgeOptions {
@@ -26,7 +30,13 @@ export interface PiMcpBridgeOptions {
   resolvedTools: ResolvedMcpTool[];
   runId: string;
   signal?: AbortSignal;
+  /** Transport mode: 'tcp' (127.0.0.1 ephemeral port) or 'unix' (0600 AF_UNIX socket for Linux --unshare-net bwrap). */
+  transport?: 'tcp' | 'unix';
+  /** Optional parent directory for Unix socket placement (falls back to os.tmpdir() / /tmp within 104-byte AF_UNIX limit). */
+  socketParentDir?: string;
   maxCallsPerRun?: number;
+  /** Consecutive identical non-cached calls before loop-breaker blocks the repeat (default 3). */
+  maxConsecutiveIdenticalCalls?: number;
   maxTextChars?: number;
   remainingMs?: () => number;
   onEvent?: (event: Record<string, unknown>) => void;
@@ -36,9 +46,41 @@ export interface BridgeToolCallResponse {
   ok: boolean;
   text: string;
   isError?: boolean;
+  images?: Array<{ mimeType: string; dataBase64: string }>;
 }
 
 const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_UNIX_SOCKET_PATH_BYTES = 104;
+const REQUEST_READ_TIMEOUT_MS = 15_000;
+
+async function createBridgeSocketDir(requestedParentDir?: string): Promise<{ socketDir: string; socketPath: string }> {
+  const parents = [requestedParentDir, os.tmpdir(), '/tmp'].filter(
+    (d, idx, arr): d is string => typeof d === 'string' && d.trim().length > 0 && arr.indexOf(d) === idx,
+  );
+  const candidates: Array<{ parent: string; prefix: string; filename: string }> = [];
+  for (const parent of parents) {
+    candidates.push(
+      { parent, prefix: 'kdk-mcp-', filename: 'bridge.sock' },
+      { parent, prefix: 'km-', filename: 'b.sock' },
+    );
+  }
+  for (const c of candidates) {
+    const est = path.join(c.parent, `${c.prefix}XXXXXX`, c.filename);
+    if (Buffer.byteLength(est, 'utf8') > MAX_UNIX_SOCKET_PATH_BYTES) continue;
+    try {
+      const socketDir = await fsp.mkdtemp(path.join(c.parent, c.prefix));
+      await fsp.chmod(socketDir, 0o700);
+      const socketPath = path.join(socketDir, c.filename);
+      if (Buffer.byteLength(socketPath, 'utf8') <= MAX_UNIX_SOCKET_PATH_BYTES) {
+        return { socketDir, socketPath };
+      }
+      await fsp.rm(socketDir, { recursive: true, force: true }).catch(() => {});
+    } catch {
+      // try next candidate
+    }
+  }
+  throw new Error('Unable to create Unix socket directory for PiMcpBridgeSession within AF_UNIX path limit');
+}
 
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
@@ -86,6 +128,7 @@ export function preparePiBridgeToolSpecs(resolvedTools: readonly ResolvedMcpTool
       description: tool.description?.trim() || `MCP tool ${tool.toolName} from server ${tool.serverId}`,
       promptSnippet: cleanDesc.slice(0, 100),
       parameters: normalizeBridgeParameters(tool.inputSchema),
+      ...(tool.readOnlyHint === true ? { readOnlyHint: true } : {}),
     });
   }
   return specs;
@@ -113,12 +156,14 @@ function truncateMiddle(text: string, maxChars: number): string {
 }
 
 export function buildPiMcpBridgeExtensionSource(input: {
-  url: string;
+  url?: string;
+  socketPath?: string;
   token: string;
   tools: readonly PreparedBridgeTool[];
 }): string {
   const config = JSON.stringify({
-    url: input.url,
+    ...(input.url ? { url: input.url } : {}),
+    ...(input.socketPath ? { socketPath: input.socketPath } : {}),
     token: input.token,
     tools: input.tools.map((t) => ({
       bridgeName: t.bridgeName,
@@ -129,7 +174,50 @@ export function buildPiMcpBridgeExtensionSource(input: {
     })),
   });
   return `// Auto-generated per-run KestrelDock MCP bridge extension. Do not edit.
+import http from 'node:http';
+
 const CONFIG = ${config};
+
+function postBridge(payload, signal) {
+  const body = JSON.stringify(payload);
+  if (CONFIG.socketPath) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({
+        socketPath: CONFIG.socketPath,
+        path: '/mcp',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+          Authorization: 'Bearer ' + CONFIG.token,
+        },
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          resolve({ status: res.statusCode ?? 500, body: Buffer.concat(chunks).toString('utf8') });
+        });
+      });
+      req.on('error', reject);
+      if (signal) {
+        if (signal.aborted) { req.destroy(new Error('Aborted')); return; }
+        const onAbort = () => req.destroy(new Error('Aborted'));
+        signal.addEventListener('abort', onAbort, { once: true });
+        req.on('close', () => signal.removeEventListener('abort', onAbort));
+      }
+      req.end(body);
+    });
+  }
+  return fetch(CONFIG.url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + CONFIG.token,
+    },
+    body,
+    signal: signal ?? undefined,
+  }).then(async (res) => ({ status: res.status, body: await res.text() }));
+}
 
 export default function (pi) {
   for (const t of CONFIG.tools) {
@@ -141,28 +229,28 @@ export default function (pi) {
       parameters: t.parameters,
       async execute(_toolCallId, params, signal) {
         try {
-          const res = await fetch(CONFIG.url, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: 'Bearer ' + CONFIG.token,
-            },
-            body: JSON.stringify({ tool: t.bridgeName, args: params ?? {} }),
-            signal: signal ?? undefined,
-          });
-          if (!res.ok) {
+          const res = await postBridge({ tool: t.bridgeName, args: params ?? {} }, signal);
+          if (res.status < 200 || res.status >= 300) {
             return {
               content: [{ type: 'text', text: 'MCP bridge rejected by host (HTTP ' + res.status + ')' }],
               isError: true,
             };
           }
-          const data = await res.json();
+          const data = JSON.parse(res.body);
           const ok = Boolean(data && data.ok && !data.isError);
           const text = typeof data?.text === 'string' && data.text
             ? data.text
             : (ok ? '(empty MCP result)' : 'MCP tool returned an error');
+          const content = [{ type: 'text', text }];
+          if (Array.isArray(data?.images)) {
+            for (const img of data.images) {
+              if (img && typeof img.dataBase64 === 'string' && typeof img.mimeType === 'string') {
+                content.push({ type: 'image', data: img.dataBase64, mimeType: img.mimeType });
+              }
+            }
+          }
           return {
-            content: [{ type: 'text', text }],
+            content,
             ...(ok ? {} : { isError: true }),
           };
         } catch (err) {
@@ -180,42 +268,78 @@ export default function (pi) {
 }
 
 export class PiMcpBridgeSession {
+  public readonly transport: 'tcp' | 'unix';
   public readonly port: number;
   public readonly url: string;
+  public readonly socketPath: string | null;
   public readonly token: string;
   public readonly tools: PreparedBridgeTool[];
   public readonly maxCallsPerRun: number;
+  public readonly maxConsecutiveIdenticalCalls: number;
 
   private readonly options: PiMcpBridgeOptions;
   private readonly server: http.Server;
+  private readonly socketDir: string | null;
   private readonly abortController = new AbortController();
   private readonly specByBridgeName = new Map<string, PreparedBridgeTool>();
   private readonly cache = new Map<string, string>();
+  private lastCallKey: string | null = null;
+  private consecutiveIdenticalCount = 0;
   private callsExecuted = 0;
   private closed = false;
 
-  private constructor(options: PiMcpBridgeOptions, server: http.Server) {
+  private constructor(
+    options: PiMcpBridgeOptions,
+    server: http.Server,
+    binding: { transport: 'tcp'; port: number } | { transport: 'unix'; socketDir: string; socketPath: string },
+  ) {
     this.options = options;
     this.server = server;
-    const addr = server.address();
-    if (!addr || typeof addr !== 'object') {
-      throw new Error('MCP bridge server failed to bind loopback port');
+    this.transport = binding.transport;
+    if (binding.transport === 'tcp') {
+      this.port = binding.port;
+      this.url = `http://127.0.0.1:${this.port}/mcp`;
+      this.socketPath = null;
+      this.socketDir = null;
+    } else {
+      this.port = 0;
+      this.url = '';
+      this.socketPath = binding.socketPath;
+      this.socketDir = binding.socketDir;
     }
-    this.port = addr.port;
-    this.url = `http://127.0.0.1:${this.port}/mcp`;
     this.token = crypto.randomBytes(24).toString('hex');
     this.tools = preparePiBridgeToolSpecs(options.resolvedTools);
     for (const t of this.tools) this.specByBridgeName.set(t.bridgeName, t);
     this.maxCallsPerRun =
       options.maxCallsPerRun ?? Math.max(4, Math.min(24, (options.role.max_turns || 14) * 2));
+    this.maxConsecutiveIdenticalCalls = Math.max(2, options.maxConsecutiveIdenticalCalls ?? 3);
   }
 
   public static async create(options: PiMcpBridgeOptions): Promise<PiMcpBridgeSession> {
     options.mcpPool.assertRoleBindingsAllowed(options.role);
+    const transport = options.transport ?? 'tcp';
     let instance: PiMcpBridgeSession | null = null;
     const server = http.createServer((req, res) => {
       void instance?.handleHttp(req, res);
     });
+    if (transport === 'unix') {
+      const { socketDir, socketPath } = await createBridgeSocketDir(options.socketParentDir);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once('error', reject);
+          server.listen(socketPath, () => {
+            server.removeListener('error', reject);
+            resolve();
+          });
+        });
+        await fsp.chmod(socketPath, 0o600);
+      } catch (err) {
+        await fsp.rm(socketDir, { recursive: true, force: true }).catch(() => {});
+        throw err;
+      }
+      instance = new PiMcpBridgeSession(options, server, { transport: 'unix', socketDir, socketPath });
+      return instance;
+    }
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', () => {
@@ -223,7 +347,12 @@ export class PiMcpBridgeSession {
         resolve();
       });
     });
-    instance = new PiMcpBridgeSession(options, server);
+    const addr = server.address();
+    if (!addr || typeof addr !== 'object') {
+      server.close();
+      throw new Error('MCP bridge server failed to bind loopback port');
+    }
+    instance = new PiMcpBridgeSession(options, server, { transport: 'tcp', port: addr.port });
     return instance;
   }
 
@@ -231,14 +360,21 @@ export class PiMcpBridgeSession {
     return this.token;
   }
 
-  public async writeExtensionFile(dir: string): Promise<string> {
+  public async writeExtensionFile(dir: string, opts?: { sandboxSocketPath?: string }): Promise<string> {
     await fsp.mkdir(dir, { recursive: true });
     const filePath = path.join(dir, 'kdk-mcp-bridge.ts');
-    await fsp.writeFile(filePath, buildPiMcpBridgeExtensionSource({
-      url: this.url,
-      token: this.token,
-      tools: this.tools,
-    }), { encoding: 'utf8', mode: 0o600 });
+    const source = this.transport === 'unix'
+      ? buildPiMcpBridgeExtensionSource({
+          socketPath: opts?.sandboxSocketPath ?? this.socketPath ?? undefined,
+          token: this.token,
+          tools: this.tools,
+        })
+      : buildPiMcpBridgeExtensionSource({
+          url: this.url,
+          token: this.token,
+          tools: this.tools,
+        });
+    await fsp.writeFile(filePath, source, { encoding: 'utf8', mode: 0o600 });
     await fsp.chmod(filePath, 0o600);
     return filePath;
   }
@@ -268,6 +404,9 @@ export class PiMcpBridgeSession {
         req.resume();
         return;
       }
+      req.setTimeout(REQUEST_READ_TIMEOUT_MS, () => {
+        req.destroy(new Error('Request read timeout'));
+      });
       const chunks: Buffer[] = [];
       let total = 0;
       for await (const chunk of req) {
@@ -326,18 +465,44 @@ export class PiMcpBridgeSession {
     }
 
     const dedupKey = `${spec.serverId}:${spec.toolName}:${canonicalJson(args)}`;
-    const cached = this.cache.get(dedupKey);
-    if (cached !== undefined) {
-      this.options.onEvent?.({
-        type: 'mcp_tool_deduped',
-        server: spec.serverId,
-        tool: spec.toolName,
-        via: 'pi_mcp_bridge',
-      });
-      return {
-        ok: true,
-        text: `[Cached result from identical '${spec.qualifiedName}' call earlier in this run — do not repeat unchanged queries.]\n${cached}`,
-      };
+    // P51.4: Only cache results for tools explicitly annotated readOnlyHint=true so stateful/mutating MCP tools
+    // (polling status, listing after write, creating records) never return stale cached outputs.
+    if (spec.readOnlyHint === true) {
+      const cached = this.cache.get(dedupKey);
+      if (cached !== undefined) {
+        this.options.onEvent?.({
+          type: 'mcp_tool_deduped',
+          server: spec.serverId,
+          tool: spec.toolName,
+          via: 'pi_mcp_bridge',
+        });
+        return {
+          ok: true,
+          text: `[Cached result from identical read-only '${spec.qualifiedName}' call earlier in this run — do not repeat unchanged queries.]\n${cached}`,
+        };
+      }
+    } else {
+      // Consecutive identical call circuit breaker prevents infinite loops without breaking stateful polling/retries.
+      if (this.lastCallKey === dedupKey) {
+        this.consecutiveIdenticalCount += 1;
+      } else {
+        this.lastCallKey = dedupKey;
+        this.consecutiveIdenticalCount = 1;
+      }
+      if (this.consecutiveIdenticalCount >= this.maxConsecutiveIdenticalCalls) {
+        this.options.onEvent?.({
+          type: 'mcp_tool_loop_blocked',
+          server: spec.serverId,
+          tool: spec.toolName,
+          consecutiveCount: this.consecutiveIdenticalCount,
+          via: 'pi_mcp_bridge',
+        });
+        return {
+          ok: false,
+          isError: true,
+          text: `Blocked repetitive identical call #${this.consecutiveIdenticalCount} to '${spec.qualifiedName}' with unchanged arguments. Change arguments or finish with gathered results.`,
+        };
+      }
     }
 
     if (this.callsExecuted >= this.maxCallsPerRun) {
@@ -378,10 +543,11 @@ export class PiMcpBridgeSession {
         String(callRes.text ?? ''),
         this.options.maxTextChars ?? 30_000,
       ) || (ok ? '(empty MCP result)' : 'MCP tool returned an error');
-      if (ok && (!callRes.images || callRes.images.length === 0)) {
+      const images = Array.isArray(callRes.images) && callRes.images.length > 0 ? callRes.images : undefined;
+      if (ok && spec.readOnlyHint === true && !images) {
         this.cache.set(dedupKey, text);
       }
-      return { ok, text, ...(ok ? {} : { isError: true }) };
+      return { ok, text, ...(ok ? {} : { isError: true }), ...(images ? { images } : {}) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { ok: false, isError: true, text: `MCP tool ${spec.serverId}/${spec.toolName} failed: ${msg}` };
@@ -393,8 +559,19 @@ export class PiMcpBridgeSession {
     this.closed = true;
     this.abortController.abort();
     await new Promise<void>((resolve) => {
-      this.server.close(() => resolve());
-      this.server.closeAllConnections?.();
+      try {
+        this.server.close(() => resolve());
+        this.server.closeAllConnections?.();
+      } catch {
+        resolve();
+      }
     });
+    if (this.socketDir) {
+      try {
+        fs.rmSync(this.socketDir, { recursive: true, force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    }
   }
 }

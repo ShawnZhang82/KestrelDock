@@ -670,11 +670,18 @@ export class CliWorkerAdapter implements WorkerAdapter {
                   acpMode === 'plan'
                     ? (options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always') ?? null)
                     : (options.find((o) => o.kind === 'allow_once') ?? null);
+                const toolCall = params['toolCall'] && typeof params['toolCall'] === 'object'
+                  ? (params['toolCall'] as Record<string, unknown>)
+                  : null;
                 ctx.onEvent({
                   type: 'cli_worker_acp_permission',
                   workerId: worker.id,
                   sessionId,
+                  acpMode,
                   decision: chosen ? (acpMode === 'plan' ? 'rejected_readonly_policy' : 'allowed_once') : 'cancelled_no_safe_option',
+                  ...(chosen?.name ? { chosenOptionName: chosen.name.slice(0, 120) } : {}),
+                  ...(typeof toolCall?.['title'] === 'string' && toolCall['title'] ? { toolTitle: toolCall['title'].slice(0, 200) } : {}),
+                  ...(typeof toolCall?.['kind'] === 'string' && toolCall['kind'] ? { toolKind: toolCall['kind'].slice(0, 60) } : {}),
                 });
                 sendRpc({
                   jsonrpc: '2.0',

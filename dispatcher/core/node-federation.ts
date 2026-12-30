@@ -1471,6 +1471,40 @@ export class NodeFederationManager {
    * existing federation credential. The request token is separately HMAC
    * signed with that credential and bound to this node/run/file/checksum.
    */
+  public async statRemoteTaskFile(params: {
+    nodeId: string;
+    remoteRunId: string;
+    kind: 'workspace' | 'artifact';
+    path?: string;
+    name?: string;
+  }): Promise<{ ok: boolean; sizeBytes?: number }> {
+    const node = this.getNode(params.nodeId);
+    if (!node || !node.enabled) {
+      return { ok: false };
+    }
+    const base = assertSafeNodeUrl(node.url, node.allow_private_http);
+    const cleanPath = base.pathname.replace(/\/mcp(\/ro)?\/?$/, '').replace(/\/+$/, '');
+    const url = new URL(`${base.origin}${cleanPath}/federation/task-file`);
+    url.searchParams.set('run_id', params.remoteRunId);
+    url.searchParams.set('kind', params.kind);
+    url.searchParams.set('stat', '1');
+    if (params.path !== undefined) url.searchParams.set('path', params.path);
+    if (params.name !== undefined) url.searchParams.set('name', params.name);
+    const response = await fetch(url, {
+      method: 'HEAD',
+      headers: this.resolveAuthHeaders(node, 1),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return { ok: false };
+    const cl = response.headers.get('content-length');
+    const parsed = cl ? Number.parseInt(cl, 10) : NaN;
+    return {
+      ok: true,
+      ...(Number.isFinite(parsed) && parsed >= 0 ? { sizeBytes: parsed } : {}),
+    };
+  }
+
   public async fetchRemoteTaskFile(params: {
     nodeId: string;
     remoteRunId: string;
@@ -1479,6 +1513,7 @@ export class NodeFederationManager {
     name?: string;
     inline?: boolean;
   }): Promise<{ status: number; body: Buffer; headers: Record<string, string> }> {
+    const MAX_BYTES = 50 * 1024 * 1024;
     const node = this.getNode(params.nodeId);
     if (!node || !node.enabled) {
       throw new PolicyViolationError('node_disabled', `Federated node is unavailable or disabled: ${params.nodeId}`);
@@ -1497,17 +1532,41 @@ export class NodeFederationManager {
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
     });
-    const buf = Buffer.from(await response.arrayBuffer());
-    if (buf.byteLength > 50 * 1024 * 1024) {
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Remote task file unavailable (HTTP ${response.status})`);
+    }
+    const clRaw = response.headers.get('content-length');
+    const declaredLen = clRaw ? Number.parseInt(clRaw, 10) : NaN;
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_BYTES) {
+      await response.body?.cancel().catch(() => {});
       throw new Error('Remote task file exceeds 50 MB download limit');
     }
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    if (response.body) {
+      const reader = response.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new Error('Remote task file exceeds 50 MB download limit');
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    const buf = Buffer.concat(chunks, totalBytes);
     const headers: Record<string, string> = {};
     for (const k of ['content-type', 'content-disposition', 'content-security-policy', 'x-content-type-options', 'cache-control']) {
       const v = response.headers.get(k);
       if (v) headers[k] = v;
-    }
-    if (!response.ok) {
-      throw new Error(`Remote task file unavailable (HTTP ${response.status})`);
     }
     return { status: response.status, body: buf, headers };
   }

@@ -324,6 +324,52 @@ export class KestrelDockDispatcher {
   private observabilityService?: ObservabilityService;
   private taskExecutionEngine?: TaskExecutionEngine;
   private readonly backendHealthStates = new Map<string, boolean>();
+  /** P51.1: Process-wide per-agent active cross-node remote call slots (shared across all HTTP/stdio MCP requests). */
+  private readonly activeRemoteRunsByAgent = new Map<string, Set<string>>();
+
+  public acquireRemoteAgentSlot(
+    agentId: string,
+    maxConcurrent: number,
+  ): { ok: true; slotToken: string } | { ok: false } {
+    if (!Number.isInteger(maxConcurrent) || maxConcurrent <= 0) {
+      return { ok: true, slotToken: '' };
+    }
+    let activeSet = this.activeRemoteRunsByAgent.get(agentId);
+    if (!activeSet) {
+      activeSet = new Set();
+      this.activeRemoteRunsByAgent.set(agentId, activeSet);
+    }
+    for (const id of Array.from(activeSet)) {
+      if (id.startsWith('pending:')) continue;
+      const t = this.getTask(id);
+      if (!t || ['succeeded', 'failed', 'cancelled', 'timed_out'].includes(t.status)) {
+        activeSet.delete(id);
+      }
+    }
+    if (activeSet.size >= maxConcurrent) {
+      return { ok: false };
+    }
+    const slotToken = `pending:${randomUUID()}`;
+    activeSet.add(slotToken);
+    return { ok: true, slotToken };
+  }
+
+  public commitRemoteAgentSlot(
+    agentId: string,
+    slotToken: string,
+    runId?: string | null,
+    status?: string | null,
+  ): void {
+    const activeSet = this.activeRemoteRunsByAgent.get(agentId);
+    if (!activeSet) return;
+    if (slotToken) activeSet.delete(slotToken);
+    if (runId && !['succeeded', 'failed', 'cancelled', 'timed_out'].includes(status ?? '')) {
+      activeSet.add(runId);
+    }
+    if (activeSet.size === 0) {
+      this.activeRemoteRunsByAgent.delete(agentId);
+    }
+  }
 
   private getFleetDeploymentService(): FleetDeploymentService {
     if (!this.fleetDeploymentService) {
@@ -738,14 +784,12 @@ export class KestrelDockDispatcher {
       getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
       verifyRemoteWorkspaceFile: async ({ nodeId, remoteRunId, path: relPath }) => {
         try {
-          const fetched = await this.nodeFederation.fetchRemoteTaskFile({
+          return await this.nodeFederation.statRemoteTaskFile({
             nodeId,
             remoteRunId,
             kind: 'workspace',
             path: relPath,
-            inline: true,
           });
-          return { ok: true, sizeBytes: fetched.body.byteLength };
         } catch {
           return { ok: false };
         }

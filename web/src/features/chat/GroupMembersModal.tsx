@@ -27,6 +27,7 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDi
   const [nodeOptions, setNodeOptions] = useState<Array<{ value: string; label: string }>>([]);
   const [peerAgents, setPeerAgents] = useState<FederatedPeerAgentsSummaryView[]>([]);
   const [dirLoading, setDirLoading] = useState(false);
+  const [dirError, setDirError] = useState<string | null>(null);
   const [dirTick, setDirTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,9 +67,10 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDi
   useEffect(() => {
     let alive = true;
     setDirLoading(true);
+    setDirError(null);
     api.getFederationAgentDirectory(dirTick > 0)
       .then((res) => { if (alive) { setPeerAgents(res.items ?? []); setDirLoading(false); } })
-      .catch(() => { if (alive) setDirLoading(false); });
+      .catch((err) => { if (alive) { setDirError(err instanceof Error ? err.message : String(err)); setDirLoading(false); } });
     return () => { alive = false; };
   }, [dirTick]);
 
@@ -279,7 +281,12 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDi
                 ? '目录来自各节点共享缓存（TTL 内秒级读取）。只有对方 Agent 设置了「允许被发现并可被远程调用」才会出现在可拉取列表中；执行时仍用对方 Agent 自己的模型与权限配置。'
                 : 'Directory is served from node cache; remote execution always uses the peer Agent canonical config.'}
             </div>
-            {peerAgents.length === 0 && !dirLoading && (
+            {dirError && !dirLoading && (
+              <div class="status-chip err" style={{ whiteSpace: 'normal', fontSize: '12px' }}>
+                {zh ? `读取联邦节点目录失败：${dirError}` : `Failed to load federation directory: ${dirError}`}
+              </div>
+            )}
+            {peerAgents.length === 0 && !dirLoading && !dirError && (
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{zh ? '当前未登记其他联邦节点（本机 nodes.yaml 暂无远端节点，或无可发现 Agent）。可在已配置集群的 Hub 界面操作。' : 'No peer agents available.'}</div>
             )}
             {peerAgents.map((p) => (

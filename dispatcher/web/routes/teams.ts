@@ -446,6 +446,11 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       return true;
     }
     try {
+      const stat = fs.statSync(resolved.absPath);
+      if (stat.size > 50 * 1024 * 1024) {
+        sendJson(res, 413, { error: { code: 'file_too_large', message: 'Artifact file exceeds 50 MB download limit' } });
+        return true;
+      }
       const data = fs.readFileSync(resolved.absPath);
       const headers = getWorkspaceFileResponseHeaders(path.basename(resolved.absPath), url.searchParams.get('inline') === '1');
       res.writeHead(200, { ...headers, 'Content-Length': String(data.byteLength) });

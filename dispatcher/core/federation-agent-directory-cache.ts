@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -93,7 +94,7 @@ export class FederationAgentDirectoryCache {
       fs.mkdirSync(path.dirname(this.cacheFilePath), { recursive: true });
       const nodes: Record<string, CachedFederationAgentNodeDirectory> = {};
       for (const [k, v] of this.memory) nodes[k] = v;
-      const tmp = `${this.cacheFilePath}.tmp-${process.pid}`;
+      const tmp = `${this.cacheFilePath}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
       fs.writeFileSync(tmp, JSON.stringify({ version: 1, nodes }), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, this.cacheFilePath);
     } catch { /* best-effort persistence */ }
@@ -158,8 +159,12 @@ export class FederationAgentDirectoryCache {
     if (running && !options.forceRefresh) {
       await running.catch(() => null);
     } else {
-      const p = this.refreshNode(nodeId, existing).finally(() => {
-        this.inflight.delete(nodeId);
+      let p!: Promise<CachedFederationAgentNodeDirectory | null>;
+      p = this.refreshNode(nodeId, existing).finally(() => {
+        // P51.2: Only clear inflight if it still points to this exact promise (forceRefresh may have replaced it).
+        if (this.inflight.get(nodeId) === p) {
+          this.inflight.delete(nodeId);
+        }
       });
       this.inflight.set(nodeId, p);
       await p.catch(() => null);
@@ -180,11 +185,12 @@ export class FederationAgentDirectoryCache {
         { timeoutMs: 10_000 },
       )) as DirectoryRpcResponse;
       const now = Date.now();
-      if (res && res.notModified && existing && existing.agents.length >= 0) {
+      if (res && res.notModified && existing) {
         existing.expiresAtMs = now + this.ttlMs;
         existing.lastError = null;
         existing.failureUntilMs = 0;
         this.memory.set(nodeId, existing);
+        this.persistDisk();
         return existing;
       }
       const entries = Array.isArray(res?.entries) ? res!.entries : [];

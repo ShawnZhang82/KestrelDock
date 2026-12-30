@@ -837,14 +837,18 @@ export class McpClientPool implements McpToolExecutor {
         await client.connect(transport);
         const listRes = await client.listTools();
         const tools: McpDiscoveredTool[] = (listRes.tools ?? [])
-          .map((t) => ({
-            name: t.name,
-            description: t.description ?? '',
-            inputSchema: (t.inputSchema as Record<string, unknown>) ?? {
-              type: 'object',
-              properties: {},
-            },
-          }))
+          .map((t) => {
+            const annotations = (t as { annotations?: { readOnlyHint?: unknown } }).annotations;
+            return {
+              name: t.name,
+              description: t.description ?? '',
+              inputSchema: (t.inputSchema as Record<string, unknown>) ?? {
+                type: 'object',
+                properties: {},
+              },
+              ...(annotations?.readOnlyHint === true ? { readOnlyHint: true } : {}),
+            };
+          })
           .sort((a, b) => a.name.localeCompare(b.name));
 
         const entry: PoolEntry = {
@@ -950,6 +954,7 @@ export class McpClientPool implements McpToolExecutor {
           toolName: tool.name,
           description: `[MCP:${server.id}] ${tool.description || tool.name}`,
           inputSchema: tool.inputSchema,
+          ...(tool.readOnlyHint === true ? { readOnlyHint: true } : {}),
         });
       }
     }

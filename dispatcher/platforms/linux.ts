@@ -20,6 +20,8 @@ import { canonicalizeSandboxPaths } from './sandbox-paths.js';
 const execFileAsync = promisify(execFile);
 
 export const LINUX_INFERENCE_BROKER_MOUNT_PATH = '/tmp/.kdk-broker/inference.sock';
+export const LINUX_MCP_BRIDGE_MOUNT_PATH = '/tmp/.kdk-broker/mcp-bridge.sock';
+export const LINUX_INFERENCE_BRIDGE_MOUNT_PATH = '/tmp/.kdk-broker/inference-bridge.sock';
 
 export interface LinuxBwrapDiagnostics {
   available: boolean;
@@ -49,8 +51,19 @@ export function buildBwrapArgs(
     options.inferenceBrokerSocketPath.trim().length > 0
       ? assertCanonicalBrokerSocket(options.inferenceBrokerSocketPath)
       : null;
-  // Keep full network-namespace isolation (--unshare-net) for test/post-pipeline runs
-  // AND for readonly_local_only when backed by the constrained Unix-socket inference broker.
+  const mcpBridgeSocket =
+    typeof options.mcpBridgeSocketPath === 'string' &&
+    options.mcpBridgeSocketPath.trim().length > 0
+      ? assertCanonicalBrokerSocket(options.mcpBridgeSocketPath)
+      : null;
+  const inferenceBridgeSocket =
+    typeof options.inferenceBridgeSocketPath === 'string' &&
+    options.inferenceBridgeSocketPath.trim().length > 0
+      ? assertCanonicalBrokerSocket(options.inferenceBridgeSocketPath)
+      : null;
+  // Keep full network-namespace isolation (--unshare-net) for test/post-pipeline runs,
+  // for readonly_local_only when backed by the constrained Unix-socket inference broker,
+  // AND for worktree_rw_no_net when bridged via UDS sockets (no raw host loopback ports needed).
   // Permit host loopback only when a writable local model worker explicitly declares loopback port(s).
   const needsLocalInferenceLoopback =
     options.profile === 'worktree_rw_no_net' && hasDeclaredLoopbackPort(options);
@@ -80,14 +93,18 @@ export function buildBwrapArgs(
     runDir,
   ];
 
+  const brokerDirNeeded = Boolean(brokerSocket || mcpBridgeSocket || inferenceBridgeSocket);
+  if (brokerDirNeeded) {
+    bwrapArgs.push('--dir', path.posix.dirname(LINUX_INFERENCE_BROKER_MOUNT_PATH));
+  }
   if (brokerSocket) {
-    bwrapArgs.push(
-      '--dir',
-      path.posix.dirname(LINUX_INFERENCE_BROKER_MOUNT_PATH),
-      '--bind',
-      brokerSocket,
-      LINUX_INFERENCE_BROKER_MOUNT_PATH,
-    );
+    bwrapArgs.push('--bind', brokerSocket, LINUX_INFERENCE_BROKER_MOUNT_PATH);
+  }
+  if (mcpBridgeSocket) {
+    bwrapArgs.push('--bind', mcpBridgeSocket, LINUX_MCP_BRIDGE_MOUNT_PATH);
+  }
+  if (inferenceBridgeSocket) {
+    bwrapArgs.push('--bind', inferenceBridgeSocket, LINUX_INFERENCE_BRIDGE_MOUNT_PATH);
   }
 
   if (writableWorkdir) {
@@ -201,6 +218,13 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
       options.profile === 'readonly_local_only' &&
       typeof options.inferenceBrokerSocketPath === 'string' &&
       options.inferenceBrokerSocketPath.trim().length > 0;
+    const hasMcpBridgeSocket =
+      typeof options.mcpBridgeSocketPath === 'string' &&
+      options.mcpBridgeSocketPath.trim().length > 0;
+    const hasInferenceBridgeSocket =
+      typeof options.inferenceBridgeSocketPath === 'string' &&
+      options.inferenceBridgeSocketPath.trim().length > 0;
+    const hasAnyUdsBridge = hasBroker || hasMcpBridgeSocket || hasInferenceBridgeSocket;
 
     return {
       command: this.bwrapBin,
@@ -211,17 +235,21 @@ export class LinuxBwrapSandboxProvider implements SandboxProvider {
         TMP: sandboxTmp,
         TEMP: sandboxTmp,
         ...(hasBroker ? { KDK_INFERENCE_BROKER_SOCKET: LINUX_INFERENCE_BROKER_MOUNT_PATH } : {}),
+        ...(hasMcpBridgeSocket ? { KDK_MCP_BRIDGE_SOCKET: LINUX_MCP_BRIDGE_MOUNT_PATH } : {}),
+        ...(hasInferenceBridgeSocket ? { KDK_INFERENCE_BRIDGE_SOCKET: LINUX_INFERENCE_BRIDGE_MOUNT_PATH } : {}),
       }),
       sandboxed: true,
       // Explicitly report actual network isolation mode:
-      // - worktree/test without loopback port: full --unshare-net
+      // - worktree/test without loopback port (+ optional UDS bridges): full --unshare-net
       // - readonly_local_only with mounted inference broker: full --unshare-net + Unix-socket broker
       // - readonly_local_only without broker: honestly reports host networking
       sandboxType: `${
         options.profile === 'worktree_rw_no_net' || options.profile === 'workspace_test_no_net'
           ? (options.profile === 'worktree_rw_no_net' && hasDeclaredLoopbackPort(options)
               ? 'linux_bwrap_loopback_local_backend'
-              : 'linux_bwrap_network_none')
+              : hasAnyUdsBridge
+                ? 'linux_bwrap_network_none_broker'
+                : 'linux_bwrap_network_none')
           : hasBroker
             ? 'linux_bwrap_network_none_broker'
             : 'linux_bwrap_host_network'

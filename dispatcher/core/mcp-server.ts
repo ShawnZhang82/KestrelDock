@@ -1658,8 +1658,6 @@ export function createKestrelDockMcpServer(
     };
   });
 
-  const activeRemoteRunsByAgent = new Map<string, Set<string>>();
-
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const toolName = request.params.name;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
@@ -2740,22 +2738,21 @@ export function createKestrelDockMcpServer(
             }
             const allowedCallers = entry.federation_allowed_callers;
             if (Array.isArray(allowedCallers) && allowedCallers.length > 0) {
-              const callerNode = options.auditContext?.originNodeId ?? '';
+              // P51.1: Authorize caller allowlist exclusively against the cryptographically verified origin node ID,
+              // never against raw unauthenticated forwarding headers (X-KestrelDock-Via / X-KestrelDock-Origin-Node-Id).
+              const callerNode = options.auditContext?.trustedOriginNodeId ?? '';
               if (!callerNode || !allowedCallers.includes(callerNode)) {
                 return errorResult('remote_agent_caller_forbidden', `Caller node '${callerNode || 'unknown'}' is not in this Agent's federation_allowed_callers`);
               }
             }
             const maxConc = entry.federation_max_concurrent ?? 0;
+            let slotToken = '';
             if (maxConc > 0) {
-              let activeSet = activeRemoteRunsByAgent.get(entry.id);
-              if (!activeSet) { activeSet = new Set(); activeRemoteRunsByAgent.set(entry.id, activeSet); }
-              for (const rid of Array.from(activeSet)) {
-                const t = dispatcher.getTask(rid);
-                if (!t || ['succeeded', 'failed', 'cancelled', 'timed_out'].includes(t.status)) activeSet.delete(rid);
-              }
-              if (activeSet.size >= maxConc) {
+              const slot = dispatcher.acquireRemoteAgentSlot(entry.id, maxConc);
+              if (!slot.ok) {
                 return errorResult('remote_agent_busy', `Agent '${remoteTargetId}' has reached max concurrent cross-node calls (${maxConc})`);
               }
+              slotToken = slot.slotToken;
             }
             const cleanInputs = dispatchArgs['inputs'] && typeof dispatchArgs['inputs'] === 'object' && !Array.isArray(dispatchArgs['inputs'])
               ? { ...dispatchArgs['inputs'] } as Record<string, unknown>
@@ -2768,16 +2765,21 @@ export function createKestrelDockMcpServer(
               wait_seconds: typeof dispatchArgs['wait_seconds'] === 'number' ? dispatchArgs['wait_seconds'] : 0,
             };
             if (cleanInputs && Object.keys(cleanInputs).length > 0) localReq['inputs'] = cleanInputs;
-            const view = await dispatcher.dispatchTask(localReq, {
-              readOnlyMode: false,
-              allowedWorkspaces: options.allowedWorkspaces,
-              auditContext: {
-                ...(options.auditContext ?? { initiator: 'remote_mcp' }),
-                initiator: 'remote_mcp',
-              },
-            });
-            if (maxConc > 0 && !['succeeded', 'failed', 'cancelled', 'timed_out'].includes(view.status)) {
-              activeRemoteRunsByAgent.get(entry.id)?.add(view.run_id);
+            let view: Awaited<ReturnType<typeof dispatcher.dispatchTask>> | null = null;
+            try {
+              view = await dispatcher.dispatchTask(localReq, {
+                readOnlyMode: false,
+                allowedWorkspaces: options.allowedWorkspaces,
+                inheritedCapabilityRequirements: options.inheritedCapabilityRequirements,
+                auditContext: {
+                  ...(options.auditContext ?? { initiator: 'remote_mcp' }),
+                  initiator: 'remote_mcp',
+                },
+              });
+            } finally {
+              if (maxConc > 0) {
+                dispatcher.commitRemoteAgentSlot(entry.id, slotToken, view?.run_id ?? null, view?.status ?? null);
+              }
             }
             return jsonText(verbose ? view : compactTaskView(view as unknown as Record<string, unknown>));
           }

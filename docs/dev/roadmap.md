@@ -171,6 +171,7 @@ For each completed item, record:
 | P48 | 工程严谨度、实证验证与多模型治理增强（参考 `cursor/plugins/pstack`） | **已完成（P48.0–P48.6，2026-12-30）**：双语 README 开源致谢条款、脱盲跨厂商 Arena/Pick+Graft 与 `interrogate` 实证对抗审查、追加式 Decision Trail + 事件流 `Attention` 审计与门禁防自审/放宽会签、项目级实证验证契约（`.kdk/verification.yaml` + Feature Map + REST API）、全局推理预算档位（`small`/`medium`/`large`）+ L1 执行底线 + Fresh Subagent 交接包、提示词反膨胀审计（`npm run audit:prompts`）与 2 份核心并发状态机 TLA+ 规格，以及 **Web Dashboard v3 全量 UI 接入**（模型设置全局预算档位、团队页脱盲擂台/对抗审查发起器与详情视图、审批抽屉/详情页 `Attention` 风险与决策轨迹、项目详情页验证契约自动脚手架与编辑器） | `p48-rigor-verification-and-governance.md` |
 | P49 | 跨节点多 Agent 群聊协作（成员级节点绑定、联邦选路与跨节点产物回传） | **已完成（P49.1–P49.4，2026-12-30）**：群成员 `nodeId` 维度（本机/指定远端节点/`auto` 联邦选路/默认跟随）、成员级并行跨节点派发与超时轮询、远端任务 `childRuns`/`files` 卡片预生成与 Hub→Peer 签名鉴权文件流代理（含 CSP 安全预览头）、群成员弹窗逐成员节点选择器与成员芯片节点徽标、前端群聊 `target_node` 透传与本地节点 ID 归一 | 下文 P49 任务拆解 |
 | P50 | 跨节点 Agent 目录发现、能力缓存与精确远程调用 | **已完成（P50.1–P50.4，2026-12-30）**：Agent 级 `federation_exposure`（`off`/`metadata_only`/`callable`）显式暴露配置与调用方/并发上限；联邦 Agent 目录脱敏卡片 Schema、内容 `digest` 与 `if_digest` 未修改短路协议、`/federation/info` 摘要广播；节点本地内存+持久化双层目录缓存（TTL + digest 失效 + single-flight + stale 标记）；`remote_target_agent_id` 远端精确寻址与 Peer 本机 `callable` 二次校验后按真实 `agent_id` 执行；群成员直接拉取其他节点 Agent 入群并行协作 | 下文 P50 任务拆解 |
+| P51 | 安全边界加固、联邦并发收口与 `pi_worker` Linux UDS 真隔离桥接 | **已完成（P51.1–P51.4，2026-12-30）**：基于 `v0.14.6` Code Review 落地全量修复——联邦文件代理租户/软链接/流式限额/Hub 侧安全响应头与零正文探测、`remote_target_agent_id` 可信来源验签与能力信封透传、`federation_max_concurrent` 单例预占限流、多租户路由补齐与目录缓存并发硬化、群聊产出物 CRUD 修复，以及 `pi_worker` Linux UDS/netns 真 `--unshare-net` 桥接与防循环替代无差别缓存 | 下文 P51 任务拆解 |
 
 ---
 
@@ -244,6 +245,7 @@ For each completed item, record:
 33. **Writer/verifier separation, gate-relaxation countersigning, and auditable decision trails (P48.2).** A producer Agent must never satisfy an independent semantic quality gate for its own output, and any gate relaxation requires an independent countersignature. Long-running workflows and approvals attach append-only, formula-injection-safe Decision Trails cross-checked against actual runtime events to surface `Attention` flags.
 34. **Verification harness as a first-class project contract (P48.3).** Projects declare repeatable `Launch / Doctor / Drive / Evidence / Cleanup` harnesses and user-POV Feature Maps in `.kdk/verification.yaml` so testing, UI inspection, and quality gates prove real behavior while guaranteeing cleanup never destroys proof artifacts or kills unrelated processes.
 35. **Opt-in rigor with low-spec / local-model ergonomics (P48.4–P48.5).** Global reasoning budget presets (`small` / `medium` / `large`) shift unpinned capability defaults without overwriting user pins or breaking low-spec VPS / 32K local-model budgets; prompt/skill prose is continuously audited by deterministic hygiene checks rather than unbounded text growth, and high-stakes concurrent state machines maintain code-aligned TLA+ formal specifications.
+36. **Capability-brokered `pi_worker` execution preserves OS network isolation without downgrading to `generic_agent` (P51.4).** External MCP tools execute inside the KDK Host process while the `pi` worker remains inside OS isolation (`--unshare-net` on Linux via Unix Domain Socket bridge + isolated-netns loopback shim for model proxy, Seatbelt loopback rules on macOS). `data_policy: local_only` governs whether data may leave the host, whereas `sandbox_profile: worktree_rw_no_net` prevents arbitrary worker shell/code from making direct outbound or host-localhost connections. The MCP bridge never blindly caches mutating/stateful tool calls; it caches only tools explicitly annotated `readOnlyHint: true` and guards loops via consecutive identical-call circuit breaking while preserving image outputs.
 
 ---
 
@@ -327,4 +329,44 @@ For each completed item, record:
   1. 远端 Agent 默认 `federation_exposure='off'` 不可见不可调，需在对应节点的 Agent「系统与高级设置 → 联邦发现与跨节点调用」中开启为「仅可发现」或「可远程调用」；
   2. 跨节点发现与执行依赖对端节点升级到含 P50 的版本（P50 之前版本的 peer 无 `list_agent_directory` 与 `remote_target_agent_id` 支持，缓存会优雅降级并记录错误、不中断其他节点查询）；
   3. 本机 `nodes.yaml` 若未登记远端 peer，聚合目录返回空列表；登记节点或于 Hub 界面使用即可发现。
+
+
+---
+
+## P51 安全边界加固、联邦并发收口与 `pi_worker` Linux UDS 真隔离桥接（2026-12-30）
+
+**背景与目标**：在 `v0.14.6`（P49/P50/群聊版本化产出物/`pi_worker` MCP Bridge 落地后）的全面 Code Review 中识别出若干安全边界、并发竞态、群聊产出物状态机及 Linux 沙箱网络隔离问题。P51 在**不降级 `pi_worker`**、不破坏现有 CLI/HTTP/MCP 契约的前提下完成逐项加固与回归测试覆盖。
+
+### 任务拆解
+- **P51.1 联邦文件代理、远端 Agent 鉴权与并发限流加固**
+  - `GET /federation/task-file`（支持 `HEAD` 与 `stat=1` 零正文探测）：增加租户与平台操作者隔离校验（非 `platformOperator` 必须匹配 `taskRow.auditContext?.tenantId`），`kind=workspace` 校验 `this.allowedWorkspaces`，`kind=artifact` 增加 `fs.realpathSync` 防止软链接逃逸。
+  - `NodeFederationManager.fetchRemoteTaskFile` 改为流式读取并在超 50 MB 时立即中止（防止 `arrayBuffer()` 先 OOM），并新增 `statRemoteTaskFile`（`HEAD` 探测）供 `verifyRemoteWorkspaceFile` 零文件体校验，消除单次回复 12×50 MB 带宽/内存放大。
+  - Hub 代理 `/api/tasks/:id/workspace-file/download` 与 `/api/tasks/:id/artifacts/:name/download` 统一在 Hub 侧使用 `getWorkspaceFileResponseHeaders(...)` 强制生成响应头，消除远端缺失 CSP 导致的同源 XSS 风险及大小写同名响应头重复问题。
+  - `remote-server.ts` / `mcp-server.ts` 分离已验签的 `trustedOriginNodeId`（仅来自验签通过的 `delegatedPrincipal.origin_node_id`，不认未签名 `X-KestrelDock-Via`）用于 `federation_allowed_callers` 白名单校验，并在 `remote_target_agent_id` 分支透传 `inheritedCapabilityRequirements`。
+  - `federation_max_concurrent` 跨节点并发计数下沉到 `KestrelDockDispatcher` 单例，并在 `await dispatchTask` 前同步预占槽位、终态或异常时释放，修复每次 HTTP `/mcp` 新建 Server 导致限流失效及 TOCTOU 竞态。
+- **P51.2 多租户路由补齐、目录缓存并发修复与前端错误透出**
+  - `isTenantScopedApiPath` 补齐 `GET /api/tasks/:id/workspace-file/download`、`GET /api/agent-chat/threads/:id/artifact-file` 与 `GET /api/federation/agent-directory`。
+  - `FederationAgentDirectoryCache` 修复 `persistDisk` 同进程临时文件碰撞（追加随机 nonce）、`forceRefresh` 覆盖时旧 `inflight` `.finally` 误删新条目、以及 `notModified` 分支持久化刷新后的 `expiresAtMs`。
+  - `GroupMembersModal` 展示联邦 Agent 目录加载失败错误提示，不再静默吞错。
+- **P51.3 群聊版本化产出物流程修复**
+  - `group-artifact-store.ts` 修复无扩展名文件（如 `Makefile`）`slice(0, -0)` 截断重命名问题；写入与快照目标前做 `realpathSync` 边界校验防软链接覆盖工作区外文件。
+  - `group-artifact-flow.ts`：移除硬编码 `'tetris.html'` 默认名（改为 `'deliverable.html'`）；`artifact_crud` 增量修改失败时不推进版本、不覆写 `setThreadArtifact`、不谎报已更新；`trySnapshotLocalTarget` 仅快照目标文件或本轮启动后变更的文件避免误抓工作区既有无关文件；`ensureAtLeastOneCard` 防软链接并在无活跃产出物时登记 `setThreadArtifact` 避免回退卡片 404；`listChatMessages` 补传 `tenantId`；清理死函数 `discussionChildFallback`。
+  - `teams.ts` `/api/agent-chat/threads/:id/artifact-file` 补齐 50 MB 文件体积上限校验。
+- **P51.4 `pi_worker` MCP Bridge 升级与 Linux 真 `--unshare-net` UDS 沙箱桥接**
+  - `PiMcpBridgeSession`：支持 Unix Domain Socket（Linux 默认）与 TCP loopback 双传输；`kdk-mcp-bridge.ts` 在 UDS 模式下用 `node:http` `http.request({ socketPath })` 通信；HTTP/UDS 请求增加读超时防护。
+  - `PiMcpBridgeSession` 取消无差别整轮结果缓存：仅对显式声明 `annotations.readOnlyHint === true` 的 MCP 工具做缓存，其余有状态/写操作工具不缓存；改为**连续 3 次完全相同参数调用熔断**防死循环；透传 `callRes.images` 多模态内容（含 `ResolvedMcpTool.readOnlyHint` 元信息透传）。
+  - Linux `bwrap` 沙箱升级：新增 `mcpBridgeSocketPath` 与 `inferenceBridgeUpstreamUrl`（面向 `worktree_rw_no_net` 的真 `--unshare-net` + UDS 桥接 + 独立 netns 内轻量回环转发器），使绑定联网 MCP 或 `loopbackProxy` 的 `pi_worker` 在 Linux 上**既不降级到 `generic_agent`，又完整保留 `--unshare-net`**（子进程任意 bash/代码无法直连外网或宿主机端口）。
+  - `cli-worker.ts` 对 ACP `session/request_permission` 自动放行补充明确事件审计记录。
+
+### 验收标准
+- `npm run typecheck`、`npm run audit:prompts`、`npm test`（含 `npm run test:security`）全部通过。
+- 新增/扩展单元测试覆盖 P51.1–P51.4 每一项修复（含跨租户 403、软链接拦截、未签名头伪造绕过拦截、跨 HTTP 请求并发上限、零正文 `HEAD` 探测、UDS MCP Bridge + 连续调用熔断 + 图片透传 + Linux `bwrap --unshare-net` 参数校验、无后缀文件快照、失败编辑不升版等）。
+
+### P51 验收记录（2026-12-30）
+- **静态检查与构建**：`npm run typecheck`（后端 + Web）、`npm run build`、`npm run audit:prompts`（`souls=20, skills=5, findings=0`）与 `git diff --check` 全部 0 错误通过。
+- **专项单测与真实 Linux 沙箱实测**：
+  - `tests/unit/p51-security-and-hardening.test.ts`（已纳入 `SECURITY_TEST_FILES` 安全清单）：6/6 通过（覆盖 `/federation/task-file` 跨租户拦截与 artifact 软链接拦截、零正文 `HEAD` 探测、`remote_target_agent_id` 伪造头拦截与跨 HTTP 请求并发限流、Hub 侧强制 CSP 无重复头、多租户路由白名单、目录缓存并发落盘/`forceRefresh`/`notModified` 持久化、无后缀文件名快照、软链接写拦截与编辑失败不升版）。
+  - `tests/unit/pi-mcp-bridge.test.ts`：12/12 通过，含真实 Linux `bwrap --unshare-net` 端到端实测——验证 `pi_worker` 零降级运行、经 UDS MCP Bridge 与独立 netns 推理代理完成调用，同时沙箱内直连宿主机回环被 `--unshare-net` 拦截（`sandboxType: linux_bwrap_network_none_broker:worktree_rw_no_net`）。
+  - 关联回归（`group-artifact-store`、`group-artifact-flow`、`federation-agent-directory`、`cross-node-group-chat`、`cli-worker-acp-permission`）全部通过。
+- **全量回归说明（314 个测试文件）**：312/314 直接通过；仅 2 个与 P51 无关的既有环境/偶发项——`hub-release-cache.test.js` 出现 1/4096 随机末尾 `aa` 碰撞（重跑 6/6 通过），`subagent-proposal-contract-inheritance.test.js` 因未隔离本机 `~/.kestreldock/nodes.yaml` 触发发往远端 `mac-m5` 节点的既有环境依赖。
 

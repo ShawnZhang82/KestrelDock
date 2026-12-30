@@ -2250,7 +2250,7 @@ export class KestrelDockRemoteServer {
       }
 
       // Authenticated remote task file stream (workspace files or run artifacts) for Hub chat proxy.
-      if (pathname === '/federation/task-file' && method === 'GET') {
+      if (pathname === '/federation/task-file' && (method === 'GET' || method === 'HEAD')) {
         const auth = this.authenticate(req);
         if (!auth.ok) {
           this.sendAuthChallenge(req, res);
@@ -2260,8 +2260,16 @@ export class KestrelDockRemoteServer {
         const q = new URL(req.url || '/', 'http://127.0.0.1').searchParams;
         const runId = (q.get('run_id') || '').trim();
         const kind = q.get('kind') === 'artifact' ? 'artifact' : 'workspace';
+        const statOnly = method === 'HEAD' || q.get('stat') === '1';
+        const taskView = runId ? this.dispatcher.getTask(runId) : null;
         const taskRow = runId ? this.dispatcher.stateStore.getTask(runId) : null;
-        if (!taskRow) {
+        if (!taskRow || !taskView) {
+          sendJson(res, 404, { error: 'task_not_found' });
+          return;
+        }
+        // P51.1: Enforce tenant isolation on remote task file delivery (platform operators or owning tenant only).
+        const taskTenantId = taskView.audit_context?.tenantId ?? null;
+        if (!auth.platformOperator && (!auth.tenantId || taskTenantId !== auth.tenantId)) {
           sendJson(res, 404, { error: 'task_not_found' });
           return;
         }
@@ -2274,26 +2282,58 @@ export class KestrelDockRemoteServer {
             return;
           }
           const runDir = path.resolve(this.dispatcher.stateStore.getRunDir(runId));
-          const target = path.resolve(runDir, 'artifacts', name);
-          if (!target.startsWith(runDir + path.sep) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+          const artifactsDir = path.resolve(runDir, 'artifacts');
+          let artifactsDirReal: string;
+          let targetReal: string;
+          try {
+            artifactsDirReal = fs.realpathSync(artifactsDir);
+            targetReal = fs.realpathSync(path.resolve(artifactsDir, name));
+          } catch {
             sendJson(res, 404, { error: 'artifact_not_found' });
             return;
           }
-          const stat = fs.statSync(target);
+          if (!targetReal.startsWith(artifactsDirReal + path.sep)) {
+            sendJson(res, 403, { error: 'artifact_path_outside_run' });
+            return;
+          }
+          let stat: fs.Stats;
+          try {
+            stat = fs.statSync(targetReal);
+          } catch {
+            sendJson(res, 404, { error: 'artifact_not_found' });
+            return;
+          }
+          if (!stat.isFile()) {
+            sendJson(res, 404, { error: 'artifact_not_found' });
+            return;
+          }
           if (stat.size > 50 * 1024 * 1024) {
             sendJson(res, 413, { error: 'file_too_large' });
             return;
           }
-          const data = fs.readFileSync(target);
-          const headers = { ...getWorkspaceFileResponseHeaders(name, inline), 'Content-Length': String(data.byteLength) };
+          const headers = { ...getWorkspaceFileResponseHeaders(name, inline), 'Content-Length': String(stat.size) };
           res.writeHead(200, headers);
-          res.end(data);
+          if (statOnly) {
+            res.end();
+            return;
+          }
+          res.end(fs.readFileSync(targetReal));
           return;
         }
         const rawPath = q.get('path') || '';
-        const resolved = resolveSafeWorkspaceFileForDelivery([taskRow.sourceWorkspace], taskRow.sourceWorkspace, rawPath);
+        const allowedForDelivery = Array.from(new Set([
+          ...this.allowedWorkspaces,
+          ...(this.dispatcher.config?.paths
+            ? [
+                this.dispatcher.config.paths.workspacesDir,
+                this.dispatcher.config.paths.projectsDir,
+                this.dispatcher.config.paths.outputsDir,
+              ]
+            : []),
+        ]));
+        const resolved = resolveSafeWorkspaceFileForDelivery(allowedForDelivery, taskRow.sourceWorkspace, rawPath);
         if (!resolved.ok) {
-          sendJson(res, resolved.code === 'not_found' ? 404 : 400, { error: resolved.code, message: resolved.message });
+          sendJson(res, resolved.code === 'not_found' ? 404 : (resolved.code === 'workspace_forbidden' ? 403 : 400), { error: resolved.code, message: resolved.message });
           return;
         }
         const stat = fs.statSync(resolved.absPath);
@@ -2301,10 +2341,13 @@ export class KestrelDockRemoteServer {
           sendJson(res, 413, { error: 'file_too_large' });
           return;
         }
-        const data = fs.readFileSync(resolved.absPath);
-        const headers = { ...getWorkspaceFileResponseHeaders(path.basename(resolved.relPath), inline), 'Content-Length': String(data.byteLength) };
+        const headers = { ...getWorkspaceFileResponseHeaders(path.basename(resolved.relPath), inline), 'Content-Length': String(stat.size) };
         res.writeHead(200, headers);
-        res.end(data);
+        if (statOnly) {
+          res.end();
+          return;
+        }
+        res.end(fs.readFileSync(resolved.absPath));
         return;
       }
 
@@ -2524,6 +2567,7 @@ export class KestrelDockRemoteServer {
             // These forwarding headers are diagnostic metadata only. The receiving
             // gateway authenticates the client from its bearer token and never grants
             // authority based on caller-supplied trace, workflow, parent or Agent IDs.
+            trustedOriginNodeId: delegatedPrincipal?.origin_node_id ?? null,
             ...(typeof traceId === 'string' ? { traceId } : {}),
             ...(typeof correlationId === 'string' ? { correlationId } : {}),
             ...(typeof parentRunId === 'string' ? { parentRunId } : {}),

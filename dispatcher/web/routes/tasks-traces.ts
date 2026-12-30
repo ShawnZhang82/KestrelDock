@@ -183,14 +183,19 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
           sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
           return true;
         }
+        const reqPath = url.searchParams.get('path') ?? '';
+        const inline = url.searchParams.get('inline') === '1';
         const fetched = await dispatcher.nodeFederation.fetchRemoteTaskFile({
           nodeId: fedWs.nodeId,
           remoteRunId: fedWs.remoteRunId,
           kind: 'workspace',
-          path: url.searchParams.get('path') ?? '',
-          inline: url.searchParams.get('inline') === '1',
+          path: reqPath,
+          inline,
         });
-        res.writeHead(200, { ...fetched.headers, 'Content-Length': String(fetched.body.byteLength) });
+        // P51.1: Always synthesize security headers locally on the Hub so an untrusted peer cannot omit sandbox CSP.
+        const fileName = path.basename(reqPath.replace(/\\/g, '/')) || 'download';
+        const headers = getWorkspaceFileResponseHeaders(fileName, inline);
+        res.writeHead(200, { ...headers, 'Content-Length': String(fetched.body.byteLength) });
         res.end(fetched.body);
       } catch (err) {
         const detail = err instanceof Error ? err.message : '';
@@ -258,13 +263,11 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
           remoteRunId: fedArt.remoteRunId,
           kind: 'artifact',
           name,
-          inline: url.searchParams.get('inline') === '1',
+          inline,
         });
-        const headers = { ...fetched.headers, 'Content-Length': String(fetched.body.byteLength) };
-        if (inline && (name.endsWith('.html') || name.endsWith('.htm'))) {
-          Object.assign(headers, getWorkspaceFileResponseHeaders(name, true), { 'Content-Length': String(fetched.body.byteLength) });
-        }
-        res.writeHead(200, headers);
+        // P51.1: Synthesize headers locally on Hub to avoid case-duplicate headers and enforce sandbox CSP.
+        const headers = getWorkspaceFileResponseHeaders(name, inline);
+        res.writeHead(200, { ...headers, 'Content-Length': String(fetched.body.byteLength) });
         res.end(fetched.body);
       } catch {
         sendJson(res, 404, { error: { code: 'artifact_not_found', message: 'Remote artifact not found' } });

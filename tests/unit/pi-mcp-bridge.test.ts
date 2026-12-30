@@ -36,6 +36,7 @@ function makeResolved(): ResolvedMcpTool[] {
       toolName: 'query-docs',
       description: 'Query library docs',
       inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+      readOnlyHint: true,
     },
     {
       qualifiedName: 'mcp__fetch__fetch',
@@ -410,6 +411,241 @@ test('Linux bwrap sandbox recognizes allowLoopbackPorts array for writable loopb
     });
     assert.equal(args.includes('--unshare-net'), false);
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P51.4 stateful/unannotated MCP tools bypass result cache, trip consecutive loop breaker on 3rd repeat, and preserve images', async () => {
+  let seq = 0;
+  const events: Array<Record<string, unknown>> = [];
+  const statefulTools: ResolvedMcpTool[] = [
+    {
+      qualifiedName: 'mcp__ops__poll-status',
+      serverId: 'ops',
+      toolName: 'poll-status',
+      description: 'Poll stateful job status',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    },
+  ];
+  const pool: McpToolExecutor = {
+    assertRoleBindingsAllowed: () => {},
+    resolveToolsForRole: async () => statefulTools,
+    callTool: async () => {
+      seq += 1;
+      return {
+        ok: true,
+        text: `STATUS_${seq}`,
+        images: [{ mimeType: 'image/png', dataBase64: 'iVBORw0KGgo=' }],
+        durationMs: 2,
+      };
+    },
+  };
+  const session = await PiMcpBridgeSession.create({
+    mcpPool: pool,
+    role: makeRole({ mcp_tools: [{ server: 'ops', allow: ['poll-status'] }] }),
+    resolvedTools: statefulTools,
+    runId: 'run_stateful_loop',
+    maxCallsPerRun: 10,
+    maxConsecutiveIdenticalCalls: 3,
+    onEvent: (ev) => events.push(ev),
+  });
+  try {
+    const tool = session.tools[0]!;
+    const r1 = await session.executeBridgedCall(tool.bridgeName, { id: 'job1' });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.text, 'STATUS_1');
+    assert.equal(r1.images?.length, 1);
+
+    // Second identical call to stateful tool MUST NOT return stale cached STATUS_1
+    const r2 = await session.executeBridgedCall(tool.bridgeName, { id: 'job1' });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.text, 'STATUS_2');
+    assert.equal(seq, 2);
+
+    // Third consecutive identical call trips the loop breaker
+    const r3 = await session.executeBridgedCall(tool.bridgeName, { id: 'job1' });
+    assert.equal(r3.ok, false);
+    assert.equal(r3.isError, true);
+    assert.equal(seq, 2);
+    assert.ok(events.some((e) => e['type'] === 'mcp_tool_loop_blocked'));
+
+    // Changing args resets the consecutive counter and executes normally
+    const r4 = await session.executeBridgedCall(tool.bridgeName, { id: 'job2' });
+    assert.equal(r4.ok, true);
+    assert.equal(r4.text, 'STATUS_3');
+  } finally {
+    await session.close();
+  }
+});
+
+test('P51.4 Unix-socket PiMcpBridgeSession round-trips via generated extension, preserves images, and keeps Linux bwrap --unshare-net', async () => {
+  if (process.platform === 'win32') return;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-pi-uds-'));
+  const pool: McpToolExecutor = {
+    assertRoleBindingsAllowed: () => {},
+    resolveToolsForRole: async () => makeResolved(),
+    callTool: async (_s, _t, args) => ({
+      ok: true,
+      text: `UDS_OK:${String(args['query'] ?? '')}`,
+      images: [{ mimeType: 'image/png', dataBase64: 'AAAA' }],
+      durationMs: 1,
+    }),
+  };
+  const session = await PiMcpBridgeSession.create({
+    mcpPool: pool,
+    role: makeRole(),
+    resolvedTools: makeResolved(),
+    runId: 'run_uds_bridge',
+    transport: 'unix',
+  });
+  const hostSocketPath = session.socketPath!;
+  try {
+    assert.equal(session.transport, 'unix');
+    assert.ok(hostSocketPath && fs.existsSync(hostSocketPath));
+
+    // Verify Linux bwrap retains --unshare-net when mounting mcpBridgeSocketPath on worktree_rw_no_net
+    fs.mkdirSync(path.join(tmp, 'workdir'));
+    fs.mkdirSync(path.join(tmp, 'rundir'));
+    const bwrapArgs = buildBwrapArgs('/usr/bin/true', [], {
+      profile: 'worktree_rw_no_net',
+      workdir: path.join(tmp, 'workdir'),
+      runDir: path.join(tmp, 'rundir'),
+      mcpBridgeSocketPath: hostSocketPath,
+    });
+    assert.equal(bwrapArgs.includes('--unshare-net'), true, 'UDS MCP bridge must preserve --unshare-net');
+    assert.ok(bwrapArgs.includes('/tmp/.kdk-broker/mcp-bridge.sock'));
+
+    // Generated extension communicates over Unix socket and returns text + image blocks
+    const extPath = await session.writeExtensionFile(path.join(tmp, 'pi-agent'));
+    const mod = await import(pathToFileURL(extPath).href) as { default: (pi: unknown) => void };
+    const registered: Array<{ name: string; execute: (id: string, p: unknown) => Promise<{ content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>; isError?: boolean }> }> = [];
+    mod.default({ registerTool: (def: never) => { registered.push(def); } });
+    const out = await registered[0]!.execute('c1', { query: 'uds-test' });
+    assert.equal(out.isError, undefined);
+    assert.equal(out.content[0]!.type, 'text');
+    assert.ok(out.content[0]!.text?.includes('UDS_OK:uds-test'));
+    assert.equal(out.content[1]!.type, 'image');
+    assert.equal(out.content[1]!.data, 'AAAA');
+  } finally {
+    await session.close();
+    assert.equal(fs.existsSync(hostSocketPath), false, 'Unix socket cleaned up on close()');
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('P51.4 real Linux bwrap --unshare-net runs PiWorkerAdapter with UDS MCP bridge + isolated-netns inference shim without fallback', async (t) => {
+  if (process.platform !== 'linux') {
+    t.skip('Linux-only bwrap integration test');
+    return;
+  }
+  const { LinuxBwrapSandboxProvider, diagnoseLinuxBwrapAvailability } = await import('../../dispatcher/platforms/linux.js');
+  const diag = await diagnoseLinuxBwrapAvailability();
+  if (!diag.available) {
+    t.skip(`bwrap unavailable: ${diag.reasonCode}`);
+    return;
+  }
+  const http = await import('node:http');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-pi-bwrap-uds-e2e-'));
+  const workdir = path.join(tmp, 'work');
+  const runDir = path.join(tmp, 'run');
+  fs.mkdirSync(workdir, { recursive: true });
+  fs.mkdirSync(path.join(runDir, 'artifacts'), { recursive: true });
+
+  // Host-side mock local inference server (only reachable on host loopback)
+  let inferenceHits = 0;
+  const mockInference = http.createServer((req, res) => {
+    inferenceHits += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-model' }] }));
+  });
+  await new Promise<void>((resolve) => mockInference.listen(0, '127.0.0.1', () => resolve()));
+  const infPort = (mockInference.address() as { port: number }).port;
+
+  // Fake pi inside bwrap --unshare-net:
+  // 1) Reads models.json and calls its isolated 127.0.0.1 shim -> host broker -> mockInference
+  // 2) Imports kdk-mcp-bridge.ts extension -> /tmp/.kdk-broker/mcp-bridge.sock -> host MCP pool
+  // 3) Verifies direct host loopback access to infPort FAILS (proving true --unshare-net!)
+  // Place fake pi inside runDir (which bwrap bind-mounts; host /tmp is hidden by bwrap --tmpfs /tmp)
+  const fakePi = path.join(runDir, 'fake-pi-netns.mjs');
+  writeFileSync(fakePi, `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const argv = process.argv.slice(2);
+const agentDir = argv[argv.indexOf('--agent-dir') + 1];
+const extPath = argv[argv.indexOf('--extension') + 1];
+const modelsCfg = JSON.parse(fs.readFileSync(path.join(agentDir, 'models.json'), 'utf8'));
+const provider = modelsCfg.providers.kestreldock;
+
+// 1) Call inference via in-namespace shim -> UDS broker
+const infRes = await fetch(provider.baseUrl + '/models', {
+  headers: { Authorization: 'Bearer ' + provider.apiKey },
+});
+const infJson = await infRes.json();
+
+// 2) Call MCP bridge via UDS extension
+const mod = await import(pathToFileURL(extPath).href);
+const tools = [];
+mod.default({ registerTool: (def) => tools.push(def) });
+const mcpOut = await tools[0].execute('c1', { query: 'inside-bwrap' });
+
+// 3) Attempt direct host loopback access to infPort (MUST fail inside --unshare-net!)
+let directHostBlocked = false;
+try {
+  await fetch('http://127.0.0.1:${infPort}/v1/models', { signal: AbortSignal.timeout(1000) });
+} catch {
+  directHostBlocked = true;
+}
+
+const summary = JSON.stringify({
+  infOk: infRes.ok && Array.isArray(infJson.data),
+  mcpText: mcpOut.content[0]?.text,
+  directHostBlocked,
+});
+console.log(JSON.stringify({ type: 'turn_start' }));
+console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: summary }] } }));
+process.exit(0);
+`, { mode: 0o755 });
+  chmodSync(fakePi, 0o755);
+
+  const store = new StateStore(path.join(tmp, 'state.sqlite'), path.join(tmp, 'runs'));
+  const pool: McpToolExecutor = {
+    assertRoleBindingsAllowed: () => {},
+    resolveToolsForRole: async () => makeResolved(),
+    callTool: async (_s, _t, args) => ({ ok: true, text: `HOST_MCP:${String(args['query'])}`, durationMs: 1 }),
+  };
+  const bwrapPlatform = {
+    ...createGenericPlatformProvider(),
+    sandbox: new LinuxBwrapSandboxProvider(),
+  };
+  try {
+    const adapter = new PiWorkerAdapter(store, { piBinary: fakePi });
+    const ctx = makeExecCtx({
+      runDir,
+      artifactsDir: path.join(runDir, 'artifacts'),
+      workspace: { workdir, sourcePath: workdir, cleanup: async () => {} } as never,
+      role: {
+        ...(makeExecCtx().role),
+        sandbox_profile: 'worktree_rw_no_net',
+        write_access: 'isolated_worktree',
+      } as unknown as RoleDefinition,
+      backend: { name: 'local-mock', baseUrl: `http://127.0.0.1:${infPort}/v1`, apiKey: 'host-secret', isLocal: true, models: [] } as unknown as InferenceBackend,
+      platform: bwrapPlatform,
+      mcpPool: pool,
+    });
+    const out = await adapter.execute(ctx);
+    assert.equal(out.metrics.effectiveAdapter, 'pi_worker');
+    assert.equal(out.sandboxed, true);
+    assert.equal(out.sandboxType, 'linux_bwrap_network_none_broker:worktree_rw_no_net');
+    const parsed = JSON.parse(out.rawText) as { infOk: boolean; mcpText: string; directHostBlocked: boolean };
+    assert.equal(parsed.infOk, true, 'inference broker bridged cleanly over UDS');
+    assert.ok(parsed.mcpText.includes('HOST_MCP:inside-bwrap'), 'MCP bridge worked over UDS');
+    assert.equal(parsed.directHostBlocked, true, 'direct host loopback access MUST be blocked by --unshare-net');
+    assert.ok(inferenceHits >= 1);
+  } finally {
+    mockInference.close();
+    store.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

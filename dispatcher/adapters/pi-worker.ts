@@ -11,6 +11,15 @@ import { redactSensitiveText } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
 import type { GenericAgentAdapter } from './generic-agent.js';
 import { PiMcpBridgeSession } from './pi-mcp-bridge.js';
+import {
+  LINUX_INFERENCE_BRIDGE_MOUNT_PATH,
+  LINUX_MCP_BRIDGE_MOUNT_PATH,
+} from '../platforms/linux.js';
+import {
+  assertLoopbackInferenceUpstream,
+  startLinuxInferenceBroker,
+  type LinuxInferenceBrokerHandle,
+} from '../platforms/linux-inference-broker.js';
 import type {
   ReasoningMode,
   TaskMetrics,
@@ -503,6 +512,9 @@ export class PiWorkerAdapter implements WorkerAdapter {
     let proxySession: Awaited<ReturnType<NonNullable<WorkerExecutionContext['loopbackProxy']>['registerRunSession']>> | null = null;
     let bridgeSession: PiMcpBridgeSession | null = null;
     let bridgeExtPath: string | null = null;
+    let linuxInferenceBroker: LinuxInferenceBrokerHandle | null = null;
+    const useLinuxBwrapUds =
+      process.platform === 'linux' && ctx.platform.sandbox.name === 'linux_bwrap';
     if (ctx.loopbackProxy) {
       proxySession = await ctx.loopbackProxy.registerRunSession({
         runId: ctx.runId,
@@ -519,12 +531,29 @@ export class PiWorkerAdapter implements WorkerAdapter {
     try {
     const effectiveBaseUrl = proxySession ? proxySession.baseUrl : ctx.backend.baseUrl;
     const effectiveApiKey = proxySession ? proxySession.apiKey : (ctx.backend.apiKey || 'kestreldock-local');
+
+    // P51.4: On Linux bwrap worktree_rw_no_net, bridge loopback inference through a host AF_UNIX broker +
+    // in-namespace 127.0.0.1 shim so `pi` keeps full `--unshare-net` isolation (no host network or host loopback exposure).
+    let netnsShimPath: string | null = null;
+    if (useLinuxBwrapUds && ctx.role.sandbox_profile === 'worktree_rw_no_net') {
+      try {
+        assertLoopbackInferenceUpstream(effectiveBaseUrl);
+        linuxInferenceBroker = await startLinuxInferenceBroker({
+          upstreamBaseUrl: effectiveBaseUrl,
+          upstreamApiKey: effectiveApiKey,
+          upstreamTimeoutMs: Math.max(30_000, Math.min(ctx.timeoutMs, 300_000)),
+        });
+      } catch {
+        linuxInferenceBroker = null;
+      }
+    }
+
     const modelsJson = {
       providers: {
         kestreldock: {
           baseUrl: effectiveBaseUrl,
           api: 'openai-completions',
-          apiKey: effectiveApiKey,
+          apiKey: linuxInferenceBroker ? linuxInferenceBroker.token : effectiveApiKey,
           models: [
             {
               id: ctx.capability.model_id,
@@ -545,6 +574,71 @@ export class PiWorkerAdapter implements WorkerAdapter {
     });
     if (process.platform !== 'win32') await fsp.chmod(modelsConfigPath, 0o600);
 
+    if (linuxInferenceBroker) {
+      netnsShimPath = path.join(agentDir, 'kdk-netns-shim.mjs');
+      const shimSource = `// Auto-generated per-run isolated-netns inference loopback->UDS shim.
+import fs from 'node:fs';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+
+const [modelsPath, socketPath, targetBin, ...targetArgs] = process.argv.slice(2);
+const server = http.createServer((req, res) => {
+  const upReq = http.request({
+    socketPath,
+    path: req.url || '/',
+    method: req.method || 'GET',
+    headers: req.headers,
+  }, (upRes) => {
+    res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+    upRes.pipe(res);
+  });
+  upReq.on('error', (err) => {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'netns inference bridge error: ' + err.message } }));
+    } else {
+      res.end();
+    }
+  });
+  req.pipe(upReq);
+});
+
+server.listen(0, '127.0.0.1', () => {
+  const addr = server.address();
+  const port = addr && typeof addr === 'object' ? addr.port : 0;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(modelsPath, 'utf8'));
+    cfg.providers.kestreldock.baseUrl = 'http://127.0.0.1:' + port + '/v1';
+    fs.writeFileSync(modelsPath, JSON.stringify(cfg, null, 2), { encoding: 'utf8', mode: 0o600 });
+  } catch (err) {
+    process.stderr.write('[kdk-netns-shim] failed to update models.json: ' + (err?.message || String(err)) + '\\n');
+    server.close();
+    process.exit(1);
+    return;
+  }
+  const child = spawn(targetBin, targetArgs, { stdio: 'inherit', env: process.env });
+  const forward = (sig) => { try { child.kill(sig); } catch {} };
+  process.on('SIGTERM', () => forward('SIGTERM'));
+  process.on('SIGINT', () => forward('SIGINT'));
+  child.on('exit', (code, signal) => {
+    server.close(() => {
+      if (signal) {
+        try { process.kill(process.pid, signal); } catch { process.exit(1); }
+      } else {
+        process.exit(code ?? 1);
+      }
+    });
+  });
+  child.on('error', (err) => {
+    process.stderr.write('[kdk-netns-shim] spawn failed: ' + (err?.message || String(err)) + '\\n');
+    server.close(() => process.exit(1));
+  });
+});
+`;
+      await fsp.writeFile(netnsShimPath, shimSource, { encoding: 'utf8', mode: 0o600 });
+      if (process.platform !== 'win32') await fsp.chmod(netnsShimPath, 0o600);
+    }
+
     if (bridgeToolsResolved && bridgeToolsResolved.length > 0 && ctx.mcpPool) {
       try {
         bridgeSession = await PiMcpBridgeSession.create({
@@ -552,11 +646,15 @@ export class PiWorkerAdapter implements WorkerAdapter {
           role: ctx.role,
           resolvedTools: bridgeToolsResolved,
           runId: ctx.runId,
+          transport: useLinuxBwrapUds ? 'unix' : 'tcp',
           signal: ctx.signal,
           remainingMs: () => Math.max(0, start + ctx.timeoutMs - Date.now()),
           onEvent: (ev) => ctx.onEvent(ev),
         });
-        bridgeExtPath = await bridgeSession.writeExtensionFile(agentDir);
+        bridgeExtPath = await bridgeSession.writeExtensionFile(
+          agentDir,
+          useLinuxBwrapUds ? { sandboxSocketPath: LINUX_MCP_BRIDGE_MOUNT_PATH } : undefined,
+        );
       } catch (err) {
         bridgeSession = null;
         bridgeExtPath = null;
@@ -608,27 +706,38 @@ export class PiWorkerAdapter implements WorkerAdapter {
     piArgs.push('--system-prompt', frozen.systemPrompt, '-p', piUserPrompt);
 
     let allowLoopbackPort: number | undefined;
-    if (proxySession) {
-      allowLoopbackPort = proxySession.port;
-    } else if (ctx.backend.isLocal) {
-      try {
-        const parsed = new URL(ctx.backend.baseUrl);
-        if (parsed.port) {
-          allowLoopbackPort = Number.parseInt(parsed.port, 10);
-        } else {
-          allowLoopbackPort = parsed.protocol === 'https:' ? 443 : 80;
+    if (!linuxInferenceBroker) {
+      if (proxySession) {
+        allowLoopbackPort = proxySession.port;
+      } else if (ctx.backend.isLocal) {
+        try {
+          const parsed = new URL(ctx.backend.baseUrl);
+          if (parsed.port) {
+            allowLoopbackPort = Number.parseInt(parsed.port, 10);
+          } else {
+            allowLoopbackPort = parsed.protocol === 'https:' ? 443 : 80;
+          }
+        } catch {
+          allowLoopbackPort = undefined;
         }
-      } catch {
-        allowLoopbackPort = undefined;
       }
     }
 
-    const wrapped = await ctx.platform.sandbox.wrapCommand(this.piBinary, piArgs, {
+    const spawnCmd = netnsShimPath && linuxInferenceBroker ? process.execPath : this.piBinary;
+    const spawnArgs = netnsShimPath && linuxInferenceBroker
+      ? [netnsShimPath, modelsConfigPath, LINUX_INFERENCE_BRIDGE_MOUNT_PATH, resolvedPi, ...piArgs]
+      : piArgs;
+
+    const wrapped = await ctx.platform.sandbox.wrapCommand(spawnCmd, spawnArgs, {
       profile: ctx.role.sandbox_profile,
       workdir: ctx.workspace.workdir,
       runDir: ctx.runDir,
       ...(allowLoopbackPort ? { allowLoopbackPort } : {}),
-      ...(bridgeSession ? { allowLoopbackPorts: [bridgeSession.port] } : {}),
+      ...(bridgeSession && bridgeSession.transport === 'tcp' ? { allowLoopbackPorts: [bridgeSession.port] } : {}),
+      ...(bridgeSession && bridgeSession.transport === 'unix' && bridgeSession.socketPath
+        ? { mcpBridgeSocketPath: bridgeSession.socketPath }
+        : {}),
+      ...(linuxInferenceBroker ? { inferenceBridgeSocketPath: linuxInferenceBroker.socketPath } : {}),
       env: {
         PI_OFFLINE: '1',
         PI_CODING_AGENT_DIR: agentDir,
@@ -958,6 +1067,7 @@ export class PiWorkerAdapter implements WorkerAdapter {
     };
     } finally {
       await bridgeSession?.close();
+      await linuxInferenceBroker?.close();
       proxySession?.release();
     }
   }

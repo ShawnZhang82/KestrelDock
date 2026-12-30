@@ -93,7 +93,8 @@ const TENANT_SCOPED_API_PATHS = [
 
 export function isTenantScopedApiPath(method: string, pathname: string): boolean {
   if (pathname === '/api/tasks' || /^\/api\/tasks\/[^/]+(?:\/(?:stream|events|diff))?$/.test(pathname) ||
-      /^\/api\/tasks\/[^/]+\/artifacts\/[^/]+(?:\/download)?$/.test(pathname)) {
+      /^\/api\/tasks\/[^/]+\/artifacts\/[^/]+(?:\/download)?$/.test(pathname) ||
+      /^\/api\/tasks\/[^/]+\/workspace-file\/download$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
   if (/^\/api\/tasks\/[^/]+\/cancel$/.test(pathname)) {
@@ -235,6 +236,12 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   }
   if (/^\/api\/agent-chat\/threads\/[^/]+\/group$/.test(pathname)) {
     return ['GET', 'HEAD', 'PUT'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-chat\/threads\/[^/]+\/artifact-file$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (pathname === '/api/federation/agent-directory') {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
   if (/^\/api\/agent-chat\/threads\/[^/]+\/subagent-grants$/.test(pathname)) {
     return ['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase());

@@ -83,6 +83,37 @@ export function readWorkspaceTextSafe(workspaceDir: string, relPath: string, max
   return fs.readFileSync(real, 'utf8');
 }
 
+export function assertSafeWritePath(workspaceDir: string, relPath: string): string {
+  const clean = assertSafeRelativePath(relPath);
+  const root = fs.realpathSync(workspaceDir);
+  const segs = clean.split('/');
+  let cur = root;
+  for (let i = 0; i < segs.length; i++) {
+    cur = path.join(cur, segs[i]!);
+    if (!cur.startsWith(root + path.sep)) {
+      throw new Error(`Artifact write path outside workspace: ${relPath}`);
+    }
+    try {
+      const lst = fs.lstatSync(cur);
+      if (lst.isSymbolicLink()) {
+        throw new Error(`Artifact write path traverses symlink: ${relPath}`);
+      }
+      if (i < segs.length - 1 && !lst.isDirectory()) {
+        throw new Error(`Artifact parent path is not a directory: ${relPath}`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        if (i < segs.length - 1) {
+          fs.mkdirSync(cur, { recursive: false });
+        }
+      } else {
+        throw err;
+      }
+    }
+  }
+  return cur;
+}
+
 export function writeSpecVersion(
   workspaceDir: string,
   content: string,
@@ -91,12 +122,12 @@ export function writeSpecVersion(
   assertVersion(version);
   const text = (content ?? '').trim();
   if (!text) throw new Error('Spec artifact content must be non-empty');
-  const wsAbs = path.resolve(workspaceDir);
-  fs.mkdirSync(path.join(wsAbs, 'versions'), { recursive: true });
   const relPath = GROUP_ARTIFACT_SPEC_REL_PATH;
   const snapshotRelPath = `versions/plan-v${version}.md`;
-  fs.writeFileSync(path.join(wsAbs, relPath), text, 'utf8');
-  fs.writeFileSync(path.join(wsAbs, snapshotRelPath), text, 'utf8');
+  const canonicalAbs = assertSafeWritePath(workspaceDir, relPath);
+  const snapshotAbs = assertSafeWritePath(workspaceDir, snapshotRelPath);
+  fs.writeFileSync(canonicalAbs, text, 'utf8');
+  fs.writeFileSync(snapshotAbs, text, 'utf8');
   const sizeBytes = Buffer.byteLength(text, 'utf8');
   if (sizeBytes === 0) throw new Error('Spec artifact write produced empty file');
   return { relPath, snapshotRelPath, sizeBytes };
@@ -114,11 +145,12 @@ export function snapshotTargetVersion(
   const buf = fs.readFileSync(real);
   if (buf.byteLength === 0) throw new Error(`Target artifact file is empty: ${clean}`);
   const base = path.basename(clean);
-  const ext = path.extname(base) || '.md';
-  const stem = ext ? base.slice(0, -path.extname(base).length) || 'artifact' : 'artifact';
+  const rawExt = path.extname(base);
+  const ext = rawExt || '.md';
+  const stem = (rawExt ? base.slice(0, -rawExt.length) : base) || 'artifact';
   const snapshotRelPath = `versions/${stem}-v${version}${ext}`;
-  fs.mkdirSync(path.join(path.resolve(workspaceDir), 'versions'), { recursive: true });
-  fs.writeFileSync(path.join(path.resolve(workspaceDir), snapshotRelPath), buf);
+  const snapshotAbs = assertSafeWritePath(workspaceDir, snapshotRelPath);
+  fs.writeFileSync(snapshotAbs, buf);
   return { relPath: clean, snapshotRelPath, sizeBytes: buf.byteLength };
 }
 

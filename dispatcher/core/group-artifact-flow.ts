@@ -6,6 +6,7 @@ import type { ChatFileAttachment } from './chat-file-attachments.js';
 import type { GroupRunPurpose } from './group-chat-orchestrator.js';
 import {
   classifyGroupArtifactIntent,
+  assertSafeWritePath,
   writeSpecVersion,
   snapshotTargetVersion,
   buildArtifactFileAttachment,
@@ -135,7 +136,7 @@ function sanitizeTargetFileName(raw: unknown, prompt: string): string {
   }
   const m = prompt.match(/[\w.-]+\.(?:html?|docx|xlsx|pptx|pdf)\b/i);
   if (m && m[0]) return path.basename(m[0]);
-  return /html/i.test(prompt) ? 'tetris.html' : 'deliverable.md';
+  return /html/i.test(prompt) ? 'deliverable.html' : 'deliverable.md';
 }
 
 function pickPrimaryWriter(ctx: ArtifactFlowContext): GroupChatMemberRecord {
@@ -361,11 +362,23 @@ function trySnapshotLocalTarget(
   ws: string,
   preferredTarget: string,
   version: number,
+  minMtimeMs?: number,
 ): { relPath: string; snapshotRelPath: string; card: ChatFileAttachment } | null {
   const candidates = [preferredTarget];
   try {
     const files = fs.readdirSync(ws)
-      .filter((f) => f !== 'plan.md' && /\.(html?|md|docx|xlsx|pptx|pdf|py|js)$/i.test(f) && fs.statSync(path.join(ws, f)).isFile());
+      .filter((f) => {
+        if (f === 'plan.md' || !/\.(html?|md|docx|xlsx|pptx|pdf|py|js)$/i.test(f)) return false;
+        try {
+          const st = fs.statSync(path.join(ws, f));
+          if (!st.isFile()) return false;
+          // P51.3: Only consider fallback files modified during this execution turn so pre-existing repo files are not mistakenly snapshotted.
+          if (minMtimeMs !== undefined && st.mtimeMs < minMtimeMs) return false;
+          return true;
+        } catch {
+          return false;
+        }
+      });
     files.sort((a, b) => fs.statSync(path.join(ws, b)).mtimeMs - fs.statSync(path.join(ws, a)).mtimeMs);
     for (const f of files) if (!candidates.includes(f)) candidates.push(f);
   } catch { /* ignore */ }
@@ -382,10 +395,14 @@ function trySnapshotLocalTarget(
 function ensureAtLeastOneCard(ctx: ArtifactFlowContext, ws: string, cards: ChatFileAttachment[], bodyMarkdown: string, version: number): ChatFileAttachment[] {
   if (cards.length > 0) return cards;
   try {
-    fs.mkdirSync(path.join(ws, 'versions'), { recursive: true });
     const noteRel = `versions/delivery-notes-v${version}.md`;
+    const noteAbs = assertSafeWritePath(ws, noteRel);
     const content = bodyMarkdown || '# 交付记录';
-    fs.writeFileSync(path.join(ws, noteRel), content, 'utf8');
+    fs.writeFileSync(noteAbs, content, 'utf8');
+    // Ensure thread artifact metadata is registered so /artifact-file download does not 404 when no prior artifact existed.
+    if (!ctx.store.getThreadArtifact(ctx.threadId)) {
+      ctx.store.setThreadArtifact(ctx.threadId, { path: noteRel, version, stage: 'delivery', workspaceDir: ws }, ctx.tenantId);
+    }
     return [buildArtifactFileAttachment(ctx.threadId, noteRel, Buffer.byteLength(content, 'utf8'))];
   } catch {
     return cards;
@@ -477,8 +494,8 @@ async function runDirectDeliverWithSpec(
   const planPrompt = [
     `你是群聊团队的协调者「${ctx.coordinator.label}」。已有定稿方案文档如下，用户要求直接基于该方案生成交付物，不需要再讨论方案。请把交付任务分派给合适的执行成员。`,
     '严格只输出一个 JSON 对象（不要 Markdown 代码围栏）：',
-    '{"action":"delegate","directReply":"按定稿方案交付的安排说明","targetFileName":"tetris.html","assignments":[{"memberKey":"执行成员memberKey","subTask":"严格按定稿方案文档实现的具体任务","expectedDeliverable":"文件与验收标准","dependsOn":[]}]}',
-    '规则：\n- 只分派真正必要的执行任务（通常 1 位最擅长的成员即可产出单文件交付物），assignments 的 memberKey 从花名册选。\n- targetFileName 填用户要求的主要交付文件名（如 tetris.html）。',
+    '{"action":"delegate","directReply":"按定稿方案交付的安排说明","targetFileName":"deliverable.html","assignments":[{"memberKey":"执行成员memberKey","subTask":"严格按定稿方案文档实现的具体任务","expectedDeliverable":"文件与验收标准","dependsOn":[]}]}',
+    '规则：\n- 只分派真正必要的执行任务（通常 1 位最擅长的成员即可产出单文件交付物），assignments 的 memberKey 从花名册选。\n- targetFileName 填用户要求的主要交付文件名（如 deliverable.html）。',
     `## 定稿方案文档全文\n${sourceSpecText}`,
     `## 成员花名册\n${roster.join('\n')}`,
     `## 用户本次交付指令\n${ctx.prompt}`,
@@ -508,10 +525,13 @@ async function runDirectDeliverWithSpec(
     artifactMode: 'direct_deliver',
   });
 
+  const execStartedAtMs = Date.now() - 1000;
   const exec = await executeAssignments(ctx, assignments, sourceSpecText, { strictSpecText: sourceSpecText });
   if (ctx.isCancelled()) return;
 
-  const snap = trySnapshotLocalTarget(ctx, ws, targetName, nextVer);
+  const snap = exec.failedCount < assignments.length
+    ? trySnapshotLocalTarget(ctx, ws, targetName, nextVer, execStartedAtMs)
+    : null;
   const cards: ChatFileAttachment[] = [];
   if (snap) cards.push(snap.card);
   addUniqueFiles(cards, exec.execFiles);
@@ -537,7 +557,7 @@ async function runDirectDeliverWithSpec(
   if (snap) {
     ctx.store.setThreadArtifact(ctx.threadId, { path: snap.relPath, version: nextVer, stage: 'delivery', workspaceDir: ws }, ctx.tenantId);
   }
-  const mergedChildRuns = [...exec.execChildRuns, ...discussionChildFallback(ctx, ws).filter((d) => !exec.execChildRuns.some((e) => e.run_id === d.run_id))];
+  const mergedChildRuns = [...exec.execChildRuns];
   ctx.bubble('coordinator', ctx.coordinator.label, ctx.coordinator.memberKey, 'summary', sumText, {
     status: sumText ? 'succeeded' : 'failed',
     discussionRoundsRequested: 0,
@@ -553,10 +573,6 @@ async function runDirectDeliverWithSpec(
   } else {
     ctx.finishTurn('succeeded');
   }
-}
-
-function discussionChildFallback(ctx: ArtifactFlowContext, _ws: string): Array<{ run_id: string; role: string; status: string; summary: string }> {
-  return [];
 }
 
 async function runFreshDiscussion(
@@ -710,7 +726,10 @@ export async function runArtifactAllDiscussTurn(ctx: ArtifactFlowContext): Promi
     }
     if (!sourceSpec) {
       // Use latest previous summary bubble content if available (legacy discussions)
-      const recent = ctx.store.listChatMessages(ctx.threadId, { limit: 30 });
+      const recent = ctx.store.listChatMessages(ctx.threadId, {
+        limit: 30,
+        ...(ctx.tenantId !== null ? { tenantId: ctx.tenantId } : {}),
+      });
       const prevSummary = [...recent].reverse().find((m) => m.senderRole === 'assistant' && m.metadata?.['stage'] === 'summary' && !(m.metadata?.['groupTurnId'] === ctx.turnId));
       if (prevSummary && prevSummary.content.trim()) sourceSpec = prevSummary.content.trim();
     }
@@ -749,6 +768,7 @@ export async function runArtifactAllDiscussTurn(ctx: ArtifactFlowContext): Promi
       `## 本次用户修改要求（只修改这里要求的内容，未提及的功能、参数与结构必须原样保留）\n${ctx.prompt}`,
       '要求：\n1. 先读取目标原文件，在**原文件路径上**直接编辑保存（不要另存为带新后缀的同名文件，不要删除未要求改动的特性）。\n2. 若文件内置了自测入口或测试方法，修改后运行自测/语法检查确认未破坏功能。\n3. 如实汇报具体改动点、参数变化和测试结果。',
     ].join('\n\n');
+    const editStartedAtMs = Date.now() - 1000;
     const editRes = await ctx.run(writer, editPrompt, 'execute');
     if (ctx.isCancelled()) return;
     ctx.reportRunBubble('member', writer.label, writer.memberKey, 'reply', editRes.summary, {
@@ -757,24 +777,31 @@ export async function runArtifactAllDiscussTurn(ctx: ArtifactFlowContext): Promi
       deliveryExecution: true,
     }, editRes);
 
-    const snap = trySnapshotLocalTarget(ctx, ws, active.path, nextVer);
+    // P51.3: Never snapshot or bump artifact version when the incremental edit failed.
+    const editSucceeded = editRes.status === 'succeeded';
+    const snap = editSucceeded ? trySnapshotLocalTarget(ctx, ws, active.path, nextVer, editStartedAtMs) : null;
     const cards: ChatFileAttachment[] = [];
     if (snap) cards.push(snap.card);
     addUniqueFiles(cards, editRes.files ?? []);
     ctx.updateStage('summarizing');
-    const finalCards = ensureAtLeastOneCard(ctx, ws, cards, editRes.summary, nextVer);
+    const finalCards = editSucceeded ? ensureAtLeastOneCard(ctx, ws, cards, editRes.summary, nextVer) : cards;
     if (snap) {
       ctx.store.setThreadArtifact(ctx.threadId, { path: snap.relPath, version: nextVer, stage: 'delivery', workspaceDir: ws }, ctx.tenantId);
     }
-    ctx.bubble('coordinator', ctx.coordinator.label, ctx.coordinator.memberKey, 'summary', `${editRes.summary}\n\n（当前产出物已更新为第 v${nextVer} 版）`, {
+    const summaryText = snap
+      ? `${editRes.summary}\n\n（当前产出物已更新为第 v${nextVer} 版）`
+      : editSucceeded
+        ? editRes.summary
+        : `${editRes.summary}\n\n（增量修改未成功，产出物仍保持第 v${active.version} 版未变更）`;
+    ctx.bubble('coordinator', ctx.coordinator.label, ctx.coordinator.memberKey, 'summary', summaryText, {
       status: editRes.status,
       artifactVersion: snap ? nextVer : active.version,
       artifactStage: 'delivery',
-      ...(snap ? { artifactPath: snap.relPath } : {}),
-      files: finalCards,
+      artifactPath: snap ? snap.relPath : active.path,
+      ...(finalCards.length > 0 ? { files: finalCards } : {}),
       ...(editRes.taskRunId ? { childRuns: [{ run_id: editRes.taskRunId, role: writer.roleId, status: editRes.status, summary: editRes.summary.slice(0, 200) }] } : {}),
     });
-    if (editRes.status === 'succeeded') ctx.finishTurn('succeeded');
+    if (editSucceeded) ctx.finishTurn('succeeded');
     else ctx.finishTurn('failed', editRes.summary.slice(0, 200));
     return;
   }

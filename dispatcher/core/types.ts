@@ -336,6 +336,10 @@ export interface SandboxWrapOptions {
   allowLoopbackPort?: number;
   /** Additional per-run loopback ports (e.g. MCP bridge endpoint) permitted alongside allowLoopbackPort. */
   allowLoopbackPorts?: number[];
+  /** P51.4: Per-run host Unix domain socket mounted into Linux `--unshare-net` bwrap for MCP bridge IPC. */
+  mcpBridgeSocketPath?: string;
+  /** P51.4: Per-run host Unix domain socket mounted into Linux `--unshare-net` bwrap for inference loopback bridging. */
+  inferenceBridgeSocketPath?: string;
   /** Optional host Unix domain socket path for a constrained local-inference broker (Linux bwrap --unshare-net). */
   inferenceBrokerSocketPath?: string;
   env?: Record<string, string>;
@@ -544,6 +548,8 @@ export interface McpDiscoveredTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** MCP tool annotations.readOnlyHint when explicitly declared by the MCP server. */
+  readOnlyHint?: boolean;
 }
 
 export interface McpServerConfig {
@@ -576,6 +582,8 @@ export interface ResolvedMcpTool {
   toolName: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** MCP tool annotations.readOnlyHint when explicitly declared by the MCP server. */
+  readOnlyHint?: boolean;
 }
 
 export interface McpToolCallResult {
@@ -1328,6 +1336,8 @@ export interface TaskAuditContext {
   tenantId?: string | null;
   /** Trusted server-side flag set only by gateway auth for single-owner/operator OAuth principals. */
   platformOperator?: boolean;
+  /** Cryptographically verified origin node ID from a signed federation principal assertion (never from raw forwarding headers). */
+  trustedOriginNodeId?: string | null;
   originNodeId: string | null;
   parentRunId: string | null;
   workflowId?: string | null;
