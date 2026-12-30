@@ -998,7 +998,7 @@ export interface WorkflowArtifactRecord {
   producerNodeId?: string;
 }
 
-export interface PendingApprovalItem {
+export interface PendingApprovalItem extends WorkflowApprovalContext {
   runId: string;
   workflowId: string;
   workflowVersion?: string;

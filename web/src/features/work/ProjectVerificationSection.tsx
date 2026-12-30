@@ -92,7 +92,7 @@ export function ProjectVerificationSection({ zh, projectId }: ProjectVerificatio
           </strong>
           {spec ? (
             <span class={`status-chip ${audit?.ok === false ? 'err' : 'ok'}`}>
-              {spec.surface} · {audit?.ok === false ? (zh ? '校验异常' : 'Invalid') : (zh ? '已就绪' : 'Valid')}
+              {spec.app_name} · {spec.surface} · {audit?.ok === false ? (zh ? '校验异常' : 'Invalid') : (zh ? '已就绪' : 'Valid')}
             </span>
           ) : (
             <span class="status-chip">{zh ? '未配置' : 'Not configured'}</span>

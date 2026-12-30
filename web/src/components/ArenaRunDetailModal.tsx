@@ -145,7 +145,7 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
             {run.prompt && <div style={{ whiteSpace: 'pre-wrap', fontSize: '12.5px' }}><strong>Prompt: </strong>{run.prompt}</div>}
             {run.rubric && run.rubric.length > 0 && (
               <div style={{ fontSize: '12px' }}>
-                <strong>评分维度 (rubric):</strong>
+                <strong>{zh ? '评分维度 (rubric):' : 'Rubric:'}</strong>
                 <ul style={{ margin: '4px 0 0 18px' }}>{run.rubric.map((r, i) => <li key={i}>{r}</li>)}</ul>
               </div>
             )}

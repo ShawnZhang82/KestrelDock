@@ -9,6 +9,7 @@ import {
   type IncidentSummary,
   type PendingApprovalItem,
   type TaskSummary,
+  type WorkflowApprovalContext,
   type WorkflowArtifactRecord,
   type WorkflowRunSummary,
 } from '../lib/api';
@@ -289,7 +290,8 @@ export function InspectorDrawer({
                     })()}
                     {payload.workflowApprovals.map((item) => {
                       const k = `${item.runId}:${item.stageId}`;
-                      const ctx = item.approvalContext;
+                      const ctx: WorkflowApprovalContext | undefined =
+                        item.approvalContext ?? (item as unknown as WorkflowApprovalContext);
                       const redoCandidates = ctx?.availableActions?.redoCandidateStages ?? [];
                       const selectedRedo = redoSelection[k] ?? [];
                       return (
