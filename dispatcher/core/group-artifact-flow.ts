@@ -11,9 +11,14 @@ import {
   snapshotTargetVersion,
   buildArtifactFileAttachment,
   readWorkspaceTextSafe,
+  resolveThreadOriginalGoal,
+  buildGroupDeliverableContract,
+  assessSpecFidelity,
   GROUP_ARTIFACT_SPEC_REL_PATH,
+  type GroupDeliverableContract,
   type ThreadArtifactInfo,
 } from './group-artifact-store.js';
+import type { HtmlArtifactVerification } from './html-artifact-verifier.js';
 
 export interface FlowRunResult {
   taskRunId: string | null;
@@ -70,6 +75,7 @@ export interface ArtifactFlowContext {
     tracked: { liveMsg?: AgentChatMessageRecord | null; files?: ChatFileAttachment[] },
   ) => unknown;
   finishTurn: (status: 'succeeded' | 'failed' | 'cancelled', error?: string) => void;
+  verifyHtmlArtifact?: (absPath: string, opts?: { expectMotion?: boolean }) => Promise<HtmlArtifactVerification>;
   parsers: {
     extractJson: (text: string) => Record<string, unknown> | null;
     extractLooseString: (text: string, key: string, nextKey?: string) => string | null;
@@ -127,6 +133,46 @@ function stripOuterMarkdownFence(text: string): string {
   const t = (text ?? '').trim();
   const m = t.match(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$/i);
   return m ? m[1]!.trim() : t;
+}
+
+function getTurnContract(ctx: ArtifactFlowContext): GroupDeliverableContract {
+  let originalGoal = ctx.prompt;
+  try {
+    const msgs = ctx.store.listChatMessages(ctx.threadId, {
+      limit: 200,
+      ...(ctx.tenantId !== null ? { tenantId: ctx.tenantId } : {}),
+    });
+    originalGoal = resolveThreadOriginalGoal(msgs, ctx.prompt);
+  } catch { /* fallback to current prompt */ }
+  return buildGroupDeliverableContract(originalGoal, ctx.prompt);
+}
+
+function buildContractHeader(contract: GroupDeliverableContract, currentPrompt: string, fidelityIssues?: string[]): string {
+  const lines = [
+    '## 原始用户目标（最高优先级，高于方案草稿中的推断）',
+    contract.originalGoal,
+    '## 本次用户要求',
+    currentPrompt,
+    '## 交付目标契约（优先于下方方案文档中的冲突设定）',
+    `- 交付物类型：${contract.deliverableKind}`,
+  ];
+  if (contract.deliverableKind === 'html_animation') {
+    lines.push(
+      '- 最终交付必须是可直接在浏览器打开并持续播放的高水平 HTML 动画作品本身，严禁把方案文字排版成介绍页、说明书或工程参数表网页冒充成品，也严禁做成静态图片/设定图展示页。',
+      '- 必须使用 requestAnimationFrame、Canvas/SVG 逐帧绘制或 CSS 动画循环等实现持续可见的动态效果（主体运动自然流畅、角色造型精致、有细节与氛围）。',
+    );
+  } else if (contract.deliverableKind === 'html_page') {
+    lines.push(
+      '- 最终交付是围绕用户目标的可视化/可交互 HTML 成品本身，而不是把方案文字或参数表换个排版贴成网页；除非用户明确要求做文档网页，否则不要做成说明书或参数表罗列页。',
+    );
+  }
+  if (fidelityIssues && fidelityIssues.length > 0) {
+    lines.push(
+      '## 方案书偏差纠正（重要）',
+      `方案草稿存在与原始目标/交付契约冲突的设定（${fidelityIssues.join('；')}），这些冲突条款自动作废，严禁执行。请严格按上方原始用户目标与交付目标契约制作动态制品，忽略下方方案中的静态/非动态/纯参数表限定。`,
+    );
+  }
+  return lines.join('\n');
 }
 
 function sanitizeTargetFileName(raw: unknown, prompt: string): string {
@@ -213,11 +259,17 @@ async function runDiscussionPhase(
     const artifactBlock = isCrud
       ? `## 当前产出物文档全文（第 v${opts.crudBaseVersion} 版，本次增删改查的唯一基准）\n${opts.crudBaseText}`
       : '';
+    const discContract = getTurnContract(ctx);
+    const isVisualHtml = !isCrud && (discContract.deliverableKind === 'html_animation' || discContract.deliverableKind === 'html_page');
     const taskInstruction = isCrud
       ? (round === 1
           ? '基于上方当前方案文档与用户本次修改要求，逐条提出具体的修改提案（900 字以内）：\n1. **【新增】** 建议新增的条款（无则写无）\n2. **【修改】** 需要修改的旧条款 → 新条款（明确写原值与新值）\n3. **【删除】** 建议删除的条款及理由\n4. **【保留与风险】** 必须原样保留的关键条款与修改风险'
           : `基于上一轮修改提案进行第 ${round} 轮互评收敛（900 字以内）：\n1. **我赞同的修改项**（点名成员）\n2. **反对或需调整的修改项及理由**\n3. **最终修订建议汇总**（只列本次确认的增删改，未提及条款一律保持不变）`)
-      : (round === 1
+      : isVisualHtml
+        ? (round === 1
+            ? `围绕用户要制作的网页/动画作品提出你的创作设计方案（聚焦作品画面本身，不要写成工程参数条款；总计 900 字以内）：\n1. **视觉风格、构图与配色氛围**\n2. **主体角色/画面造型设计**（具体造型细节与辨识度）\n3. **运动/动画机制或交互体验设计**（具体怎么动、动作分解与节奏、循环细节）\n4. **实现要点与易踩坑风险**（简短，2–3 条）`
+            : `阅读上一轮大家的观点后，针对作品画面与动态表现进行第 ${round} 轮互评与收敛（900 字以内）：\n1. **值得吸收的亮点**（点名成员 + 具体视觉/动态细节）\n2. **对造型、动作或节奏设计的改进建议**\n3. **收敛后的作品创作主张**（风格、造型、动画/交互要点汇总）\n4. **剩余分歧**（若已无实质分歧请明确写「无剩余分歧」）`)
+        : (round === 1
           ? '围绕原始话题独立提出你的专业方案（先不急于统一），按以下结构输出（总计 900 字以内）：\n1. **核心思路与方案要点**（3–5 个具体设计决策）\n2. **关键取舍与理由**\n3. **潜在问题与风险清单**（2–4 个最值得团队警惕的问题）\n4. **需要其他成员补充或拍板的开放问题**（无则写「无」）'
           : `阅读上一轮大家的观点后，结合你的专业视角进行第 ${round} 轮互评与收敛，按以下结构输出（总计 900 字以内）：\n1. **我赞同的观点**（点名成员 + 具体赞同点）\n2. **质疑 / 反对 / 补充**（理由与改进建议；无原则分歧时给出补强细节）\n3. **修订后的方案主张**（吸收合理意见后的整合方案）\n4. **剩余分歧**（若已无实质分歧请明确写「无剩余分歧」）`);
 
@@ -307,11 +359,44 @@ interface ExecOutcome {
   failedCount: number;
 }
 
+function pickTargetRelFile(
+  ctx: ArtifactFlowContext,
+  ws: string,
+  preferredTarget: string,
+  minMtimeMs?: number,
+): string | null {
+  const candidates = [preferredTarget];
+  try {
+    const files = fs.readdirSync(ws)
+      .filter((f) => {
+        if (f === 'plan.md' || !/\.(html?|md|docx|xlsx|pptx|pdf|py|js)$/i.test(f)) return false;
+        try {
+          const st = fs.statSync(path.join(ws, f));
+          if (!st.isFile()) return false;
+          if (minMtimeMs !== undefined && st.mtimeMs < minMtimeMs) return false;
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    files.sort((a, b) => fs.statSync(path.join(ws, b)).mtimeMs - fs.statSync(path.join(ws, a)).mtimeMs);
+    for (const f of files) if (!candidates.includes(f)) candidates.push(f);
+  } catch { /* ignore */ }
+  for (const rel of candidates) {
+    try {
+      const real = fs.realpathSync(path.join(ws, rel));
+      const st = fs.statSync(real);
+      if (st.isFile() && st.size > 0) return rel;
+    } catch { /* try next */ }
+  }
+  return null;
+}
+
 async function executeAssignments(
   ctx: ArtifactFlowContext,
   assignments: FlowPlanAssignment[],
   planContextText: string,
-  opts: { strictSpecText?: string },
+  opts: { strictSpecText?: string; contractHeader?: string },
 ): Promise<ExecOutcome> {
   ctx.updateStage('executing');
   const outByKey = new Map<string, { summary: string; taskRunId: string | null; status: string; files?: ChatFileAttachment[] }>();
@@ -329,15 +414,16 @@ async function executeAssignments(
           ? `## 前置依赖交付\n${a.dependsOn.map((dk) => `- ${ctx.memberByKey.get(dk)?.label ?? dk}：${(outByKey.get(dk)?.summary ?? '').slice(0, 1500)}`).join('\n')}`
           : '';
         const specHeader = opts.strictSpecText
-          ? `## 定稿方案文档（唯一事实源，必须严格遵循其中的全部参数与规则，不得擅自更改或重新讨论）\n${opts.strictSpecText}`
+          ? `## 参考方案文档全文（供参考的参数与设定来源；若与上方原始用户目标、交付目标契约或偏差纠正冲突，以原始目标与交付契约为准，不得拿草稿里的静态化/纯文档设定推翻原始目标）\n${opts.strictSpecText}`
           : `## 已定稿方案共识\n${planContextText}`;
         const execPrompt = [
-          `你是群聊团队的交付执行成员「${m.label}」（角色 ${m.roleId}）。方案已经过多轮讨论并定稿，现在进入最终交付阶段，请严格按定稿方案真实产出交付物（可以编写代码、创建文件并测试验证）。`,
-          `## 原始需求\n${ctx.prompt}`,
+          `你是群聊团队的交付执行成员「${m.label}」（角色 ${m.roleId}）。方案讨论已完成，现在进入最终交付阶段，请真实产出用户要的目标制品（可以编写代码、创建文件并测试验证）。`,
+          opts.contractHeader ?? '',
+          `## 本轮交付指令\n${ctx.prompt}`,
           specHeader,
           `## 你的交付任务\n${a.subTask}${a.expectedDeliverable ? `\n交付标准：${a.expectedDeliverable}` : ''}`,
           depContext,
-          '要求：在当前工作区真实生成并核实交付文件，完成后如实汇报文件路径与验证结果；不要推翻已定稿整体方案。',
+          '要求：在当前工作区真实生成并核实目标交付文件，完成后如实汇报文件路径与验证结果；若方案草稿与用户原始目标冲突，优先满足原始用户目标与交付目标契约。',
         ].filter(Boolean).join('\n\n');
         const res = await ctx.run(m, execPrompt, 'execute');
         outByKey.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}) });
@@ -364,32 +450,14 @@ function trySnapshotLocalTarget(
   version: number,
   minMtimeMs?: number,
 ): { relPath: string; snapshotRelPath: string; card: ChatFileAttachment } | null {
-  const candidates = [preferredTarget];
+  const rel = pickTargetRelFile(ctx, ws, preferredTarget, minMtimeMs);
+  if (!rel) return null;
   try {
-    const files = fs.readdirSync(ws)
-      .filter((f) => {
-        if (f === 'plan.md' || !/\.(html?|md|docx|xlsx|pptx|pdf|py|js)$/i.test(f)) return false;
-        try {
-          const st = fs.statSync(path.join(ws, f));
-          if (!st.isFile()) return false;
-          // P51.3: Only consider fallback files modified during this execution turn so pre-existing repo files are not mistakenly snapshotted.
-          if (minMtimeMs !== undefined && st.mtimeMs < minMtimeMs) return false;
-          return true;
-        } catch {
-          return false;
-        }
-      });
-    files.sort((a, b) => fs.statSync(path.join(ws, b)).mtimeMs - fs.statSync(path.join(ws, a)).mtimeMs);
-    for (const f of files) if (!candidates.includes(f)) candidates.push(f);
-  } catch { /* ignore */ }
-
-  for (const rel of candidates) {
-    try {
-      const snap = snapshotTargetVersion(ws, rel, version);
-      return { relPath: snap.relPath, snapshotRelPath: snap.snapshotRelPath, card: buildArtifactFileAttachment(ctx.threadId, snap.snapshotRelPath, snap.sizeBytes) };
-    } catch { continue; }
+    const snap = snapshotTargetVersion(ws, rel, version);
+    return { relPath: snap.relPath, snapshotRelPath: snap.snapshotRelPath, card: buildArtifactFileAttachment(ctx.threadId, snap.snapshotRelPath, snap.sizeBytes) };
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function ensureAtLeastOneCard(ctx: ArtifactFlowContext, ws: string, cards: ChatFileAttachment[], bodyMarkdown: string, version: number): ChatFileAttachment[] {
@@ -482,23 +550,79 @@ async function runSpecSummarizeAndSave(
   return { specMarkdown: doc, version: nextVer };
 }
 
+async function verifyAndReworkTargetIfNeeded(
+  ctx: ArtifactFlowContext,
+  ws: string,
+  targetRel: string,
+  contract: GroupDeliverableContract,
+  fallbackWriter: GroupChatMemberRecord,
+  contractHeader: string,
+): Promise<{ targetRel: string; verification?: HtmlArtifactVerification & { reworked?: boolean } }> {
+  if (!/\.html?$/i.test(targetRel) || !ctx.verifyHtmlArtifact) return { targetRel };
+  const verifier = ctx.verifyHtmlArtifact;
+  const runVerify = async (rel: string) => {
+    try {
+      return await verifier(path.join(ws, rel), { expectMotion: contract.expectMotion });
+    } catch {
+      return null;
+    }
+  };
+
+  let v1 = await runVerify(targetRel);
+  if (!v1 || v1.skipped || v1.ok) {
+    return { targetRel, ...(v1 ? { verification: v1 } : {}) };
+  }
+
+  const reasons: string[] = [];
+  if (v1.pageErrors && v1.pageErrors.length > 0) reasons.push(`浏览器报错：${v1.pageErrors.join(' | ')}`);
+  if (v1.motionDetected === false) reasons.push(v1.details || '页面在观察窗口内没有检测到持续可见的动态效果（未检测到画布帧变化或运行中的 CSS/WAAPI 动画）');
+  if (v1.hasCanvasOrSvg === false && contract.deliverableKind === 'html_animation') reasons.push('页面缺少 Canvas/SVG 视觉主体');
+
+  ctx.updateStage('rework');
+  const reworkPrompt = [
+    `你是群聊团队的交付修复成员「${fallbackWriter.label}」（角色 ${fallbackWriter.roleId}）。上一轮交付文件在真实浏览器验收中未达标，请在原文件上修复（不要另存新文件，不要改成方案文档网页）。`,
+    contractHeader,
+    `## 待修复文件\n当前工作区下的 \`${targetRel}\`（直接编辑保存该文件）`,
+    `## 浏览器实测失败原因\n${reasons.join('\n') || '浏览器实测未达标'}`,
+    '要求：修复 JS 运行错误或动画未驱动的问题，确保页面打开后动画持续运行（例如 requestAnimationFrame 循环或 CSS 动画），不得用静态参数表或说明文字替代动画。完成后汇报改动。',
+  ].join('\n\n');
+  const reworkRes = await ctx.run(fallbackWriter, reworkPrompt, 'rework');
+  ctx.reportRunBubble('member', fallbackWriter.label, fallbackWriter.memberKey, 'reply', reworkRes.summary, {
+    ...(reworkRes.taskRunId ? { taskRunId: reworkRes.taskRunId } : {}),
+    status: reworkRes.status,
+    deliveryExecution: true,
+    reworkForVerification: true,
+  }, reworkRes);
+
+  if (ctx.isCancelled()) return { targetRel, verification: { ...v1, reworked: true } };
+  const nextTargetRel = pickTargetRelFile(ctx, ws, targetRel) ?? targetRel;
+  const v2 = await runVerify(nextTargetRel);
+  return {
+    targetRel: nextTargetRel,
+    verification: v2 ? { ...v2, reworked: true } : { ...v1, reworked: true },
+  };
+}
+
 async function runDirectDeliverWithSpec(
   ctx: ArtifactFlowContext,
   ws: string,
   sourceSpecText: string,
 ): Promise<void> {
   const nextVer = nextArtifactVersion(ctx);
+  const contract = getTurnContract(ctx);
+  const fidelity = assessSpecFidelity(sourceSpecText, contract);
+  const contractHeader = buildContractHeader(contract, ctx.prompt, fidelity.issues);
   const allMemberKeys = new Set(ctx.members.map((m) => m.memberKey));
   const roster = ctx.members.map((m) => `- memberKey="${m.memberKey}" 名称="${m.label}"${m.memberKey === ctx.coordinator.memberKey ? '（协调者，也可执行）' : ''} 角色=${m.roleId}`);
   ctx.updateStage('planning');
   const planPrompt = [
-    `你是群聊团队的协调者「${ctx.coordinator.label}」。已有定稿方案文档如下，用户要求直接基于该方案生成交付物，不需要再讨论方案。请把交付任务分派给合适的执行成员。`,
+    `你是群聊团队的协调者「${ctx.coordinator.label}」。已有方案文档如下，用户现在要求直接产出实际交付物，不需要再讨论方案。请把交付任务分派给合适的执行成员，严格按用户原始目标交付目标制品（而非把方案文档排版成网页）。`,
     '严格只输出一个 JSON 对象（不要 Markdown 代码围栏）：',
-    '{"action":"delegate","directReply":"按定稿方案交付的安排说明","targetFileName":"deliverable.html","assignments":[{"memberKey":"执行成员memberKey","subTask":"严格按定稿方案文档实现的具体任务","expectedDeliverable":"文件与验收标准","dependsOn":[]}]}',
-    '规则：\n- 只分派真正必要的执行任务（通常 1 位最擅长的成员即可产出单文件交付物），assignments 的 memberKey 从花名册选。\n- targetFileName 填用户要求的主要交付文件名（如 deliverable.html）。',
-    `## 定稿方案文档全文\n${sourceSpecText}`,
+    `{"action":"delegate","directReply":"按目标交付的安排说明","targetFileName":"${contract.suggestedTargetFileName}","assignments":[{"memberKey":"执行成员memberKey","subTask":"制作目标交付制品的具体任务（明确是目标作品本身而非方案说明网页）","expectedDeliverable":"文件与验收标准","dependsOn":[]}]}`,
+    `规则：\n- 只分派真正必要的执行任务（通常 1 位最擅长的成员即可产出单文件交付物），assignments 的 memberKey 从花名册选。\n- targetFileName 填根据交付内容起的有意义英文小写文件名（如 ${contract.suggestedTargetFileName}），不要复用无关旧名。\n- subTask 必须明确要求产出用户要的目标作品本身（若为动画/HTML 作品，必须是可运行且动态/交互的页面，而不是参数表或方案说明页）。`,
+    contractHeader,
+    `## 参考方案文档全文\n${sourceSpecText}`,
     `## 成员花名册\n${roster.join('\n')}`,
-    `## 用户本次交付指令\n${ctx.prompt}`,
   ].join('\n\n');
 
   let planRes: FlowRunResult | null = null;
@@ -507,30 +631,51 @@ async function runDirectDeliverWithSpec(
   const rawPlan = planRes && planRes.status === 'succeeded' ? planRes.summary : '';
   const planJson = rawPlan ? ctx.parsers.extractJson(rawPlan) : null;
   const parsed = ctx.parsers.parsePlan(planJson, allMemberKeys);
+  const targetName = sanitizeTargetFileName(planJson?.['targetFileName'], `${ctx.prompt}\n${contract.suggestedTargetFileName}`);
   let assignments = parsed.assignments;
   if (assignments.length === 0) {
     const writer = pickPrimaryWriter(ctx);
     assignments = [{
       memberKey: writer.memberKey,
-      subTask: `严格按照定稿方案文档生成用户要求的交付文件（${ctx.prompt}），完成后自测并汇报路径`,
-      expectedDeliverable: sanitizeTargetFileName(planJson?.['targetFileName'], ctx.prompt),
+      subTask: `围绕原始用户目标「${contract.originalGoal}」制作目标交付文件 \`${targetName}\`（${ctx.prompt}），必须是目标作品本身而非方案说明网页，完成后自测并汇报路径`,
+      expectedDeliverable: `${targetName}（目标作品可正常运行/播放）`,
       dependsOn: [],
     }];
   }
-  const targetName = sanitizeTargetFileName(planJson?.['targetFileName'], ctx.prompt);
-  const intro = parsed.directReply || '方案已定稿，直接按方案文档交付：';
+  if (!fidelity.ok) {
+    ctx.bubble('system', '系统提示', null, 'note', `保真纠偏提示：方案草稿中存在与原始目标冲突的设定（${fidelity.issues.join('；')}），交付时已按原始目标契约自动纠正，不执行冲突条款。`, { specFidelity: fidelity });
+  }
+  const intro = parsed.directReply || '直接按目标交付：';
   const planLines = assignments.map((a, i) => `${i + 1}. **${ctx.memberByKey.get(a.memberKey)?.label ?? a.memberKey}**：${a.subTask}`);
-  ctx.bubble('coordinator', ctx.coordinator.label, ctx.coordinator.memberKey, 'plan', `${intro}\n\n将直接按定稿方案执行（跳过重复讨论）：\n\n${planLines.join('\n')}`, {
+  ctx.bubble('coordinator', ctx.coordinator.label, ctx.coordinator.memberKey, 'plan', `${intro}\n\n将直接按目标交付执行（跳过重复讨论）：\n\n${planLines.join('\n')}`, {
     plan: assignments,
     artifactMode: 'direct_deliver',
   });
 
   const execStartedAtMs = Date.now() - 1000;
-  const exec = await executeAssignments(ctx, assignments, sourceSpecText, { strictSpecText: sourceSpecText });
+  const exec = await executeAssignments(ctx, assignments, sourceSpecText, { strictSpecText: sourceSpecText, contractHeader });
   if (ctx.isCancelled()) return;
 
-  const snap = exec.failedCount < assignments.length
-    ? trySnapshotLocalTarget(ctx, ws, targetName, nextVer, execStartedAtMs)
+  let targetRel: string | null = null;
+  let verification: (HtmlArtifactVerification & { reworked?: boolean }) | undefined;
+  if (exec.failedCount < assignments.length) {
+    const foundRel = pickTargetRelFile(ctx, ws, targetName, execStartedAtMs);
+    if (foundRel) {
+      const vr = await verifyAndReworkTargetIfNeeded(
+        ctx,
+        ws,
+        foundRel,
+        contract,
+        ctx.memberByKey.get(assignments[0]!.memberKey) ?? pickPrimaryWriter(ctx),
+        contractHeader,
+      );
+      if (ctx.isCancelled()) return;
+      targetRel = vr.targetRel;
+      verification = vr.verification;
+    }
+  }
+  const snap = exec.failedCount < assignments.length && targetRel
+    ? trySnapshotLocalTarget(ctx, ws, targetRel, nextVer, execStartedAtMs)
     : null;
   const cards: ChatFileAttachment[] = [];
   if (snap) cards.push(snap.card);
@@ -544,9 +689,11 @@ async function runDirectDeliverWithSpec(
   let sumText = '';
   try {
     const sumRes = await ctx.run(ctx.coordinator, [
-      `你是群聊协调者「${ctx.coordinator.label}」。团队已严格按定稿方案文档完成了交付执行。请输出简洁清晰的交付总结：核心结论、交付物文件路径、自测/验证结果与使用说明（只基于实际结果）。`,
-      `## 定稿方案文档核心要求\n${sourceSpecText.slice(0, 6000)}`,
+      `你是群聊协调者「${ctx.coordinator.label}」。团队已完成交付执行。请输出简洁清晰的交付总结：核心结论、交付物文件路径、自测/浏览器实测结果与使用说明（只基于实际结果，未通过或未执行的验证不得声称已通过）。`,
+      `## 原始用户目标\n${contract.originalGoal}`,
+      `## 方案参考要点\n${sourceSpecText.slice(0, 6000)}`,
       `## 实际执行结果\n${execDigest}`,
+      ...(verification ? [`## 浏览器实测验收结果\n${JSON.stringify(verification)}`] : []),
       '只输出总结正文。',
     ].join('\n\n'), 'summary');
     sumText = sumRes.summary.trim();
@@ -563,6 +710,8 @@ async function runDirectDeliverWithSpec(
     discussionRoundsRequested: 0,
     discussionRoundsCompleted: 0,
     consensusReached: true,
+    specFidelity: fidelity,
+    ...(verification ? { animationVerification: verification } : {}),
     ...(snap ? { artifactVersion: nextVer, artifactStage: 'delivery', artifactPath: snap.relPath } : {}),
     files: finalCards,
     ...(mergedChildRuns.length > 0 ? { childRuns: mergedChildRuns } : {}),
@@ -583,7 +732,8 @@ async function runFreshDiscussion(
   const disc = await runDiscussionPhase(ctx, {});
   if (disc.aborted) return;
 
-  // Fresh discussion: allow coordinator to choose direct spec doc OR delegate when user explicitly requested files in discussion prompt.
+  // Fresh discussion: artifact goals default to producing the artifact, while pure plan topics default to spec doc.
+  const turnContract = getTurnContract(ctx);
   ctx.updateStage('planning');
   const allMemberKeys = new Set(ctx.members.map((m) => m.memberKey));
   const discRoster = ctx.members.map((m) => `- memberKey="${m.memberKey}" 名称="${m.label}"${m.memberKey === ctx.coordinator.memberKey ? '（协调者，也可承担交付任务）' : ''} 角色=${m.roleId}${m.responsibility ? ` 职责=${m.responsibility}` : ''}`);
@@ -591,9 +741,12 @@ async function runFreshDiscussion(
   const finalPlanPrompt = [
     `你是群聊团队的协调者「${ctx.coordinator.label}」。成员们已完成方案讨论，请你基于讨论共识定稿，并判断本次是否已经需要产出实体交付文件。`,
     '严格只输出一个 JSON 对象（不要 Markdown 代码围栏），两种 action 二选一：',
-    '- 默认（方案讨论阶段或纯分析讨论）用 direct：{"action":"direct","directReply":"完整定稿方案文档 Markdown 全文（包含具体参数表与决策要点，供后续多轮增删改查和直接生成代码读取）","assignments":[]}',
-    '- 仅当用户原始需求明确坚持本轮就必须直接产出 HTML/代码文件等实体文件时：{"action":"delegate","directReply":"定稿方案摘要","assignments":[{"memberKey":"执行成员memberKey","subTask":"严格按定稿方案交付的具体任务","expectedDeliverable":"文件与验收标准","dependsOn":[]}]}',
+    turnContract.wantsArtifactByDefault
+      ? `- 用户目标指向 HTML/网页等制品（非明确要求只出方案），默认用 delegate 直接产出制品：{"action":"delegate","directReply":"目标方案要点","targetFileName":"${turnContract.suggestedTargetFileName}","assignments":[{"memberKey":"执行成员memberKey","subTask":"按目标契约制作目标作品本身（严禁做成方案介绍网页）","expectedDeliverable":"可运行且符合目标契约的文件与验收标准","dependsOn":[]}]}`
+      : '- 默认（方案讨论阶段或纯分析讨论）用 direct：{"action":"direct","directReply":"完整定稿方案文档 Markdown 全文（包含具体参数表与决策要点，供后续多轮增删改查和直接生成代码读取）","assignments":[]}',
+    '- 仅当用户明确要求只出方案/先讨论不写代码时，或纯文档咨询时：{"action":"direct","directReply":"完整定稿方案文档 Markdown 全文","assignments":[]}',
     `## 原始话题\n${ctx.prompt}`,
+    `## 交付目标契约\n类型=${turnContract.deliverableKind}，原始目标=${turnContract.originalGoal}`,
     `## 成员花名册\n${discRoster.join('\n')}`,
     `## 已收敛要点\n${disc.convergedPlan || '见下方最终轮发言整合'}`,
     `## 最终讨论主张\n${finalDigest}`,
@@ -614,7 +767,7 @@ async function runFreshDiscussion(
       plan: parsed.assignments,
       discussionRoundsCompleted: disc.completedRounds,
     });
-    const exec = await executeAssignments(ctx, parsed.assignments, confirmedPlanContext, {});
+    const exec = await executeAssignments(ctx, parsed.assignments, confirmedPlanContext, { contractHeader: buildContractHeader(turnContract, ctx.prompt) });
     if (ctx.isCancelled()) return;
     const targetName = sanitizeTargetFileName(planJson?.['targetFileName'], ctx.prompt);
     const snap = trySnapshotLocalTarget(ctx, ws, targetName, nextVer);
@@ -694,6 +847,47 @@ export async function runArtifactAllDiscussTurn(ctx: ArtifactFlowContext): Promi
 
   const intent = classifyGroupArtifactIntent(ctx.prompt, active ? active.stage : null);
 
+  if (intent === 'status_query') {
+    const recent = ctx.store.listChatMessages(ctx.threadId, {
+      limit: 60,
+      ...(ctx.tenantId !== null ? { tenantId: ctx.tenantId } : {}),
+    });
+    const runIds: string[] = [];
+    for (let i = recent.length - 1; i >= 0 && runIds.length < 5; i--) {
+      const rid = recent[i]!.metadata?.['taskRunId'];
+      if (typeof rid === 'string' && rid.trim() && !runIds.includes(rid.trim())) runIds.push(rid.trim());
+    }
+    const labelMap: Record<string, string> = {
+      queued: '排队中', running: '执行中', succeeded: '已完成', failed: '已失败',
+      timed_out: '已超时', cancelled: '已取消', interrupted: '已中断',
+    };
+    let text = '';
+    if (runIds.length === 0) {
+      text = '当前线程没有查到关联的子任务执行记录；本条消息所在群聊编排轮次正在正常运行。如需生成或修改交付文件，请直接发送具体要求。';
+    } else {
+      const lines: string[] = [];
+      let hasRunning = false;
+      for (const rid of runIds) {
+        const t = ctx.store.getTask(rid);
+        const st = String(t?.status ?? 'unknown');
+        if (st === 'running' || st === 'queued') hasRunning = true;
+        const zh = labelMap[st] ?? st;
+        const upd = (t as unknown as { updatedAt?: string; updated_at?: string } | null)?.updatedAt
+          ?? (t as unknown as { updated_at?: string } | null)?.updated_at ?? '';
+        lines.push(`- 子任务 \`${rid}\`：${zh}（${st}）${upd ? `，最近更新于 ${upd}` : ''}`);
+      }
+      text = `当前群聊状态查询结果（仅查询状态，不触发讨论或修改产出物）：\n\n${lines.join('\n')}\n\n${hasRunning ? '仍有排队/执行中的子任务，可在任务详情查看实时工具输出；无需重复发送指令以免并行重跑。' : '上述关联子任务均已到达终态，无仍在后台运行的子任务。'}`;
+    }
+    ctx.bubble('coordinator', ctx.coordinator.label, ctx.coordinator.memberKey, 'summary', text, {
+      status: 'succeeded',
+      statusQuery: true,
+      checkedTaskRunIds: runIds,
+      ...(active ? { artifactVersion: active.version, artifactStage: active.stage, artifactPath: active.path } : {}),
+    });
+    ctx.finishTurn('succeeded');
+    return;
+  }
+
   if (intent === 'artifact_query' && active && activeText) {
     ctx.updateStage('planning');
     const ans = await ctx.run(ctx.coordinator, [
@@ -720,9 +914,8 @@ export async function runArtifactAllDiscussTurn(ctx: ArtifactFlowContext): Promi
     let sourceSpec = '';
     if (active && active.stage === 'discussion' && activeText) {
       sourceSpec = activeText;
-    } else {
+    } else if (active?.stage === 'discussion') {
       try { sourceSpec = readWorkspaceTextSafe(ws, GROUP_ARTIFACT_SPEC_REL_PATH); } catch { sourceSpec = ''; }
-      if (!sourceSpec && active && active.stage === 'discussion' && activeText) sourceSpec = activeText;
     }
     if (!sourceSpec) {
       // Use latest previous summary bubble content if available (legacy discussions)
@@ -810,18 +1003,23 @@ export async function runArtifactAllDiscussTurn(ctx: ArtifactFlowContext): Promi
 }
 
 async function runSpecDiscussionThenDeliver(ctx: ArtifactFlowContext, ws: string): Promise<void> {
+  const contract = getTurnContract(ctx);
   const disc = await runDiscussionPhase(ctx, {});
   if (disc.aborted) return;
-  // Synthesize spec doc into plan.md, then immediately deliver target in the same turn (without emitting extra spec summary bubble that confuses flow? Emit spec summary bubble WITH card then deliver -> 2 bubbles clear progression).
   const nextSpecVer = nextArtifactVersion(ctx);
   ctx.updateStage('planning');
   const digest = disc.lastRoundItems.map((it) => `### ${it.label}\n${it.summary.slice(0, 2000)}`).join('\n\n');
+  const contractBlock = contract.deliverableKind === 'html_animation' || contract.deliverableKind === 'html_page'
+    ? `## 规格书编写要求\n本次最终交付物是目标作品本身（${contract.deliverableKind}），规格书必须围绕作品本身的视觉风格、角色/主体造型、持续动画或交互实现机制（如 Canvas/SVG + requestAnimationFrame 的运动分解、配色、节奏）与验收要点来写；严禁把最终交付物写成方案说明书、工程参数表网页或静态非动态展示。`
+    : '';
   let specText = '';
   try {
     const planRes = await ctx.run(ctx.coordinator, [
-      `你是群聊团队的协调者「${ctx.coordinator.label}」。请把以下讨论收敛成一份完整的方案规格文档 Markdown 全文（含全部参数与规则）。`,
+      `你是群聊团队的协调者「${ctx.coordinator.label}」。请把以下讨论收敛成一份完整的方案规格文档 Markdown 全文（含关键设计参数与规则，供下一步立即产出目标制品使用）。`,
+      contractBlock,
       '严格只输出 JSON：{"action":"direct","directReply":"完整方案文档 Markdown 全文","assignments":[]}',
-      `## 原始话题\n${ctx.prompt}`,
+      `## 用户原始目标\n${contract.originalGoal}`,
+      `## 用户本次要求\n${ctx.prompt}`,
       `## 讨论要点\n${disc.convergedPlan || digest}`,
       `## 最终轮发言\n${digest}`,
     ].join('\n\n'), 'plan');
@@ -830,12 +1028,14 @@ async function runSpecDiscussionThenDeliver(ctx: ArtifactFlowContext, ws: string
     specText = (typeof json?.['directReply'] === 'string' ? json['directReply'] : '') || ctx.parsers.extractLooseString(raw, 'directReply', 'assignments') || stripOuterMarkdownFence(raw);
   } catch { specText = disc.convergedPlan || digest; }
   if (!specText) specText = digest;
+  const fidelity = assessSpecFidelity(specText, contract);
   const saved = writeSpecVersion(ws, specText, nextSpecVer);
   ctx.store.setThreadArtifact(ctx.threadId, { path: saved.relPath, version: nextSpecVer, stage: 'discussion', workspaceDir: ws }, ctx.tenantId);
   ctx.bubble('coordinator', ctx.coordinator.label, ctx.coordinator.memberKey, 'summary', specText, {
     status: 'succeeded',
     artifactVersion: nextSpecVer,
     artifactStage: 'discussion',
+    specFidelity: fidelity,
     discussionRoundsCompleted: disc.completedRounds,
     files: [buildArtifactFileAttachment(ctx.threadId, saved.snapshotRelPath, saved.sizeBytes)],
   });

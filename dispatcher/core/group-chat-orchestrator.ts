@@ -56,6 +56,7 @@ export interface GroupOrchestratorDeps {
   stateStore: StateStore;
   runMember: (params: GroupRunMemberParams) => Promise<GroupRunMemberResult>;
   cancelTask?: (runId: string) => Promise<unknown> | unknown;
+  verifyHtmlArtifact?: (absPath: string, opts?: { expectMotion?: boolean }) => Promise<import('./html-artifact-verifier.js').HtmlArtifactVerification>;
 }
 
 export function extractJsonObjectFromText(text: string): Record<string, unknown> | null {
@@ -666,6 +667,8 @@ export class GroupChatOrchestrator {
           bubble: (speakerKind, label, memberKey, stage, content, extra) => bubble(speakerKind, label, memberKey, stage, content, extra ?? {}),
           reportRunBubble,
           finishTurn,
+          verifyHtmlArtifact: this.deps.verifyHtmlArtifact ?? ((absPath, opts) =>
+            import('./html-artifact-verifier.js').then((m) => m.verifyHtmlArtifactInBrowser(absPath, opts))),
           parsers: {
             extractJson: extractJsonObjectFromText,
             extractLooseString: extractLooseJsonStringField,

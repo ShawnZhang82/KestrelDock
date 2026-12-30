@@ -1,0 +1,252 @@
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export interface HtmlArtifactVerification {
+  ok: boolean;
+  skipped?: string;
+  hasCanvasOrSvg?: boolean;
+  motionDetected?: boolean;
+  runningAnimations?: number;
+  canvasChanged?: boolean;
+  pageErrors?: string[];
+  details?: string;
+}
+
+export function resolveChromeExecutable(explicitPath?: string): string | null {
+  if (explicitPath !== undefined) {
+    return explicitPath.trim() && fs.existsSync(explicitPath) ? explicitPath : null;
+  }
+  for (const envKey of ['KDK_CHROME_PATH', 'CHROME_PATH']) {
+    const p = process.env[envKey]?.trim();
+    if (p && fs.existsSync(p)) return p;
+  }
+  const candidates: string[] = [];
+  if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    );
+  } else if (process.platform === 'linux') {
+    candidates.push('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser');
+    for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
+      try {
+        const found = execFileSync('which', [bin], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        if (found) candidates.unshift(found);
+      } catch { /* ignore */ }
+    }
+  }
+  for (const c of candidates) {
+    try { if (c && fs.existsSync(c)) return c; } catch { /* ignore */ }
+  }
+  return null;
+}
+
+type CdpClient = {
+  send: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  close: () => void;
+  exceptions: string[];
+};
+
+async function connectCdp(wsUrl: string): Promise<CdpClient> {
+  const ws = new WebSocket(wsUrl);
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('CDP WebSocket connect timeout')), 10_000);
+    ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+    ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('CDP WebSocket connect failed')); }, { once: true });
+  });
+  let nextId = 1;
+  const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
+  const exceptions: string[] = [];
+  ws.addEventListener('message', (ev) => {
+    try {
+      const data = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data)) as Record<string, unknown>;
+      if (typeof data['id'] === 'number') {
+        const entry = pending.get(data['id'] as number);
+        if (entry) {
+          pending.delete(data['id'] as number);
+          const errObj = data['error'] as { message?: string } | undefined;
+          if (errObj) entry.reject(new Error(errObj.message || 'CDP error'));
+          else entry.resolve((data['result'] as Record<string, unknown>) ?? {});
+        }
+      } else if (data['method'] === 'Runtime.exceptionThrown') {
+        const p = data['params'] as Record<string, unknown> | undefined;
+        const det = p?.['exceptionDetails'] as Record<string, unknown> | undefined;
+        const exc = det?.['exception'] as Record<string, unknown> | undefined;
+        const text = String(exc?.['description'] ?? det?.['text'] ?? 'Unknown exception');
+        exceptions.push(text.split('\n')[0]!.slice(0, 300));
+      }
+    } catch { /* ignore malformed frame */ }
+  });
+  return {
+    send: (method, params = {}) =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const id = nextId++;
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`CDP ${method} timeout`));
+        }, 15_000);
+        pending.set(id, {
+          resolve: (v) => { clearTimeout(timer); resolve(v); },
+          reject: (e) => { clearTimeout(timer); reject(e); },
+        });
+        ws.send(JSON.stringify({ id, method, params }));
+      }),
+    close: () => { try { ws.close(); } catch { /* ignore */ } },
+    exceptions,
+  };
+}
+
+function killTree(proc: ChildProcess | null): void {
+  if (!proc || proc.exitCode !== null) return;
+  try {
+    if (process.platform !== 'win32' && proc.pid) process.kill(-proc.pid, 'SIGKILL');
+  } catch { /* ignore */ }
+  try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+}
+
+export async function verifyHtmlArtifactInBrowser(
+  filePath: string,
+  options: { timeoutMs?: number; expectMotion?: boolean; chromePath?: string } = {},
+): Promise<HtmlArtifactVerification> {
+  const chromePath = resolveChromeExecutable(options.chromePath);
+  if (!chromePath) {
+    return { ok: true, skipped: 'chrome_not_found', details: 'Chrome/Chromium binary not found; browser verification skipped' };
+  }
+  if (!fs.existsSync(filePath)) {
+    return { ok: false, details: `HTML artifact file not found: ${filePath}` };
+  }
+
+  const profileDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-html-verify-profile-'));
+  let chrome: ChildProcess | null = null;
+  let cdp: CdpClient | null = null;
+  const expectMotion = options.expectMotion !== false;
+  const overallTimer = setTimeout(() => { killTree(chrome); }, options.timeoutMs ?? 30_000);
+  overallTimer.unref?.();
+
+  try {
+    chrome = spawn(
+      chromePath,
+      [
+        '--headless=new',
+        ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+        '--disable-gpu',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-background-networking',
+        '--disable-extensions',
+        '--mute-audio',
+        `--user-data-dir=${profileDir}`,
+        '--remote-debugging-port=0',
+        '--window-size=1280,800',
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' },
+    );
+
+    const port = await new Promise<number>((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error('Chrome DevTools endpoint startup timeout: ' + stderr.slice(-300))), 12_000);
+      chrome!.stderr?.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString('utf8');
+        const m = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        if (m && m[1]) {
+          clearTimeout(timer);
+          resolve(Number.parseInt(m[1], 10));
+        }
+      });
+      chrome!.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early (code=${code}): ${stderr.slice(-300)}`));
+      });
+    });
+
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+    const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (!pageTarget?.webSocketDebuggerUrl) throw new Error('Chrome page target not found');
+    cdp = await connectCdp(pageTarget.webSocketDebuggerUrl);
+    const client = cdp;
+
+    await client.send('Page.enable');
+    await client.send('Runtime.enable');
+    await client.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `window.__kdkPageErrors = [];
+        window.addEventListener('error', (e) => { window.__kdkPageErrors.push(String(e.message || e)); });
+        window.addEventListener('unhandledrejection', (e) => { window.__kdkPageErrors.push('unhandledrejection: ' + String(e.reason)); });`,
+    });
+
+    await client.send('Page.navigate', { url: pathToFileURL(path.resolve(filePath)).href });
+    const readyDeadline = Date.now() + 8000;
+    while (Date.now() < readyDeadline) {
+      const st = await client.send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true });
+      const val = (st['result'] as { value?: string })?.value;
+      if (val === 'complete' || val === 'interactive') break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await new Promise((r) => setTimeout(r, 800));
+
+    const evalJs = async (expression: string): Promise<Record<string, unknown>> => {
+      const r = await client.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      const ex = r['exceptionDetails'] as { exception?: { description?: string } } | undefined;
+      if (ex) throw new Error(ex.exception?.description || 'Runtime.evaluate failed');
+      return ((r['result'] as { value?: Record<string, unknown> })?.value ?? {}) as Record<string, unknown>;
+    };
+
+    const base = await evalJs(`(() => {
+      const canvases = Array.from(document.querySelectorAll('canvas'));
+      const c0 = canvases.map(c => { try { return c.width && c.height ? c.toDataURL() : ''; } catch { return 'tainted'; } });
+      const els = Array.from(document.querySelectorAll('svg *, [style], div, section, main, span')).slice(0, 500);
+      const tr0 = els.map(el => { const cs = getComputedStyle(el); return cs.transform + '|' + el.getBoundingClientRect().x.toFixed(1) + '|' + el.getBoundingClientRect().y.toFixed(1); }).join(';');
+      window.__kdkBase = { c0, tr0 };
+      return { hasCanvasOrSvg: canvases.length > 0 || !!document.querySelector('svg'), textLen: (document.body?.innerText || '').trim().length };
+    })()`);
+
+    await new Promise((r) => setTimeout(r, 650));
+    const snap = await evalJs(`(() => {
+      const b = window.__kdkBase || { c0: [], tr0: '' };
+      const canvases = Array.from(document.querySelectorAll('canvas'));
+      const c1 = canvases.map(c => { try { return c.width && c.height ? c.toDataURL() : ''; } catch { return 'tainted'; } });
+      let canvasChanged = false;
+      for (let i = 0; i < c1.length; i++) { if (b.c0[i] && b.c0[i] !== 'tainted' && c1[i] !== 'tainted' && b.c0[i] !== c1[i]) { canvasChanged = true; break; } }
+      const els = Array.from(document.querySelectorAll('svg *, [style], div, section, main, span')).slice(0, 500);
+      const tr1 = els.map(el => { const cs = getComputedStyle(el); return cs.transform + '|' + el.getBoundingClientRect().x.toFixed(1) + '|' + el.getBoundingClientRect().y.toFixed(1); }).join(';');
+      const runningAnimations = document.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length;
+      return { canvasChanged, domTransformed: b.tr0 !== tr1, runningAnimations, pageErrors: window.__kdkPageErrors || [] };
+    })()`);
+
+    const pageErrors = Array.from(new Set([...client.exceptions, ...((snap['pageErrors'] as string[]) || [])])).slice(0, 6);
+    const hasCanvasOrSvg = Boolean(base['hasCanvasOrSvg']);
+    const textLen = Number(base['textLen'] || 0);
+    const canvasChanged = Boolean(snap['canvasChanged']);
+    const runningAnimations = Number(snap['runningAnimations'] || 0);
+    const motionDetected = canvasChanged || runningAnimations > 0 || Boolean(snap['domTransformed']);
+    const ok = expectMotion
+      ? hasCanvasOrSvg && motionDetected && pageErrors.length === 0
+      : pageErrors.length === 0 && (textLen >= 10 || hasCanvasOrSvg);
+
+    return {
+      ok,
+      hasCanvasOrSvg,
+      motionDetected,
+      runningAnimations,
+      canvasChanged,
+      pageErrors,
+      ...(expectMotion && !motionDetected ? { details: '页面在观察窗口内未检测到画布变化或运行中的动画' } : {}),
+    };
+  } catch (err) {
+    return {
+      ok: expectMotion ? false : true,
+      skipped: 'browser_verify_error',
+      details: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    clearTimeout(overallTimer);
+    try { cdp?.close(); } catch { /* ignore */ }
+    killTree(chrome);
+    await fsp.rm(profileDir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
+}

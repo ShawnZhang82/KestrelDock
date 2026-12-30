@@ -68,6 +68,7 @@ import { ToolReadinessProber } from './tool-readiness-prober.js';
 import type { NodeWorkerRouteCandidateEvidence, RoleWorkerRoutePreference, SelectedRoleWorker } from './worker-candidates.js';
 import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
 import { buildNodeCapabilitySnapshotFromSources } from './node-capability-sources.js';
+import { applyAgentModelOverride } from './agent-model-override.js';
 import { buildLocalFederationAgentDirectory, type LocalFederationAgentDirectoryV1 } from './federation-agent-directory.js';
 import { FederationAgentDirectoryCache } from './federation-agent-directory-cache.js';
 import { probeLocalRuntimeDependencies } from './node-capability-probes.js';
@@ -819,7 +820,7 @@ export class KestrelDockDispatcher {
       invokeWorkflowForAgent: (params) => this.invokeWorkflowForAgent(params),
       getWorkflowRunSummaryForAgent: (params) => this.getWorkflowRunSummaryForAgent(params),
       startWorkflowRunForChat: (workflowId, opts) => this.startWorkflowRun(workflowId, opts),
-      completeText: async ({ roleId, prompt, signal }) => {
+      completeText: async ({ roleId, agentId, agentLabel, purpose, prompt, signal }) => {
         const role = this.registry.get(roleId);
         if (!role?.capability) {
           throw new Error(`Role '${roleId}' has no capability binding for group text completion`);
@@ -828,32 +829,73 @@ export class KestrelDockDispatcher {
         if (!binding) {
           throw new Error(`Capability '${role.capability}' is not bound for group text completion`);
         }
+        const agentEntry = agentId ? this.agentRegistry.getAgent(agentId) : undefined;
+        const effectiveDataPolicy = agentEntry?.data_policy === 'local_only' ? 'local_only' : role.data_policy;
+        const roleForPolicy = { ...role, data_policy: effectiveDataPolicy };
         const primaryBackend = this.backends.get(binding.backend);
-        if (!primaryBackend) {
-          throw new Error(`Backend '${binding.backend}' is unavailable for group text completion`);
+        const hasModelOverride = Boolean(agentEntry?.model_backend && agentEntry?.model_id);
+
+        let backend: InferenceBackend;
+        let modelId = binding.model_id;
+        const baseReasoningMode = binding.reasoning_mode;
+        if (hasModelOverride) {
+          const applied = applyAgentModelOverride({
+            baseCapability: binding,
+            ...(primaryBackend ? { baseBackend: primaryBackend } : {}),
+            agent: agentEntry!,
+            role: roleForPolicy,
+            resolveBackend: (name) => this.backends.get(name),
+          });
+          backend = applied.backend!;
+          modelId = applied.capability?.model_id ?? binding.model_id;
+          assertDataPolicyCompliance(roleForPolicy, backend);
+        } else {
+          if (!primaryBackend) {
+            throw new Error(`Backend '${binding.backend}' is unavailable for group text completion`);
+          }
+          assertDataPolicyCompliance(roleForPolicy, primaryBackend);
+          backend = this.backendRouter
+            ? this.backendRouter.createRoutedBackend({
+                capabilityName: role.capability,
+                dataPolicy: roleForPolicy.data_policy,
+                ...(roleForPolicy.data_policy === 'local_only' ? { networkScope: 'local_only' as const } : {}),
+              })
+            : primaryBackend;
         }
-        assertDataPolicyCompliance(role, primaryBackend);
-        const backend = this.backendRouter
-          ? this.backendRouter.createRoutedBackend({
-              capabilityName: role.capability,
-              dataPolicy: role.data_policy,
-              ...(role.data_policy === 'local_only' ? { networkScope: 'local_only' as const } : {}),
-            })
-          : primaryBackend;
+
+        const personaLines: string[] = [];
+        const displayName = agentLabel || agentEntry?.nickname || agentEntry?.name || agentId || undefined;
+        if (displayName) {
+          personaLines.push(`你是「${displayName}」，请保持你个人的专业判断与表达风格，不要冒充其他成员，不要写成千篇一律的协调助手腔调。`);
+        }
+        if (agentEntry?.soul) personaLines.push(String(agentEntry.soul).slice(0, 2200));
+        if (agentEntry?.persona_overlay) personaLines.push(`个人补充设定：${agentEntry.persona_overlay}`);
+        if (Array.isArray(agentEntry?.focus_bias) && agentEntry.focus_bias.length > 0) {
+          personaLines.push(`重点关注方向：${agentEntry.focus_bias.join('、')}`);
+        }
+
+        const isDiscussion = purpose === 'discussion';
+        const isJsonDecision = purpose === 'consensus' || purpose === 'plan' || purpose === 'review';
+        const sysBase = isJsonDecision
+          ? '本次为纯文本协调决策/评审调用，禁止调用工具或直接创建、修改文件。严格按用户要求输出 JSON 或正文，只基于给定材料作答，未实际执行的任务不得声称已完成。'
+          : '本次为纯文本群聊讨论/总结调用，禁止调用工具或直接创建、修改文件。请基于个人专业视角给出有具体内容的观点与建议，只基于给定材料作答，未实际执行的任务不得声称已完成。';
+
+        const reasoningMode = isDiscussion ? (baseReasoningMode || 'medium') : 'off';
+        const temperature = isDiscussion ? 0.6 : purpose === 'summary' ? 0.3 : 0.2;
+
         const resp = await backend.chatCompletion(
           {
-            model: binding.model_id,
+            model: modelId,
             messages: [
               {
                 role: 'system',
-                content:
-                  '你是群聊团队的协调与决策助手。本次为纯文本决策/评审/总结调用，禁止调用任何工具或直接创建、修改文件。严格按用户要求输出 JSON 或正文，只基于给定材料作答，未实际执行的任务不得声称已完成。',
+                content: [...personaLines, sysBase].join('\n\n'),
               },
               { role: 'user', content: prompt },
             ],
             maxTokens: Math.min(4096, binding.max_output_tokens || 4096),
-            temperature: 0.2,
-            reasoningMode: 'off',
+            temperature,
+            reasoningMode,
           },
           signal,
         );

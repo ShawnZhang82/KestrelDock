@@ -5,7 +5,16 @@ import type { ChatFileAttachment } from './chat-file-attachments.js';
 export const GROUP_ARTIFACT_SPEC_REL_PATH = 'plan.md';
 
 export type ThreadArtifactStage = 'discussion' | 'delivery';
-export type GroupArtifactIntent = 'fresh_discussion' | 'direct_deliver' | 'artifact_crud' | 'artifact_query';
+export type GroupArtifactIntent = 'fresh_discussion' | 'direct_deliver' | 'artifact_crud' | 'artifact_query' | 'status_query';
+export type GroupDeliverableKind = 'html_animation' | 'html_page' | 'code' | 'doc' | 'general';
+
+export interface GroupDeliverableContract {
+  originalGoal: string;
+  deliverableKind: GroupDeliverableKind;
+  expectMotion: boolean;
+  wantsArtifactByDefault: boolean;
+  suggestedTargetFileName: string;
+}
 
 export interface ThreadArtifactInfo {
   path: string;
@@ -19,15 +28,24 @@ const PREVIEWABLE_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp',
 ]);
 
+export function isGroupStatusQuery(prompt: string): boolean {
+  const t = (prompt ?? '').trim();
+  if (!t) return false;
+  if (t.length > 80) return false;
+  return /(任务还在继续|还在继续(吗|么)|还在(跑|运行|执行)(吗|么)?|进度(如何|怎么样|多少)|什么进度|进行到哪|状态(如何|怎么样)|跑完了吗|做完了吗|卡住了吗)/.test(t);
+}
+
 export function classifyGroupArtifactIntent(prompt: string, activeStage: ThreadArtifactStage | null): GroupArtifactIntent {
   const t = (prompt ?? '').trim();
   if (!t) return 'fresh_discussion';
 
+  if (isGroupStatusQuery(t)) return 'status_query';
+
   const explicitFresh = /^(重新|再来一次|换个话题|新话题|开启新话题|另起一个)/.test(t) || /(换个全新话题|新的话题)/.test(t);
   if (explicitFresh) return 'fresh_discussion';
 
-  const hasNegation = /(不要写代码|不需要写代码|不写代码|不要生成|不需要生成|只做方案|只讨论|仅讨论|本轮只做方案讨论)/.test(t);
-  const fileVerb = /(生成|产出|制作|实现|编写|写出|交付|导出)/.test(t);
+  const hasNegation = /(不要写代码|不需要写代码|不写代码|不要生成|不需要生成|别生成|勿生成|无需生成|只做方案|只出方案|仅出方案|只讨论|仅讨论|本轮只做方案讨论)/.test(t);
+  const fileVerb = /(生成|产出|制作|实现|编写|写出|交付|导出|设计)/.test(t);
   const fileTarget = /(html|htm|网页|代码文件|脚本文件|docx|word|pptx?|excel|xlsx|pdf|可执行)/i.test(t);
   const basedOnPriorPlan = /(基于|按照|根据|按|用)[\s\S]{0,16}(方案|定稿|讨论结果|共识|设计|上面|上述|结果)[\s\S]{0,12}(生成|实现|产出|做|交付|落地)/i.test(t)
     || /(按|基于|依据)(上面|上述|刚才|前面|群里的|讨论|之前)?(的)?(方案|定稿|结论|结果)/.test(t) && /(生成|实现|产出|做|写|交付|落地)/.test(t) && !hasNegation;
@@ -44,6 +62,60 @@ export function classifyGroupArtifactIntent(prompt: string, activeStage: ThreadA
   }
 
   return 'fresh_discussion';
+}
+
+export function inferDeliverableKind(text: string): GroupDeliverableKind {
+  const hasHtml = /(html?|网页|web\s*页面)/i.test(text);
+  const motion = /(动画|动态效果|持续运动|会动|动态展示|逐帧|animation|animate)/i.test(text);
+  if (hasHtml && motion) return 'html_animation';
+  if (hasHtml) return 'html_page';
+  if (/(代码|脚本|程序|python)/i.test(text)) return 'code';
+  if (/(方案|报告|文档|prd|规格书|计划书)/i.test(text)) return 'doc';
+  return 'general';
+}
+
+export function resolveThreadOriginalGoal(
+  messages: Array<{ id?: number; senderRole?: string; content?: string }>,
+  currentPrompt: string,
+): string {
+  const userMsgs = messages
+    .filter((m) => m.senderRole === 'user' && typeof m.content === 'string' && m.content.trim().length > 0)
+    .sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+  const isGreeting = (s: string) => /^(hi|hello|hey|你好|您好|在吗|在么|哈喽|早|早上好|喂)[!！~。\s]*$/i.test(s.trim());
+  const substantive = userMsgs.find((m) => !isGreeting(m.content!.trim()));
+  return (substantive ?? userMsgs[0])?.content?.trim() || currentPrompt;
+}
+
+export function buildGroupDeliverableContract(originalGoal: string, currentPrompt: string): GroupDeliverableContract {
+  const combined = `${originalGoal}\n${currentPrompt}`;
+  const deliverableKind = inferDeliverableKind(combined);
+  const expectMotion = deliverableKind === 'html_animation';
+  const wantsArtifactByDefault = deliverableKind === 'html_animation' || deliverableKind === 'html_page';
+  const suggestedTargetFileName = deliverableKind === 'html_animation'
+    ? 'animation.html'
+    : deliverableKind === 'html_page'
+      ? 'deliverable.html'
+      : 'deliverable.md';
+  return { originalGoal, deliverableKind, expectMotion, wantsArtifactByDefault, suggestedTargetFileName };
+}
+
+export function assessSpecFidelity(
+  specText: string,
+  contract: GroupDeliverableContract,
+): { ok: boolean; issues: string[] } {
+  const issues: string[] = [];
+  const s = specText ?? '';
+  if (contract.expectMotion || contract.deliverableKind === 'html_animation') {
+    if (/(非动态|静态展示|静态骑行|不做动画|不做动态|纯静态|无需动画)/.test(s)) {
+      issues.push('方案草稿将需要持续运动的动态作品写成了静态/非动态展示（如「非动态」「静态展示」），与原始目标冲突');
+    }
+  }
+  if (contract.deliverableKind !== 'doc') {
+    if (/交付物(?:为|是|仅限|仅包括)[^\n]{0,30}(?:Markdown|\.md|纯方案文档)/i.test(s)) {
+      issues.push('方案草稿把最终交付物限定为纯 Markdown 方案文档而非目标制品');
+    }
+  }
+  return { ok: issues.length === 0, issues };
 }
 
 function assertSafeRelativePath(relPath: string): string {

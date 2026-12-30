@@ -80,6 +80,8 @@ export interface AgentTeamServiceDeps {
   completeText?: (params: {
     roleId: string;
     agentId?: string | null;
+    agentLabel?: string;
+    purpose?: string;
     prompt: string;
     signal?: AbortSignal;
   }) => Promise<string>;
@@ -226,6 +228,8 @@ export class AgentTeamService {
             const text = await this.deps.completeText({
               roleId: canonical.roleId,
               agentId: canonical.agentId,
+              agentLabel: p.member.label,
+              purpose: p.purpose,
               prompt: p.prompt,
               signal: AbortSignal.timeout(timeoutMs),
             });
