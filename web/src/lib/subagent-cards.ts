@@ -123,6 +123,17 @@ export function shouldPollSubagentProposals(
   return false;
 }
 
+export function hasProposalCompletionMessage(
+  proposalId: string,
+  messages: ReadonlyArray<{ role?: string; senderRole?: string; metadata?: Record<string, unknown> | null }>,
+): boolean {
+  if (!proposalId) return false;
+  return messages.some((m) =>
+    (m.senderRole === 'assistant' || m.role === 'assistant') &&
+    Boolean(m.metadata && m.metadata['proposalId'] === proposalId),
+  );
+}
+
 export function isSingleChoiceProposal(p: { selectionMode?: string }): boolean {
   return p.selectionMode === 'single';
 }

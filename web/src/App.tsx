@@ -73,7 +73,7 @@ import {
 } from './lib/api';
 import { mergeStatusSnapshot, normalizeNodesResponse, normalizeStatusSnapshot } from './lib/dashboard-data';
 import { subscribeStatusSnapshots } from './lib/status-stream';
-import { shouldPollSubagentProposals, subagentProposalSignature } from './lib/subagent-cards';
+import { hasProposalCompletionMessage, shouldPollSubagentProposals, subagentProposalSignature } from './lib/subagent-cards';
 import {
   extractToolProgressFromEvents,
   formatWorkingProgressDetail,
@@ -879,16 +879,39 @@ export function App() {
     setSubagentBusyId(proposalId);
     setSendError(null);
     try {
-      await api.decideSubagentProposal(proposalId, {
+      const res = await api.decideSubagentProposal(proposalId, {
         decision,
         ...(selectedItemIds !== undefined ? { selected_item_ids: selectedItemIds } : {}),
         ...(rememberSession ? { remember_session: true } : {}),
       });
       const tid = activeThreadId;
-      await Promise.all([refreshSubagentProposals(tid), refreshSubagentGrants(tid)]);
-      if (tid && activeThreadIdRef.current === tid) {
-        const reloaded = await api.getChatMessages(tid);
-        if (reloaded.messages && activeThreadIdRef.current === tid) setMessages(normalizeChatMessages(reloaded.messages));
+      if (tid && decision !== 'cancel' && res.started !== false) {
+        const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+        for (let i = 0; i < 80; i += 1) {
+          const [pres, mres] = await Promise.all([
+            api.getSubagentProposals(tid).catch(() => null),
+            api.getChatMessages(tid).catch(() => null),
+          ]);
+          if (activeThreadIdRef.current !== tid) return;
+          const list = pres?.proposals ?? [];
+          if (pres) {
+            subagentSigRef.current = subagentProposalSignature(list);
+            setSubagentProposals(list);
+          }
+          const msgs = mres?.messages;
+          if (msgs) setMessages(normalizeChatMessages(msgs));
+          const p = list.find((x) => x.proposalId === proposalId);
+          const terminal = Boolean(p && p.status !== 'pending' && p.status !== 'running');
+          if (terminal && (!msgs || hasProposalCompletionMessage(proposalId, msgs))) break;
+          await sleep(700);
+        }
+        await refreshSubagentGrants(tid);
+      } else {
+        await Promise.all([refreshSubagentProposals(tid), refreshSubagentGrants(tid)]);
+        if (tid && activeThreadIdRef.current === tid) {
+          const reloaded = await api.getChatMessages(tid);
+          if (reloaded.messages && activeThreadIdRef.current === tid) setMessages(normalizeChatMessages(reloaded.messages));
+        }
       }
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Subagent decision failed');

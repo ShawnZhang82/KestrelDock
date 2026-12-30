@@ -145,6 +145,7 @@ export function buildTaskFileAttachments(task: TaskRecord): ChatFileAttachment[]
   }
 
   const candidates = new Set<string>();
+  const textCandidates = new Set<string>();
   const summaryTexts: string[] = [];
   if (typeof task.summary === 'string' && task.summary) summaryTexts.push(task.summary);
   if (task.resultJson) {
@@ -166,21 +167,30 @@ export function buildTaskFileAttachments(task: TaskRecord): ChatFileAttachment[]
   for (const text of summaryTexts) {
     for (const m of text.matchAll(/`([^`\n]{1,300})`/g)) {
       const v = m[1]?.trim();
-      if (v) candidates.add(v);
+      if (v) textCandidates.add(v);
     }
     for (const m of text.matchAll(/[\w.-]+\.(?:html?|pdf|json|csv|txt|md|py|js|ts|css|sh|xlsx|docx|pptx|zip|png|jpe?g|webp)/gi)) {
-      if (m[0]) candidates.add(m[0]);
+      if (m[0]) textCandidates.add(m[0]);
     }
   }
+  for (const c of candidates) textCandidates.delete(c);
+  const endRaw = task.finishedAt ?? task.updatedAt ?? task.createdAt;
+  const taskEndMs = endRaw ? Date.parse(String(endRaw)) : NaN;
 
   let addedWs = 0;
   let scanned = 0;
-  for (const candidate of candidates) {
+  const seenRelPaths = new Set<string>();
+  for (const [candidate, isTextDerived] of [
+    ...[...candidates].map((c): [string, boolean] => [c, false]),
+    ...[...textCandidates].map((c): [string, boolean] => [c, true]),
+  ]) {
     if (addedWs >= 10 || scanned >= 40) break;
     scanned += 1;
     const resolved = resolveSafeWorkspaceFileForDelivery([task.sourceWorkspace], task.sourceWorkspace, candidate);
-    if (!resolved.ok) continue;
+    if (!resolved.ok || seenRelPaths.has(resolved.relPath)) continue;
     const st = fs.statSync(resolved.absPath);
+    if (isTextDerived && Number.isFinite(taskEndMs) && st.mtimeMs > taskEndMs + 2000) continue;
+    seenRelPaths.add(resolved.relPath);
     const att = workspaceAttachment(task.runId, resolved.absPath, resolved.relPath, st.size);
     if (seenUrls.has(att.downloadUrl)) continue;
     seenUrls.add(att.downloadUrl);
@@ -213,11 +223,23 @@ export function enrichChatMessageWithFiles(store: StoreReader, msg: AgentChatMes
   const meta = msg.metadata ?? {};
   const found: ChatFileAttachment[] = [];
   const seen = new Set<string>();
-  const pushTask = (task: TaskRecord | null | undefined, includeChildren: boolean) => {
-    if (!task) return;
-    const list = includeChildren ? collectTaskFilesWithChildren(store, task) : buildTaskFileAttachments(task);
+  const seenTasks = new Set<string>();
+  const seenRelPaths = new Set<string>();
+  const msgCreatedMs = msg.createdAt ? Date.parse(String(msg.createdAt)) : NaN;
+  const pushTask = (task: TaskRecord | null | undefined, isPrimary: boolean) => {
+    if (!task || seenTasks.has(task.runId)) return;
+    if (!isPrimary && Number.isFinite(msgCreatedMs)) {
+      const childCreatedMs = task.createdAt ? Date.parse(String(task.createdAt)) : NaN;
+      if (Number.isFinite(childCreatedMs) && childCreatedMs > msgCreatedMs) return;
+    }
+    seenTasks.add(task.runId);
+    const list = buildTaskFileAttachments(task);
     for (const f of list) {
       if (seen.has(f.downloadUrl)) continue;
+      if (f.source === 'workspace' && f.relativePath) {
+        if (seenRelPaths.has(f.relativePath)) continue;
+        seenRelPaths.add(f.relativePath);
+      }
       seen.add(f.downloadUrl);
       found.push(f);
       if (found.length >= 20) return;
@@ -225,7 +247,9 @@ export function enrichChatMessageWithFiles(store: StoreReader, msg: AgentChatMes
   };
 
   if (typeof meta['taskRunId'] === 'string' && meta['taskRunId']) {
-    pushTask(safeGetTask(store, meta['taskRunId']), true);
+    const primary = safeGetTask(store, meta['taskRunId']);
+    pushTask(primary, true);
+    for (const child of safeListChildren(store, meta['taskRunId'])) pushTask(child, false);
   }
   const childRuns = meta['childRuns'];
   if (Array.isArray(childRuns)) {

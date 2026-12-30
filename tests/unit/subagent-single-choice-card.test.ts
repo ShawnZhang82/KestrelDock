@@ -36,6 +36,14 @@ test('single-choice pure helpers identify single mode, default selection and bad
   assert.equal(m.subagentChannelBadgeLabel(undefined, 'zh'), '');
 });
 
+test('hasProposalCompletionMessage detects assistant reply carrying matching proposalId metadata', () => {
+  const m = loadPure('web/src/lib/subagent-cards.ts');
+  assert.equal(typeof m.hasProposalCompletionMessage, 'function');
+  assert.equal(m.hasProposalCompletionMessage('sp_1', [{ senderRole: 'user', content: 'hi' }]), false);
+  assert.equal(m.hasProposalCompletionMessage('sp_1', [{ senderRole: 'assistant', content: 'ok', metadata: { proposalId: 'sp_other' } }]), false);
+  assert.equal(m.hasProposalCompletionMessage('sp_1', [{ role: 'assistant', content: 'done', metadata: { proposalId: 'sp_1' } }]), true);
+});
+
 test('SubagentProposalCard renders radio single-choice actions and hides session-multi approve in single mode', () => {
   const src = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/chat/SubagentProposalCard.tsx'), 'utf8');
   assert.match(src, /data-subagent-decision="approve_single"/);

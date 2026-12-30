@@ -173,6 +173,8 @@ test('buildTaskFileAttachments extracts real workspace files mentioned in summar
       ].join('\n');
       const task = makeTask(tmp, {
         role: 'kimi_code_writer',
+        finishedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
         summary,
         resultJson: JSON.stringify({ summary }),
         artifactsJson: JSON.stringify([
@@ -200,6 +202,8 @@ test('AgentTeamService.listChatMessages backfills file card for stored Kimi cli_
     const kimiTask = makeTask(tmp, {
       runId: 'run_kimi_match3',
       role: 'kimi_code_chat',
+      finishedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
       summary: '三消游戏已写好，保存在当前工作目录下的 `match3.html`。',
       resultJson: JSON.stringify({ summary: '三消游戏已写好，保存在当前工作目录下的 `match3.html`。' }),
     });
@@ -220,6 +224,66 @@ test('AgentTeamService.listChatMessages backfills file card for stored Kimi cli_
     assert.ok(Array.isArray(files) && files.length === 1);
     assert.equal(files![0]!.name, 'match3.html');
     assert.ok(files![0]!.previewUrl);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('enrichChatMessageWithFiles does not attach files created after parent proposal message and dedupes repeated child runs', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-chat-timecut-'));
+  try {
+    const htmlPath = path.join(tmp, 'pelican-biking.html');
+    fs.writeFileSync(htmlPath, '<html>pelican</html>');
+    // File written by child at 03:35:58.43, AFTER parent message was created at 03:35:38.664
+    const mtime = new Date('2026-12-30T03:35:58.430Z');
+    fs.utimesSync(htmlPath, mtime, mtime);
+
+    const parentTask = makeTask(tmp, {
+      runId: 'run_parent_p',
+      summary: '已为你生成 `pelican-biking.html`，请在上方选择写入方式确认即可。',
+      createdAt: '2026-12-30T03:35:13.034Z',
+      finishedAt: '2026-12-30T03:35:38.600Z',
+      updatedAt: '2026-12-30T03:35:38.600Z',
+      resultJson: JSON.stringify({ summary: '已为你生成 `pelican-biking.html`，请在上方选择写入方式确认即可。' }),
+      artifactsJson: '[]',
+    });
+    const childTask = makeTask(tmp, {
+      runId: 'run_child_c',
+      summary: "Wrote 'pelican-biking.html' (9624 bytes).",
+      createdAt: '2026-12-30T03:35:58.200Z',
+      startedAt: '2026-12-30T03:35:58.21Z',
+      finishedAt: '2026-12-30T03:35:58.469Z',
+      updatedAt: '2026-12-30T03:35:58.469Z',
+      resultJson: JSON.stringify({ ok: true, stats: { path: 'pelican-biking.html', bytes: 9624 } }),
+      artifactsJson: '[]',
+    });
+
+    const fakeStore = {
+      listChatMessages: () => [
+        {
+          id: 238, threadId: 'chat_t', title: null, targetKind: 'agent', targetId: 'general-assistant',
+          senderRole: 'assistant', senderLabel: '旺财', content: parentTask.summary,
+          metadata: { taskRunId: 'run_parent_p' },
+          tenantId: null, createdAt: '2026-12-30T03:35:38.664Z',
+        },
+        {
+          id: 239, threadId: 'chat_t', title: null, targetKind: 'agent', targetId: 'general-assistant',
+          senderRole: 'assistant', senderLabel: 'general-assistant', content: '已按你选择的「直接写入」方式生成文件',
+          metadata: { taskRunId: 'run_child_c', proposalId: 'sp_x', childRuns: [{ run_id: 'run_child_c' }] },
+          tenantId: null, createdAt: '2026-12-30T03:35:58.468Z',
+        },
+      ],
+      getTask: (runId: string) => (runId === 'run_parent_p' ? parentTask : runId === 'run_child_c' ? childTask : null),
+      listChildTasks: (runId: string) => (runId === 'run_parent_p' ? [childTask] : []),
+    };
+    const svc = Object.create(AgentTeamService.prototype) as AgentTeamService;
+    (svc as unknown as Record<string, unknown>)['deps'] = { stateStore: fakeStore };
+    const msgs = svc.listChatMessages('chat_t');
+    const oldMsgFiles = msgs.find((m) => m.id === 238)?.metadata['files'] as unknown[] | undefined;
+    assert.ok(!oldMsgFiles || oldMsgFiles.length === 0, 'pre-approval message must not retroactively attach child file written 20s later');
+    const newMsgFiles = msgs.find((m) => m.id === 239)?.metadata['files'] as Array<{ name: string }> | undefined;
+    assert.ok(Array.isArray(newMsgFiles) && newMsgFiles.length === 1, 'completion message gets exactly one deduped file card');
+    assert.equal(newMsgFiles![0]!.name, 'pelican-biking.html');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
