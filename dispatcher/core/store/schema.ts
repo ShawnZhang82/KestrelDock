@@ -806,6 +806,11 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         archived INTEGER NOT NULL DEFAULT 0,
         project_id TEXT,
         last_workspace TEXT,
+        discussion_rounds INTEGER,
+        active_artifact_path TEXT,
+        active_artifact_version INTEGER,
+        artifact_stage TEXT,
+        active_artifact_workspace TEXT,
         archived_at TEXT,
         updated_at TEXT NOT NULL,
         created_at TEXT NOT NULL
@@ -868,6 +873,19 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     const threadMetaColsForGroup = db.prepare('PRAGMA table_info(agent_chat_thread_meta)').all() as unknown as Array<{ name: string }>;
     if (threadMetaColsForGroup.length > 0 && !threadMetaColsForGroup.some((c) => c.name === 'group_policy')) {
       db.exec("ALTER TABLE agent_chat_thread_meta ADD COLUMN group_policy TEXT NOT NULL DEFAULT 'smart_host'");
+    }
+    if (threadMetaColsForGroup.length > 0 && !threadMetaColsForGroup.some((c) => c.name === 'discussion_rounds')) {
+      db.exec('ALTER TABLE agent_chat_thread_meta ADD COLUMN discussion_rounds INTEGER');
+    }
+    for (const [colName, colType] of [
+      ['active_artifact_path', 'TEXT'],
+      ['active_artifact_version', 'INTEGER'],
+      ['artifact_stage', 'TEXT'],
+      ['active_artifact_workspace', 'TEXT'],
+    ] as const) {
+      if (threadMetaColsForGroup.length > 0 && !threadMetaColsForGroup.some((c) => c.name === colName)) {
+        db.exec(`ALTER TABLE agent_chat_thread_meta ADD COLUMN ${colName} ${colType}`);
+      }
     }
     const groupTurnCols = db.prepare('PRAGMA table_info(agent_chat_group_turns)').all() as unknown as Array<{ name: string }>;
     if (groupTurnCols.length > 0 && !groupTurnCols.some((c) => c.name === 'tenant_id')) {

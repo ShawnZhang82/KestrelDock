@@ -210,3 +210,30 @@ test('Phase 2/3 UI wiring: AgentChatTree, AgentChatHeader, CreateGroupModal, Qui
   const groupModal = read('web/src/features/chat/GroupMembersModal.tsx');
   assert.ok(groupModal.includes('syncToTeam'), 'GroupMembersModal allows syncing edits back to group defaults');
 });
+
+
+test('chat_pinned split: unpinned assistants go to unpinnedAgentNodes while keeping their threads out of orphanThreads', () => {
+  const m = loadFrontendModule('web/src/lib/chat-tree-model.ts');
+  const agents = [
+    { id: 'general-assistant', name: '旺财', chat_exposure: 'assistant', effective_enabled: true, chat_pinned: true },
+    { id: 'kimi_code_assistant', name: 'Kimi', chat_exposure: 'assistant', effective_enabled: true, chat_pinned: false },
+    { id: 'ops-assistant', name: 'KDK运维', chat_exposure: 'assistant', effective_enabled: true },
+  ];
+  const threads = [
+    { threadId: 't_kimi_1', title: '三消游戏', targetKind: 'agent', targetId: 'kimi_code_assistant', lastActivityAt: '2026-12-30T10:00:00Z' },
+    { threadId: 't_ga_1', title: '日常问答', targetKind: 'agent', targetId: 'general-assistant', lastActivityAt: '2026-12-30T09:00:00Z' },
+  ];
+  const tree = m.buildChatTree({ agents, teams: [], threads, showArchived: false, query: '' });
+  assert.deepEqual(Array.from(tree.agentNodes.map((n: any) => n.id)), ['general-assistant', 'ops-assistant']);
+  assert.deepEqual(Array.from(tree.unpinnedAgentNodes.map((n: any) => n.id)), ['kimi_code_assistant']);
+  assert.equal(tree.agentNodes[0].chatPinned, true);
+  assert.equal(tree.unpinnedAgentNodes[0].chatPinned, false);
+  assert.equal(tree.unpinnedAgentNodes[0].threads.length, 1);
+  assert.equal(tree.unpinnedAgentNodes[0].threads[0].threadId, 't_kimi_1');
+  assert.equal(tree.orphanThreads.length, 0, 'unpinned assistant threads must not become orphan threads');
+
+  const searchedUnpinned = m.buildChatTree({ agents, teams: [], threads, showArchived: false, query: '三消' });
+  assert.equal(searchedUnpinned.agentNodes.length, 0);
+  assert.equal(searchedUnpinned.unpinnedAgentNodes.length, 1);
+  assert.equal(searchedUnpinned.unpinnedAgentNodes[0].forceExpand, true);
+});

@@ -22,7 +22,7 @@ export interface UseGroupChatControllerOptions {
 export function useGroupChatController(opts: UseGroupChatControllerOptions) {
   const { enabled, threadId, teamId, fallbackMembers, fallbackPolicy = 'smart_host' } = opts;
   const [serverGroup, setServerGroup] = useState<GroupConfigView | null>(null);
-  const [draftGroup, setDraftGroup] = useState<{ members: GroupMemberView[]; policy: GroupResponsePolicyValue } | null>(null);
+  const [draftGroup, setDraftGroup] = useState<{ members: GroupMemberView[]; policy: GroupResponsePolicyValue; discussionRounds?: number } | null>(null);
 
   const loadMessagesRef = useRef(opts.onLoadMessages);
   loadMessagesRef.current = opts.onLoadMessages;
@@ -110,11 +110,12 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
   }, [enabled, threadId, settledSig]);
 
   const applyConfig = useCallback(
-    async (members: GroupMemberView[], policy: GroupResponsePolicyValue, options?: { syncToTeam?: boolean }) => {
+    async (members: GroupMemberView[], policy: GroupResponsePolicyValue, options?: { syncToTeam?: boolean; discussionRounds?: number }) => {
       const syncToTeam = options?.syncToTeam === true;
       if (threadId) {
         const res = await api.saveGroupConfig(threadId, {
           policy,
+          ...(options?.discussionRounds !== undefined ? { discussion_rounds: options.discussionRounds } : {}),
           ...(syncToTeam ? { sync_to_team: true } : {}),
           members: members.map((m) => ({
             memberKey: m.memberKey,
@@ -149,7 +150,7 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
           setDraftGroup(null);
           await onTeamUpdatedRef.current?.();
         } else {
-          setDraftGroup({ members, policy });
+          setDraftGroup({ members, policy, ...(options?.discussionRounds !== undefined ? { discussionRounds: options.discussionRounds } : {}) });
         }
       }
     },

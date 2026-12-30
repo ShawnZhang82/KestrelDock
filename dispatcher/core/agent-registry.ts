@@ -170,6 +170,7 @@ export const AgentDefinitionSchema = z.object({
 
 const AgentOverlayEntrySchema = z.object({
   hidden: z.boolean().optional(),
+  chat_pinned: z.boolean().optional(),
   enabled: z.boolean().optional(),
   description: z.string().max(512).optional(),
   nickname: z.string().trim().min(1).max(32).optional(),
@@ -204,6 +205,7 @@ type StoredAgentOverlay = z.infer<typeof AgentOverlayEntrySchema>;
 
 const AgentOverlayPatchSchema = z.object({
   hidden: z.boolean().optional(),
+  chat_pinned: z.boolean().nullable().optional(),
   enabled: z.boolean().optional(),
   description: z.string().max(512).optional(),
   nickname: z.string().trim().max(32).nullable().optional(),
@@ -377,6 +379,7 @@ export interface AgentVersionView {
 export interface AgentRegistryEntry extends AgentDefinition {
   nickname?: string;
   avatar?: string;
+  chat_pinned?: boolean;
   name?: string;
   display_name?: string;
   source: 'builtin_role' | 'role_alias' | 'local_registry' | 'ephemeral_instance';
@@ -570,6 +573,7 @@ export class AgentRegistry {
       hasLocalOverride?: boolean;
       nickname?: string;
       avatar?: string;
+      chatPinned?: boolean;
     } = {},
   ): AgentRegistryEntry {
     const role = this.roleRegistry.get(definition.role);
@@ -598,6 +602,7 @@ export class AgentRegistry {
       ...definition,
       ...(metadata.nickname ? { nickname: metadata.nickname } : {}),
       ...(metadata.avatar ? { avatar: metadata.avatar } : {}),
+      chat_pinned: metadata.chatPinned !== false,
       display_name: displayName,
       name: displayName,
       chat_exposure: chatExposure,
@@ -698,7 +703,7 @@ export class AgentRegistry {
   private mergeOverlayFields(base: AgentDefinition, overlay: Record<string, unknown>): AgentDefinition {
     const merged: Record<string, unknown> = { ...base };
     for (const [k, v] of Object.entries(overlay)) {
-      if (k === 'hidden' || k === 'nickname' || k === 'avatar' || v === undefined) continue;
+      if (k === 'hidden' || k === 'nickname' || k === 'avatar' || k === 'chat_pinned' || v === undefined) continue;
       merged[k] = v;
     }
     merged['id'] = base.id;
@@ -750,6 +755,7 @@ export class AgentRegistry {
           hasLocalOverride: applied && hasRuntimeOverlayFields(ov),
           ...(ov?.nickname ? { nickname: ov.nickname } : {}),
           ...(ov?.avatar ? { avatar: ov.avatar } : {}),
+          chatPinned: ov?.chat_pinned,
         }));
       }
       for (const sysId of ['general-assistant', 'ops-assistant'] as const) {
@@ -783,6 +789,7 @@ export class AgentRegistry {
           hasLocalOverride: sysApplied && hasRuntimeOverlayFields(sysOv),
           ...(sysOv?.nickname ? { nickname: sysOv.nickname } : {}),
           ...(sysOv?.avatar ? { avatar: sysOv.avatar } : {}),
+          chatPinned: sysOv?.chat_pinned,
         }));
       }
       for (const [id, catalog] of this.readLocalCatalogs()) {
@@ -798,6 +805,7 @@ export class AgentRegistry {
             rollout: catalog.rollout,
             ...(localIdOv?.nickname ? { nickname: localIdOv.nickname } : {}),
             ...(localIdOv?.avatar ? { avatar: localIdOv.avatar } : {}),
+            chatPinned: localIdOv?.chat_pinned,
           }));
         } catch (err) {
           console.warn(`Skipping local Agent '${id}' on reload: ${err instanceof Error ? err.message : String(err)}`);
@@ -988,15 +996,33 @@ export class AgentRegistry {
       const localKeys = patch && typeof patch === 'object' && !Array.isArray(patch)
         ? Object.keys(patch as Record<string, unknown>)
         : [];
-      if (localKeys.every((k) => k === 'nickname' || k === 'avatar')) {
-        const p = (patch ?? {}) as { nickname?: string | null; avatar?: string | null };
-        const updatedIdentity = this.updateAgentIdentity(id, {
-          ...(p.nickname !== undefined ? { nickname: p.nickname } : {}),
-          ...(p.avatar !== undefined ? { avatar: p.avatar } : {}),
-        });
-        return updatedIdentity;
+      if (localKeys.every((k) => k === 'nickname' || k === 'avatar' || k === 'chat_pinned')) {
+        const p = (patch ?? {}) as { nickname?: string | null; avatar?: string | null; chat_pinned?: boolean | null };
+        if ('chat_pinned' in p) {
+          if (p.chat_pinned !== null && p.chat_pinned !== undefined && typeof p.chat_pinned !== 'boolean') {
+            throw new Error('chat_pinned must be a boolean or null');
+          }
+          const overlays = this.readOverlays();
+          const nextEntry: Record<string, unknown> = { ...(overlays[id] ?? {}) };
+          if (p.chat_pinned === null || p.chat_pinned === undefined) delete nextEntry['chat_pinned'];
+          else nextEntry['chat_pinned'] = p.chat_pinned;
+          const nextOverlays = { ...overlays };
+          if (Object.keys(nextEntry).length === 0) delete nextOverlays[id];
+          else nextOverlays[id] = AgentOverlayEntrySchema.parse(nextEntry);
+          this.writeOverlays(nextOverlays);
+          this.reload();
+        }
+        if ('nickname' in p || 'avatar' in p) {
+          return this.updateAgentIdentity(id, {
+            ...(p.nickname !== undefined ? { nickname: p.nickname } : {}),
+            ...(p.avatar !== undefined ? { avatar: p.avatar } : {}),
+          });
+        }
+        const updated = this.getAgent(id);
+        if (!updated) throw new Error(`Agent '${id}' not found`);
+        return updated;
       }
-      throw new Error(`Local Agent '${id}' overlay only supports nickname and avatar (identity overlay), not runtime or hidden keys`);
+      throw new Error(`Local Agent '${id}' overlay only supports nickname, avatar and chat_pinned (identity/sidebar overlay), not runtime or hidden keys`);
     }
     const normalizedPatch = patch && typeof patch === 'object' && !Array.isArray(patch)
       ? { ...(patch as Record<string, unknown>) }
@@ -1094,7 +1120,7 @@ export class AgentRegistry {
       'soul', 'persona_overlay', 'skills', 'tools', 'extra_tools', 'mcp_tools',
       'reasoning_style', 'model_tier', 'focus_bias',
     ] as const;
-    const allowed = new Set<string>(['nickname', 'avatar', 'description', ...runtimeKeys]);
+    const allowed = new Set<string>(['nickname', 'avatar', 'chat_pinned', 'description', ...runtimeKeys]);
     for (const k of Object.keys(patch)) {
       if (!allowed.has(k)) throw new Error(`Unknown persona field '${k}'`);
     }
@@ -1165,6 +1191,13 @@ export class AgentRegistry {
       const av = validateAvatarValue(patch.avatar);
       if (av) currentOv['avatar'] = av;
       else delete currentOv['avatar'];
+    }
+    if ('chat_pinned' in patch) {
+      if (patch['chat_pinned'] !== null && patch['chat_pinned'] !== undefined && typeof patch['chat_pinned'] !== 'boolean') {
+        throw new Error('chat_pinned must be a boolean or null');
+      }
+      if (patch['chat_pinned'] === null || patch['chat_pinned'] === undefined) delete currentOv['chat_pinned'];
+      else currentOv['chat_pinned'] = patch['chat_pinned'];
     }
 
     let nextCatalogs: Map<string, AgentCatalogRecord> | null = null;
@@ -1344,6 +1377,7 @@ export class AgentRegistry {
     federation_exposure?: 'off' | 'metadata_only' | 'callable' | null;
     federation_allowed_callers?: string[] | null;
     federation_max_concurrent?: number | null;
+    chat_pinned?: boolean | null;
   }): AgentRegistryEntry {
     if (input.nickname !== undefined) validateNickname(input.nickname);
     if (input.avatar !== undefined) validateAvatarValue(input.avatar);
@@ -1355,6 +1389,7 @@ export class AgentRegistry {
         'model_tier', 'focus_bias', 'soul', 'delegation_enabled', 'allowed_subagents', 'data_policy',
         'model_backend', 'model_id', 'extra_tools', 'tools', 'max_turns', 'subagent_policy', 'permission_profile',
         'nickname', 'avatar', 'federation_exposure', 'federation_allowed_callers', 'federation_max_concurrent',
+        'chat_pinned',
       ] as const) {
         if (input[key] !== undefined) patch[key] = input[key];
       }
@@ -1542,6 +1577,9 @@ export class AgentRegistry {
       rollout: null,
     });
     this.commitCatalogs(next);
+    if (input.chat_pinned !== undefined) {
+      this.upsertAgentOverlay(definition.id, { chat_pinned: input.chat_pinned });
+    }
     if (input.nickname !== undefined || input.avatar !== undefined) {
       return this.updateAgentIdentity(definition.id, {
         ...(input.nickname !== undefined ? { nickname: input.nickname } : {}),

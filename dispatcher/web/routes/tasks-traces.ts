@@ -192,8 +192,9 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
         });
         res.writeHead(200, { ...fetched.headers, 'Content-Length': String(fetched.body.byteLength) });
         res.end(fetched.body);
-      } catch {
-        sendJson(res, 404, { error: { code: 'not_found', message: 'Remote file not found' } });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : '';
+        sendJson(res, 404, { error: { code: 'not_found', message: detail ? `Remote file unavailable: ${detail}` : 'Remote file not found' } });
       }
       return true;
     }

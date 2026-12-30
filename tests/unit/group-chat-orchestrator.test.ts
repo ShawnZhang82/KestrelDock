@@ -422,3 +422,189 @@ test('capability description directReply is NOT misclassified as a promise', asy
     await cleanup();
   }
 });
+
+
+test('all_discuss default 2 rounds: pure discussion uses discussion purpose, peer cross-read + openIssues, early consensus, zero execute', async () => {
+  const { store, cleanup } = await setupStore();
+  try {
+    const calls: GroupRunMemberParams[] = [];
+    const discCount: Record<string, number> = {};
+    let consensusCalls = 0;
+    let executeCalls = 0;
+    const orch = new GroupChatOrchestrator({
+      stateStore: store,
+      runMember: async (p) => {
+        calls.push(p);
+        if (p.purpose === 'discussion') {
+          discCount[p.member.memberKey] = (discCount[p.member.memberKey] ?? 0) + 1;
+          assert.ok(p.prompt.includes('严禁'), 'discussion prompt must strictly forbid deliverable production');
+          if (discCount[p.member.memberKey] === 1) {
+            return { taskRunId: null, status: 'succeeded', summary: p.member.memberKey === 'm_writer' ? '方案A：固定时间步 + 7-bag' : '方案B：事件驱动 + 标准SRS，担心输入缓冲' };
+          }
+          assert.ok(p.prompt.includes('方案A：固定时间步') && p.prompt.includes('方案B：事件驱动'), 'round 2 receives all members previous-round views');
+          assert.ok(p.prompt.includes('旋转踢墙方案需统一'), 'round 2 receives coordinator openIssues');
+          return { taskRunId: null, status: 'succeeded', summary: '我赞同固定时间步；补充输入缓冲与 SRS 踢墙，主张二者结合；无剩余分歧' };
+        }
+        if (p.purpose === 'consensus') {
+          consensusCalls += 1;
+          return {
+            taskRunId: null,
+            status: 'succeeded',
+            summary: consensusCalls === 1
+              ? '{"consensusReached":false,"openIssues":"旋转踢墙方案需统一","convergedPlan":"固定时间步"}'
+              : '{"consensusReached":true,"openIssues":"","convergedPlan":"固定时间步 + 标准 SRS + 7-bag 随机"}',
+          };
+        }
+        if (p.purpose === 'plan') {
+          return { taskRunId: null, status: 'succeeded', summary: '{"action":"direct","directReply":"定稿方案：固定时间步 + 标准 SRS + 7-bag（共识版）","assignments":[]}' };
+        }
+        if (p.purpose === 'execute') executeCalls += 1;
+        return { taskRunId: 'run_unexpected', status: 'succeeded', summary: 'unexpected execute' };
+      },
+    });
+    const turn = store.createGroupTurn({ threadId: 'gth_a', prompt: '分析如何设计一个好的俄罗斯方块游戏', mentionMemberIds: [], mode: 'all_discuss' });
+    await orch.runTurn(turn.turnId, { targetId: 'team_t', discussionRounds: 2 });
+
+    assert.equal(discCount['m_writer'], 2);
+    assert.equal(discCount['m_rev'], 2);
+    assert.equal(consensusCalls, 2);
+    assert.equal(executeCalls, 0, 'pure design discussion must never execute deliverable tasks');
+    assert.equal(calls[0]!.purpose, 'discussion');
+
+    const msgs = store.listChatMessages('gth_a', { limit: 50 }).filter((m) => m.senderRole === 'assistant');
+    const r1 = msgs.filter((m) => m.metadata['discussRound'] === 1);
+    const r2 = msgs.filter((m) => m.metadata['discussRound'] === 2);
+    assert.equal(r1.length, 2);
+    assert.equal(r1.every((m) => m.metadata['stage'] === 'reply'), true);
+    assert.equal(r2.length, 2);
+    assert.equal(r2.every((m) => m.metadata['stage'] === 'discuss'), true);
+    const summary = msgs.find((m) => m.metadata['stage'] === 'summary')!;
+    assert.equal(summary.content, '定稿方案：固定时间步 + 标准 SRS + 7-bag（共识版）');
+    assert.equal(summary.metadata['consensusReached'], true);
+    assert.equal(summary.metadata['discussionRoundsCompleted'], 2);
+    assert.equal(store.getGroupTurn(turn.turnId)!.status, 'succeeded');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('all_discuss round 1 proposal always leads to round 2 mutual review; early consensus after round 2 skips round 3', async () => {
+  const { store, cleanup } = await setupStore();
+  try {
+    let discussionCalls = 0;
+    let consensusCalls = 0;
+    const orch = new GroupChatOrchestrator({
+      stateStore: store,
+      runMember: async (p) => {
+        if (p.purpose === 'discussion') {
+          discussionCalls += 1;
+          return { taskRunId: null, status: 'succeeded', summary: '观点收敛' };
+        }
+        if (p.purpose === 'consensus') {
+          consensusCalls += 1;
+          return { taskRunId: null, status: 'succeeded', summary: '{"consensusReached":true,"openIssues":"","convergedPlan":"一致方案"}' };
+        }
+        if (p.purpose === 'plan') {
+          return { taskRunId: null, status: 'succeeded', summary: '{"action":"direct","directReply":"快速共识定稿","assignments":[]}' };
+        }
+        return { taskRunId: null, status: 'succeeded', summary: 'unexpected' };
+      },
+    });
+    const turn = store.createGroupTurn({ threadId: 'gth_a', prompt: '方案确认', mentionMemberIds: [], mode: 'all_discuss' });
+    await orch.runTurn(turn.turnId, { targetId: 'team_t', discussionRounds: 3 });
+    assert.equal(discussionCalls, 4, '2 members × (proposal + mutual review) run before round-2 consensus check can stop');
+    assert.equal(consensusCalls, 2, 'consensus check runs each round but only stops early once mutual review (round >= 2) happened');
+    const summary = store.listChatMessages('gth_a', { limit: 50 }).find((m) => m.metadata['stage'] === 'summary')!;
+    assert.equal(summary.metadata['discussionRoundsCompleted'], 2);
+    assert.equal(summary.metadata['consensusReached'], true);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('all_discuss tolerates unescaped inner quotes in model directReply JSON without leaking raw JSON', async () => {
+  const { store, cleanup } = await setupStore();
+  try {
+    const malformed = '{"action":"direct","directReply":"# 定稿\\n\\n新手玩的是"消行"，高手玩的是"叠塔"。\\n\\n共识：**固定时间步**。","assignments":[]}';
+    const orch = new GroupChatOrchestrator({
+      stateStore: store,
+      runMember: async (p) => {
+        if (p.purpose === 'discussion') return { taskRunId: null, status: 'succeeded', summary: '提案' };
+        if (p.purpose === 'plan') return { taskRunId: null, status: 'succeeded', summary: malformed };
+        return { taskRunId: null, status: 'succeeded', summary: 'x' };
+      },
+    });
+    const turn = store.createGroupTurn({ threadId: 'gth_a', prompt: '方案讨论', mentionMemberIds: [], mode: 'all_discuss' });
+    await orch.runTurn(turn.turnId, { targetId: 'team_t', discussionRounds: 1 });
+    const summary = store.listChatMessages('gth_a', { limit: 50 }).find((m) => m.metadata['stage'] === 'summary')!;
+    assert.ok(!summary.content.startsWith('{"action"'), 'summary must not leak raw JSON');
+    assert.ok(summary.content.includes('新手玩的是"消行"'), 'inner quotes preserved');
+    assert.ok(summary.content.includes('\n\n'), 'escaped newlines decoded to real newlines');
+
+    // Omitted trailing assignments field entirely (model closed with just "...")
+    const truncatedTail = '{"action":"direct","directReply":"# 标题\\n正文里的"引号"保留"}';
+    const orch2 = new GroupChatOrchestrator({
+      stateStore: store,
+      runMember: async (p) => {
+        if (p.purpose === 'discussion') return { taskRunId: null, status: 'succeeded', summary: '提案' };
+        if (p.purpose === 'plan') return { taskRunId: null, status: 'succeeded', summary: truncatedTail };
+        return { taskRunId: null, status: 'succeeded', summary: 'x' };
+      },
+    });
+    const turn2 = store.createGroupTurn({ threadId: 'gth_a', prompt: '方案讨论2', mentionMemberIds: [], mode: 'all_discuss' });
+    await orch2.runTurn(turn2.turnId, { targetId: 'team_t', discussionRounds: 1 });
+    const summaries2 = store.listChatMessages('gth_a', { limit: 50 }).filter((m) => m.metadata['stage'] === 'summary');
+    const s2 = summaries2[summaries2.length - 1]!;
+    assert.ok(s2.content.startsWith('# 标题'), `must extract clean directReply when assignments omitted, got: ${s2.content.slice(0, 30)}`);
+    assert.ok(s2.content.includes('正文里的"引号"保留'));
+  } finally {
+    await cleanup();
+  }
+});
+
+test('all_discuss deliverables only execute AFTER discussion via plan-confirmed assignments', async () => {
+  const { store, cleanup } = await setupStore();
+  try {
+    const order: string[] = [];
+    const orch = new GroupChatOrchestrator({
+      stateStore: store,
+      runMember: async (p) => {
+        order.push(`${p.purpose}:${p.member.memberKey}`);
+        if (p.purpose === 'discussion') {
+          assert.ok(!p.prompt.includes('已确认定稿执行'), 'discussion round stays in discussion mode');
+          return { taskRunId: null, status: 'succeeded', summary: '定稿思路：单文件 Canvas 与固定时间步' };
+        }
+        if (p.purpose === 'plan') {
+          return {
+            taskRunId: null,
+            status: 'succeeded',
+            summary: '{"action":"delegate","directReply":"方案已定稿，开始交付","assignments":[{"memberKey":"m_writer","subTask":"按定稿方案实现 demo.html","expectedDeliverable":"demo.html 可运行","dependsOn":[]}]}',
+          };
+        }
+        if (p.purpose === 'execute') {
+          assert.ok(p.prompt.includes('按定稿方案实现 demo.html'));
+          assert.ok(p.prompt.includes('定稿方案') || p.prompt.includes('固定时间步'), 'executor receives confirmed plan context');
+          return { taskRunId: 'run_deliver_1', status: 'succeeded', summary: '已生成 demo.html', files: [{ name: 'demo.html', source: 'workspace', runId: 'run_deliver_1', relativePath: 'demo.html', downloadUrl: '/api/tasks/run_deliver_1/workspace-file/download?path=demo.html' }] };
+        }
+        if (p.purpose === 'summary') {
+          return { taskRunId: null, status: 'succeeded', summary: '交付完成：demo.html（基于讨论定稿）' };
+        }
+        throw new Error(`unexpected purpose ${p.purpose}`);
+      },
+    });
+    const turn = store.createGroupTurn({ threadId: 'gth_a', prompt: '做一个 HTML 演示', mentionMemberIds: [], mode: 'all_discuss' });
+    await orch.runTurn(turn.turnId, { targetId: 'team_t', discussionRounds: 1 });
+
+    const firstExecIdx = order.findIndex((x) => x.startsWith('execute:'));
+    const lastDiscIdx = order.map((x, i) => [x, i] as const).filter(([x]) => x.startsWith('discussion:')).map(([, i]) => i).pop()!;
+    assert.ok(firstExecIdx > lastDiscIdx, 'execute tasks only run after all discussion rounds complete');
+    const msgs = store.listChatMessages('gth_a', { limit: 50 }).filter((m) => m.senderRole === 'assistant');
+    const summary = msgs.find((m) => m.metadata['stage'] === 'summary')!;
+    assert.equal(summary.content, '交付完成：demo.html（基于讨论定稿）');
+    const summaryFiles = (summary.metadata['files'] as Array<{ name: string }> | undefined) ?? [];
+    assert.ok(summaryFiles.some((f) => f.name === 'demo.html'), 'deliverable files surfaced on final summary');
+    assert.equal(store.getGroupTurn(turn.turnId)!.status, 'succeeded');
+  } finally {
+    await cleanup();
+  }
+});

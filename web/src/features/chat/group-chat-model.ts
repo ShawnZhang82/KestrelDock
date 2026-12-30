@@ -25,6 +25,8 @@ export interface GroupTurnView {
 export interface GroupConfigView {
   members: GroupMemberView[];
   policy: GroupResponsePolicyValue;
+  discussionRounds?: number;
+  activeArtifact?: { path: string; version: number; stage: string } | null;
   activeTurn?: GroupTurnView | null;
   latestTurn?: GroupTurnView | null;
 }
@@ -43,8 +45,16 @@ export function groupPolicyLabel(policy: string | undefined, zh: boolean): strin
   return '智能主持（调度自动分流）';
 }
 
-export function groupStageBadgeLabel(stage: string | undefined, speakerKind: string | undefined, zh: boolean): string | null {
+export function groupStageBadgeLabel(stage: string | undefined, speakerKind: string | undefined, zh: boolean, discussRound?: unknown): string | null {
   const s = stage ?? '';
+  if ((s === 'reply' || s === 'discuss') && speakerKind === 'member') {
+    const r = typeof discussRound === 'number' && Number.isFinite(discussRound) ? discussRound : undefined;
+    if (s === 'discuss' || (r !== undefined && r >= 1)) {
+      const roundNum = r !== undefined && r >= 1 ? r : 2;
+      if (zh) return roundNum === 1 ? '第 1 轮提案' : `第 ${roundNum} 轮互评`;
+      return roundNum === 1 ? 'Round 1 proposal' : `Round ${roundNum} review`;
+    }
+  }
   if (s === 'plan') return zh ? '调度分派' : 'Dispatch';
   if (s === 'review') return zh ? '验收结果' : 'Review';
   if (s === 'rework') return zh ? '返工修订' : 'Rework';
@@ -57,6 +67,8 @@ export function groupTurnStageLabel(stage: string | undefined | null, zh: boolea
   const s = String(stage ?? '');
   if (zh) {
     if (s === 'planning') return '规划分工中';
+    if (s === 'discussing') return '多轮讨论中';
+    if (s === 'consensus_checking') return '共识确认中';
     if (s === 'executing') return '成员执行中';
     if (s === 'reviewing') return '调度验收中';
     if (s === 'rework') return '返工修订中';
@@ -66,6 +78,8 @@ export function groupTurnStageLabel(stage: string | undefined | null, zh: boolea
     return '执行中';
   }
   if (s === 'planning') return 'Planning';
+  if (s === 'discussing') return 'Discussing';
+  if (s === 'consensus_checking') return 'Checking consensus';
   if (s === 'executing') return 'Executing';
   if (s === 'reviewing') return 'Reviewing';
   if (s === 'rework') return 'Reworking';

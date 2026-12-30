@@ -330,7 +330,7 @@ export function ConversationStage({
                     </div>
                   );
                 }
-                const groupBadge = metaObj['groupTurnId'] ? groupStageBadgeLabel(String(metaObj['stage'] ?? ''), String(metaObj['speakerKind'] ?? ''), lang === 'zh') : null;
+                const groupBadge = metaObj['groupTurnId'] ? groupStageBadgeLabel(String(metaObj['stage'] ?? ''), String(metaObj['speakerKind'] ?? ''), lang === 'zh', metaObj['discussRound']) : null;
                 const sender = m.role === 'user' ? null : resolveBubbleSenderDisplay({ senderLabel: m.senderLabel, targetId: m.targetId, metadata: metaObj }, agents);
                 const msgFiles: ChatFileAttachment[] = m.role === 'assistant' && Array.isArray(metaObj['files'])
                   ? (metaObj['files'] as ChatFileAttachment[]).filter((f) => f && typeof f.downloadUrl === 'string' && typeof f.name === 'string')

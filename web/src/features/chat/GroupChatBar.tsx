@@ -13,7 +13,7 @@ interface GroupChatBarProps {
   agents: AgentSummary[];
   openMembersNonce?: number;
   onNewTopic?: () => void;
-  onApplyConfig: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean }) => Promise<void>;
+  onApplyConfig: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean; discussionRounds?: number }) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
 }
@@ -48,6 +48,11 @@ export function GroupChatBar({
           <span class="agent-chat-topic-crumb" title={activeThreadTitle}>/ {activeThreadTitle}</span>
         )}
         {coordinator && <span class="status-chip accent" style={{ fontSize: '11px' }}>{zh ? '调度' : 'Lead'}: {coordinator.label}</span>}
+        {group.activeArtifact && (
+          <span class="status-chip ok" style={{ fontSize: '11px' }} data-group-active-artifact title={`当前活跃产出物（多轮增删改查基准）：${group.activeArtifact.path}`}>
+            {zh ? '产出物' : 'Artifact'}: {group.activeArtifact.path.split('/').pop()} · v{group.activeArtifact.version}
+          </span>
+        )}
         <select
           class="compact-select"
           data-group-policy-quick
@@ -64,6 +69,22 @@ export function GroupChatBar({
             <option key={p} value={p}>{groupPolicyLabel(p, zh)}</option>
           ))}
         </select>
+        {group.policy === 'all_discuss' && (
+          <select
+            class="compact-select"
+            data-group-discussion-rounds-quick
+            title={zh ? '讨论轮数（先讨论方案后交付）' : 'Discussion rounds'}
+            value={group.discussionRounds ?? 2}
+            disabled={isRunning || busy}
+            onChange={async (e) => {
+              const n = Number((e.currentTarget as HTMLSelectElement).value);
+              setBusy(true);
+              try { await onApplyConfig(group.members, group.policy, { syncToTeam: false, discussionRounds: n }); } catch (err) { onNotify('err', err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
+            }}
+          >
+            {[1, 2, 3].map((n) => <option key={n} value={n}>{zh ? `讨论 ${n} 轮` : `${n} rounds`}</option>)}
+          </select>
+        )}
         <span style={{ marginLeft: 'auto', display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
           {isRunning && (
             <>
@@ -97,6 +118,7 @@ export function GroupChatBar({
           zh={zh}
           initialMembers={group.members}
           initialPolicy={group.policy}
+          initialDiscussionRounds={group.discussionRounds ?? 2}
           roleGroups={roleGroups}
           agents={agents}
           onClose={() => setModalOpen(false)}

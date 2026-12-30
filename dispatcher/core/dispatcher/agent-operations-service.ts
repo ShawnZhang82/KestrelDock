@@ -54,6 +54,7 @@ export interface AgentCatalogEntryView {
   description: string;
   nickname?: string;
   avatar?: string;
+  chat_pinned?: boolean;
   display_name?: string;
   name?: string;
   compatibility?: AgentRegistryEntry['compatibility'];
@@ -249,6 +250,7 @@ export class AgentOperationsService {
         description: agent.description,
         ...(agent.nickname ? { nickname: agent.nickname } : {}),
         ...(agent.avatar ? { avatar: agent.avatar } : {}),
+        chat_pinned: agent.chat_pinned !== false,
         display_name: agent.display_name || agent.name || agent.id,
         name: agent.display_name || agent.name || agent.id,
         compatibility: agent.compatibility,
@@ -603,6 +605,7 @@ export class AgentOperationsService {
         ...(d.network_scope ? { network_scope: d.network_scope } : {}),
         ...(d.data_policy ? { data_policy: d.data_policy } : {}),
         federation_exposure: d.federation_exposure ?? 'off',
+        chat_pinned: entry?.chat_pinned ?? true,
         ...(d.federation_allowed_callers ? { federation_allowed_callers: [...d.federation_allowed_callers] } : {}),
         ...(d.federation_max_concurrent !== undefined ? { federation_max_concurrent: d.federation_max_concurrent } : {}),
         ...(d.model_backend ? { model_backend: d.model_backend } : {}),

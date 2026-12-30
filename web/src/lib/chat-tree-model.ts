@@ -12,6 +12,7 @@ export interface AgentTreeNode {
   agent: AgentSummary;
   label: string;
   isSystem: boolean;
+  chatPinned: boolean;
   threads: ChatThreadSummary[];
   totalThreads: number;
   forceExpand: boolean;
@@ -30,6 +31,7 @@ export interface GroupTreeNode {
 
 export interface ChatTreeModel {
   agentNodes: AgentTreeNode[];
+  unpinnedAgentNodes: AgentTreeNode[];
   groupNodes: GroupTreeNode[];
   arenaThreads: ChatThreadSummary[];
   orphanThreads: ChatThreadSummary[];
@@ -110,6 +112,7 @@ export function buildChatTree(input: {
   };
 
   const agentNodes: AgentTreeNode[] = [];
+  const unpinnedAgentNodes: AgentTreeNode[] = [];
   const sortedAgents = [...dailyAgents].sort((a, b) => {
     const ra = systemRank(a.id);
     const rb = systemRank(b.id);
@@ -128,12 +131,14 @@ export function buildChatTree(input: {
     const selfMatch = !q || selfHaystack.includes(q);
     const matchedThreads = q ? all.filter((th) => matchesThreadQuery(th, q)) : all;
     if (q && !selfMatch && matchedThreads.length === 0) continue;
-    agentNodes.push({
+    const chatPinned = agent.chat_pinned !== false;
+    (chatPinned ? agentNodes : unpinnedAgentNodes).push({
       key: agentTreeKey(agent.id),
       id: agent.id,
       agent,
       label,
       isSystem: isSystemAssistantId(agent.id),
+      chatPinned,
       threads: q ? (selfMatch && matchedThreads.length === 0 ? all : matchedThreads) : all,
       totalThreads: all.length,
       forceExpand: Boolean(q && matchedThreads.length > 0),
@@ -168,7 +173,7 @@ export function buildChatTree(input: {
     });
   }
 
-  return { agentNodes, groupNodes, arenaThreads, orphanThreads };
+  return { agentNodes, unpinnedAgentNodes, groupNodes, arenaThreads, orphanThreads };
 }
 
 export function defaultExpandedTreeKeys(agents: readonly AgentSummary[]): Set<string> {

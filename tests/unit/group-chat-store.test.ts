@@ -85,3 +85,34 @@ test('group turn CRUD tracks active turn, mention ids and recovers only dead-own
     await cleanup();
   }
 });
+
+
+test('group discussionRounds defaults to 2, persists 1..3, validates bounds, and preserves policy', async () => {
+  const { store, cleanup } = await tempStore();
+  try {
+    store.replaceGroupMembers('gth_rounds', {
+      members: [{ memberKey: 'm1', agentId: 'a1', roleId: 'general/researcher', label: 'A' }],
+      policy: 'all_discuss',
+    });
+    assert.equal(store.getGroupConfig('gth_rounds').discussionRounds, 2, 'default discussionRounds is 2');
+    assert.equal(store.getDiscussionRounds('gth_rounds'), 2);
+
+    const saved = store.replaceGroupMembers('gth_rounds', {
+      members: [{ memberKey: 'm1', agentId: 'a1', roleId: 'general/researcher', label: 'A' }],
+      discussionRounds: 3,
+    });
+    assert.equal(saved.discussionRounds, 3);
+    assert.equal(saved.policy, 'all_discuss', 'updating rounds without policy preserves policy');
+
+    store.setDiscussionRounds('gth_rounds', 1, null);
+    assert.equal(store.getGroupConfig('gth_rounds').discussionRounds, 1);
+    assert.equal(store.getGroupConfig('gth_rounds').policy, 'all_discuss', 'setDiscussionRounds does not clobber policy');
+
+    assert.throws(() => store.setDiscussionRounds('gth_rounds', 0, null), /1.*3|between 1 and 3/i);
+    assert.throws(() => store.setDiscussionRounds('gth_rounds', 4, null), /1.*3|between 1 and 3/i);
+    assert.throws(() => store.setDiscussionRounds('gth_rounds', 1.5, null), /1.*3|between 1 and 3/i);
+    assert.equal(store.getDiscussionRounds('gth_rounds'), 1);
+  } finally {
+    await cleanup();
+  }
+});

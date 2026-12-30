@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatFileAttachment } from './chat-file-attachments.js';
+import { runArtifactAllDiscussTurn } from './group-artifact-flow.js';
 import type {
   AgentChatMessageRecord,
   GroupChatMemberRecord,
@@ -29,7 +30,7 @@ export interface ReviewVerdict {
   reworkHint: string;
 }
 
-export type GroupRunPurpose = 'plan' | 'review' | 'summary' | 'execute' | 'direct' | 'rework';
+export type GroupRunPurpose = 'plan' | 'review' | 'summary' | 'execute' | 'direct' | 'rework' | 'discussion' | 'consensus';
 
 export interface GroupRunMemberParams {
   member: GroupChatMemberRecord;
@@ -117,6 +118,57 @@ export function decideGroupRouting(input: {
   if (input.policy === 'all_discuss') return 'all_discuss';
   if (input.policy === 'coordinator_only') return 'coordinator_only';
   return 'host_plan';
+}
+
+function decodeJsonEscapes(raw: string): string {
+  return raw.replace(/\\(n|r|t|"|\\|\/)/g, (_m, c: string) => {
+    if (c === 'n') return '\n';
+    if (c === 'r') return '\r';
+    if (c === 't') return '\t';
+    return c;
+  });
+}
+
+export function extractLooseJsonStringField(text: string, key: string, nextKey?: string): string | null {
+  if (!text) return null;
+  const keyIdx = text.indexOf(`"${key}"`);
+  if (keyIdx < 0) return null;
+  const colonIdx = text.indexOf(':', keyIdx + key.length + 2);
+  if (colonIdx < 0) return null;
+  let startQuote = colonIdx + 1;
+  while (startQuote < text.length && /\s/.test(text[startQuote]!)) startQuote++;
+  if (text[startQuote] !== '"') return null;
+  let endQuote = -1;
+  if (nextKey) {
+    const re = new RegExp(`"${nextKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\s*:`, 'g');
+    re.lastIndex = startQuote + 1;
+    const m = re.exec(text);
+    if (m) endQuote = text.lastIndexOf('"', m.index - 1);
+  }
+  if (endQuote < 0) {
+    const lastBrace = text.lastIndexOf('}');
+    if (lastBrace > startQuote) endQuote = text.lastIndexOf('"', lastBrace);
+  }
+  if (endQuote <= startQuote) return null;
+  return decodeJsonEscapes(text.slice(startQuote + 1, endQuote)).trim();
+}
+
+export function parseConsensusCheckResult(text: string): { consensusReached: boolean; openIssues: string; convergedPlan: string } | null {
+  const direct = extractJsonObjectFromText(text);
+  if (direct && 'consensusReached' in direct) {
+    return {
+      consensusReached: direct['consensusReached'] === true || direct['consensusReached'] === 'true',
+      openIssues: typeof direct['openIssues'] === 'string' ? direct['openIssues'].trim() : '',
+      convergedPlan: typeof direct['convergedPlan'] === 'string' ? direct['convergedPlan'].trim() : '',
+    };
+  }
+  const m = /"consensusReached"\s*:\s*(true|false)/i.exec(text ?? '');
+  if (!m) return null;
+  return {
+    consensusReached: m[1]!.toLowerCase() === 'true',
+    openIssues: extractLooseJsonStringField(text, 'openIssues', 'convergedPlan') ?? '',
+    convergedPlan: extractLooseJsonStringField(text, 'convergedPlan') ?? '',
+  };
 }
 
 /**
@@ -217,6 +269,8 @@ export interface RunGroupTurnOptions {
   tenantId?: string | null;
   maxReworkRounds?: number;
   progressIntervalMs?: number;
+  discussionRounds?: number;
+  artifactWorkspaceDir?: string;
 }
 
 function memberTimeoutMsFallback(store: StateStore, _member: GroupChatMemberRecord, taskRunId: string): number {
@@ -482,7 +536,7 @@ export class GroupChatOrchestrator {
             onTaskDispatched: (taskRunId) => {
               trackedTaskId = taskRunId;
               turnActiveTasks.add(taskRunId);
-              if (purpose === 'execute' || purpose === 'rework' || purpose === 'direct') {
+              if (purpose === 'execute' || purpose === 'rework' || purpose === 'direct' || purpose === 'discussion') {
                 startLiveTracking(taskRunId, member.isCoordinator ? 'coordinator' : 'member');
               }
               if (this.isCancelled(turnId) && this.deps.cancelTask) {
@@ -594,57 +648,32 @@ export class GroupChatOrchestrator {
       }
 
       if (turn.mode === 'all_discuss') {
-        store.updateGroupTurn(turnId, { stage: 'executing' });
-        const discussMembers = members.length > 1 ? members.filter((m) => m.memberKey !== coordinator.memberKey) : members;
-        const discussStatuses: string[] = [];
-        const allDiscussChildRuns: Array<{ run_id: string; role: string; status: string; summary: string }> = [];
-        const allDiscussFiles: ChatFileAttachment[] = [];
-        for (const wave of chunkArray(discussMembers, 4)) {
-          if (this.isCancelled(turnId)) return;
-          await Promise.all(
-            wave.map(async (m) => {
-              const res = await run(m, this.memberPrompt(m, turn.prompt, ctxSummary, '## 说明\n请围绕话题结合你的职责视角给出专业方案与贡献（若用户明确要求 HTML/代码/文件等具体交付物，请直接产出并如实汇报文件路径），供全群讨论与整合。'), 'execute');
-              discussStatuses.push(res.status);
-              if (res.taskRunId) {
-                allDiscussChildRuns.push({ run_id: res.taskRunId, role: m.roleId, status: res.status, summary: res.summary.slice(0, 200) });
-              }
-              if (res.files) {
-                for (const f of res.files) {
-                  if (allDiscussFiles.length < 20 && !allDiscussFiles.some((x) => x.downloadUrl === f.downloadUrl)) allDiscussFiles.push(f);
-                }
-              }
-              if (this.isCancelled(turnId)) return;
-              reportRunBubble('member', m.label, m.memberKey, 'reply', res.summary, {
-                taskRunId: res.taskRunId,
-                status: res.status,
-              }, res);
-            }),
-          );
-        }
-        if (this.isCancelled(turnId)) return;
-        const recentMembers = store
-          .listChatMessages(turn.threadId, {
-            limit: 30,
-            ...(effectiveTenantId !== null ? { tenantId: effectiveTenantId } : {}),
-          })
-          .filter((m) => m.metadata?.['groupTurnId'] === turnId && m.metadata?.['stage'] === 'reply');
-        const contrib = recentMembers.map((m) => `### ${m.senderLabel}\n${m.content.slice(0, 2000)}`).join('\n\n');
-        store.updateGroupTurn(turnId, { stage: 'summarizing' });
-        const sumRes = await run(coordinator, `你是群聊协调者「${coordinator.label}」。请把以下群成员的讨论整合成一份清晰、不冗余的总结结论，指出共识与分歧。\n\n## 原始话题\n${turn.prompt}\n\n## 成员发言\n${contrib}\n\n只输出总结正文。`, 'summary');
-        if (this.isCancelled(turnId)) return;
-        bubble('coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
-          ...(sumRes.taskRunId ? { taskRunId: sumRes.taskRunId } : {}),
-          status: sumRes.status,
-          ...(allDiscussChildRuns.length > 0 ? { childRuns: allDiscussChildRuns } : {}),
-          ...(allDiscussFiles.length > 0 ? { files: allDiscussFiles } : {}),
+        await runArtifactAllDiscussTurn({
+          store,
+          threadId: turn.threadId,
+          turnId,
+          prompt: turn.prompt,
+          ctxSummary,
+          members,
+          memberByKey,
+          coordinator,
+          artifactWorkspaceDir: options.artifactWorkspaceDir ?? null,
+          maxDiscussionRounds: Math.min(3, Math.max(1, Math.round(options.discussionRounds ?? cfg.discussionRounds ?? 2))),
+          tenantId: effectiveTenantId,
+          isCancelled: () => this.isCancelled(turnId),
+          updateStage: (stage) => store.updateGroupTurn(turnId, { stage } as never),
+          run,
+          bubble: (speakerKind, label, memberKey, stage, content, extra) => bubble(speakerKind, label, memberKey, stage, content, extra ?? {}),
+          reportRunBubble,
+          finishTurn,
+          parsers: {
+            extractJson: extractJsonObjectFromText,
+            extractLooseString: extractLooseJsonStringField,
+            parsePlan: parsePlanAssignments,
+            topoBatches,
+            parseConsensus: parseConsensusCheckResult,
+          },
         });
-        const failedDiscuss = discussStatuses.filter((s) => s !== 'succeeded').length;
-        if (failedDiscuss > 0) {
-          bubble('system', '系统提示', null, 'error', `本轮讨论中有 ${failedDiscuss} 位成员执行未成功，详见上方发言。`);
-          finishTurn('failed', `${failedDiscuss} discussion member task(s) failed`);
-        } else {
-          finishTurn('succeeded');
-        }
         return;
       }
 

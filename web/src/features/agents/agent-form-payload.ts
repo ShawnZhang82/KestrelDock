@@ -20,6 +20,7 @@ export interface AgentFormSubmitValues {
   persona_overlay: string;
   nickname: string;
   avatar: string;
+  chat_pinned: boolean;
   skills: string[];
   tools: string[];
   tools_mode: 'inherit' | 'custom';
@@ -77,6 +78,7 @@ export function agentDetailToFormValues(
     persona_overlay: detail.persona_overlay ?? '',
     nickname: detail.nickname ?? '',
     avatar: detail.avatar ?? '',
+    chat_pinned: detail.chat_pinned !== false,
     skills: Array.isArray(detail.skills) ? [...detail.skills] : [],
     tools: Array.isArray(detail.tools) ? [...detail.tools] : [],
     tools_mode: Array.isArray(detail.tools) ? 'custom' : 'inherit',
@@ -144,6 +146,7 @@ export function basicValuesToUpsertBody(v: AgentFormSubmitValues, isEdit: boolea
     model_tier: v.model_tier || null,
     federation_exposure: v.federation_exposure ?? 'off',
     federation_max_concurrent: v.federation_max_concurrent !== '' && v.federation_max_concurrent !== undefined ? v.federation_max_concurrent : null,
+    chat_pinned: v.chat_pinned,
   };
   if (v.preferred_worker.trim()) body['preferred_worker'] = v.preferred_worker.trim();
   else if (isEdit) body['preferred_worker'] = '';
@@ -174,6 +177,7 @@ export function personaValuesToPatchBody(v: AgentFormSubmitValues): Record<strin
   const body: Record<string, unknown> = {
     nickname: v.nickname.trim() || null,
     avatar: v.avatar.trim() || null,
+    chat_pinned: v.chat_pinned,
     description: v.description.trim(),
     soul: v.soul.trim() ? v.soul.trim() : null,
     persona_overlay: v.persona_overlay.trim() ? v.persona_overlay.trim() : null,

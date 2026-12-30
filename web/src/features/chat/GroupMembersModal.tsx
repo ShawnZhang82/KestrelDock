@@ -8,16 +8,18 @@ interface GroupMembersModalProps {
   zh: boolean;
   initialMembers: GroupMemberView[];
   initialPolicy: GroupResponsePolicyValue;
+  initialDiscussionRounds?: number;
   roleGroups: RoleGroupSummary[];
   agents: AgentSummary[];
   onClose: () => void;
-  onSave: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean }) => Promise<void>;
+  onSave: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean; discussionRounds?: number }) => Promise<void>;
   onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
 }
 
-export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroups, agents, onClose, onSave, onNotify }: GroupMembersModalProps) {
+export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDiscussionRounds = 2, roleGroups, agents, onClose, onSave, onNotify }: GroupMembersModalProps) {
   const [members, setMembers] = useState<GroupMemberView[]>(() => initialMembers.map((m, i) => ({ ...m, sortOrder: i })));
   const [policy, setPolicy] = useState<GroupResponsePolicyValue>(initialPolicy);
+  const [discussionRounds, setDiscussionRounds] = useState<number>(initialDiscussionRounds);
   const [syncToTeam, setSyncToTeam] = useState(true);
   const availableAgents = useMemo(() => agents.filter((a) => a.effective_enabled !== false), [agents]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => availableAgents[0]?.id ?? '');
@@ -149,7 +151,7 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
     setBusy(true);
     setError(null);
     try {
-      await onSave(members.map((m, i) => ({ ...m, sortOrder: i })), policy, { syncToTeam });
+      await onSave(members.map((m, i) => ({ ...m, sortOrder: i })), policy, { syncToTeam, discussionRounds });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -239,6 +241,24 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, roleGroup
             </div>
           </label>
         </div>
+        {policy === 'all_discuss' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', fontSize: '12.5px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span>{zh ? '讨论轮数' : 'Discussion rounds'}</span>
+              <select
+                className="compact-select"
+                data-group-discussion-rounds
+                value={discussionRounds}
+                onChange={(e) => setDiscussionRounds(Number((e.currentTarget as HTMLSelectElement).value))}
+              >
+                {[1, 2, 3].map((n) => <option key={n} value={n}>{n} {zh ? '轮' : 'rounds'}</option>)}
+              </select>
+            </label>
+            <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+              {zh ? '先讨论方案不做交付物，达成共识或满轮后按需产出交付' : 'Discuss plan first, deliver after consensus or final round'}
+            </span>
+          </div>
+        )}
         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
           {zh
             ? '提示：智能主持会在无人被点名时自动判断直接回答还是分派成员；「执行节点」可将不同成员放到不同在线节点并行协作（仅当前群会话生效，远端仍按本机角色权限与策略执行）。'

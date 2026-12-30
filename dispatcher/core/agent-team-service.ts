@@ -10,7 +10,7 @@ import {
   scoreArenaOutcomeDeterministically,
   type InterrogateReport,
 } from './arena-governance.js';
-import { buildFederatedTaskFileAttachments, enrichChatMessageWithFiles } from './chat-file-attachments.js';
+import { buildFederatedTaskFileAttachments, enrichChatMessageWithFiles, type ChatFileAttachment } from './chat-file-attachments.js';
 import { parseFederatedRunId } from './node-federation.js';
 import type { ScheduledTaskView } from './agent-scheduler.js';
 import type {
@@ -40,6 +40,7 @@ import type {
   GroupChatTurnRecord,
   GroupResponsePolicy,
 } from './state-store.js';
+import { assertValidDiscussionRounds } from './store/team-repository.js';
 
 export interface GroupMemberInputItem {
   memberKey?: string;
@@ -69,6 +70,11 @@ export interface AgentTeamServiceDeps {
     runId: string,
     auditContext?: Partial<TaskAuditContext>,
   ) => Promise<ScheduledTaskView | null>;
+  verifyRemoteWorkspaceFile?: (params: {
+    nodeId: string;
+    remoteRunId: string;
+    path: string;
+  }) => Promise<{ ok: boolean; sizeBytes?: number }>;
   cancelTask?: (runId: string) => Promise<unknown> | unknown;
   /** Pure text-only model completion for coordination decisions/reviews/summaries — never spawns tool workers. */
   completeText?: (params: {
@@ -135,6 +141,7 @@ export interface AgentTeamServiceDeps {
     },
   ) => Promise<{ runId: string; workflowId: string; status: string }>;
   defaultWorkspace: () => string;
+  resolveArtifactWorkspaceDir?: (threadId: string) => string;
   memberPollTimeoutMs?: number;
   subagentProposalCallbacks?: {
     onParentTurnCompleted: (parentRunId: string, summary: string, originMessageId: number) => void;
@@ -199,11 +206,7 @@ export class AgentTeamService {
             ...(p.onTaskDispatched ? { onTaskDispatched: p.onTaskDispatched } : {}),
             ...(p.isCancelled ? { isCancelled: p.isCancelled } : {}),
           });
-          const files = parseFederatedRunId(task.run_id)
-            ? buildFederatedTaskFileAttachments({
-                runId: task.run_id, artifacts: task.artifacts ?? null, summary: task.summary ?? null, result: task.result ?? null,
-              })
-            : undefined;
+          const files = await this.buildRemoteMemberFiles(task);
           return {
             taskRunId: task.run_id,
             status: task.status,
@@ -213,19 +216,24 @@ export class AgentTeamService {
         }
         if (
           this.deps.completeText
-          && (p.purpose === 'plan' || p.purpose === 'review' || p.purpose === 'summary')
+          && (p.purpose === 'plan' || p.purpose === 'review' || p.purpose === 'summary' || p.purpose === 'discussion' || p.purpose === 'consensus')
         ) {
           if (p.isCancelled?.()) {
             return { taskRunId: null, status: 'cancelled', summary: 'Cancelled' };
           }
           const timeoutMs = Math.min(Math.max(this.memberPollTimeoutMs, 120_000), 600_000);
-          const text = await this.deps.completeText({
-            roleId: canonical.roleId,
-            agentId: canonical.agentId,
-            prompt: p.prompt,
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-          return { taskRunId: null, status: 'succeeded', summary: text.trim() };
+          try {
+            const text = await this.deps.completeText({
+              roleId: canonical.roleId,
+              agentId: canonical.agentId,
+              prompt: p.prompt,
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+            return { taskRunId: null, status: 'succeeded', summary: text.trim() };
+          } catch (err) {
+            if (p.purpose !== 'discussion' && p.purpose !== 'consensus') throw err;
+            if (p.isCancelled?.()) return { taskRunId: null, status: 'cancelled', summary: 'Cancelled' };
+          }
         }
         const { task } = await this.dispatchAndAwaitMember({
           roleId: canonical.roleId,
@@ -253,14 +261,7 @@ export class AgentTeamService {
             summary: task.summary || `成员任务超时未完成（原状态 ${task.status}），已清理仍在后台运行的执行进程。`,
           };
         }
-        const files = parseFederatedRunId(task.run_id)
-          ? buildFederatedTaskFileAttachments({
-              runId: task.run_id,
-              artifacts: task.artifacts ?? null,
-              summary: task.summary ?? null,
-              result: task.result ?? null,
-            })
-          : undefined;
+        const files = await this.buildRemoteMemberFiles(task);
         return { taskRunId: task.run_id, status: task.status, summary: extractSummaryFromTask(task), ...(files && files.length > 0 ? { files } : {}) };
       },
     });
@@ -271,6 +272,28 @@ export class AgentTeamService {
     } catch {
       // best-effort stale turn recovery
     }
+  }
+
+  private async buildRemoteMemberFiles(task: ScheduledTaskView): Promise<ChatFileAttachment[] | undefined> {
+    const fedRef = parseFederatedRunId(task.run_id);
+    if (!fedRef) return undefined;
+    const files = await buildFederatedTaskFileAttachments({
+      runId: task.run_id,
+      artifacts: task.artifacts ?? null,
+      summary: task.summary ?? null,
+      result: task.result ?? null,
+      ...(this.deps.verifyRemoteWorkspaceFile
+        ? {
+            verifyWorkspaceFile: (relPath: string) =>
+              this.deps.verifyRemoteWorkspaceFile!({
+                nodeId: fedRef.nodeId,
+                remoteRunId: fedRef.remoteRunId,
+                path: relPath,
+              }),
+          }
+        : {}),
+    });
+    return files.length > 0 ? files : undefined;
   }
 
   private resolveSpeakerMeta(
@@ -387,15 +410,19 @@ export class AgentTeamService {
 
   public saveGroupConfig(
     threadId: string,
-    input: { members?: GroupMemberInputItem[]; policy?: GroupResponsePolicy; syncToTeam?: boolean },
+    input: { members?: GroupMemberInputItem[]; policy?: GroupResponsePolicy; discussionRounds?: number; syncToTeam?: boolean },
     tenantId?: string,
   ) {
     this.assertThreadOwnedByTenant(threadId, tenantId);
+    if (input.discussionRounds !== undefined) assertValidDiscussionRounds(input.discussionRounds);
     const normalizedMembers = input.members ? this.normalizeGroupMemberInputs(input.members) : undefined;
     if (normalizedMembers) {
       this.deps.stateStore.replaceGroupMembers(threadId, { members: normalizedMembers, ...(input.policy ? { policy: input.policy } : {}), ...(tenantId !== undefined ? { tenantId } : {}) });
     } else if (input.policy) {
       this.deps.stateStore.setGroupPolicy(threadId, input.policy, tenantId ?? null);
+    }
+    if (input.discussionRounds !== undefined) {
+      this.deps.stateStore.setDiscussionRounds(threadId, input.discussionRounds, tenantId ?? null);
     }
     if (input.syncToTeam) {
       const th = this.deps.stateStore.getChatThread(threadId, tenantId);
@@ -452,6 +479,7 @@ export class AgentTeamService {
     mentionMemberIds?: string[];
     members?: GroupMemberInputItem[];
     policy?: GroupResponsePolicy;
+    discussionRounds?: number;
     targetNode?: string | null;
     workspace?: string;
     tenantId?: string;
@@ -484,6 +512,9 @@ export class AgentTeamService {
         this.ensureGroupFromTeam(threadId, teamId, input.tenantId);
       }
       if (input.policy) this.deps.stateStore.setGroupPolicy(threadId, input.policy, input.tenantId ?? null);
+    }
+    if (input.discussionRounds !== undefined) {
+      this.deps.stateStore.setDiscussionRounds(threadId, input.discussionRounds, input.tenantId ?? null);
     }
     const cfg = this.deps.stateStore.getGroupConfig(threadId);
     const memberKeys = new Set(cfg.members.map((m) => m.memberKey));
@@ -521,6 +552,14 @@ export class AgentTeamService {
         workspace: input.workspace,
         tenantId: input.tenantId ?? null,
         maxReworkRounds: 1,
+        discussionRounds: cfg.discussionRounds,
+        ...(input.workspace
+          ? { artifactWorkspaceDir: input.workspace }
+          : (() => {
+              const resolved = this.deps.resolveArtifactWorkspaceDir?.(threadId)
+                ?? (typeof this.deps.defaultWorkspace === 'function' ? this.deps.defaultWorkspace() : null);
+              return resolved ? { artifactWorkspaceDir: resolved } : {};
+            })()),
       })
       .catch(() => {});
     return { threadId, turnId: turn.turnId, status: 'running' };

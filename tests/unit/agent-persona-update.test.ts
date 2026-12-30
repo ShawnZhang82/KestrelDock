@@ -280,3 +280,79 @@ test('listAgentCatalogView (used by homepage refreshAll) includes nickname, avat
     fs.rmSync(ctx.tmp, { recursive: true, force: true });
   }
 });
+
+
+test('chat_pinned sidebar preference defaults true, soft-hides without tombstoning, and persists for system and custom agents', async () => {
+  const ctx = setup();
+  try {
+    assert.equal(ctx.registry.getAgent('general-assistant')?.chat_pinned, true);
+    assert.equal(ctx.registry.getAgent('ops-assistant')?.chat_pinned, true);
+    ctx.registry.upsertAgent({ id: 'pin_cust', role: 'general/researcher', chat_exposure: 'assistant', description: '自定义常驻测试' });
+    assert.equal(ctx.registry.getAgent('pin_cust')?.chat_pinned, true);
+
+    // System protected assistant can be unpinned from sidebar without tombstoning or losing delete protection.
+    const sysRes = await ctx.callRoute('PATCH', '/api/agents/ops-assistant/persona', { chat_pinned: false });
+    assert.equal(sysRes.status, 200, JSON.stringify(sysRes.json));
+    assert.equal(sysRes.json.agent.chat_pinned, false);
+    assert.ok(ctx.registry.getAgent('ops-assistant'));
+    assert.equal(ctx.registry.getAgent('ops-assistant')?.chat_pinned, false);
+    assert.ok(!ctx.registry.getTombstonedAgentIds().includes('ops-assistant'));
+    assert.equal(ctx.registry.getAgent('ops-assistant')?.has_local_override, false);
+
+    // Fresh registry instance reloads persisted overlay.
+    const reloaded = new AgentRegistry(ctx.roles, ctx.agentPath, {
+      overlaysPath: ctx.overlaysPath,
+      validateMcpBindings: () => {},
+    });
+    assert.equal(reloaded.getAgent('ops-assistant')?.chat_pinned, false);
+
+    // Custom local_registry agent via PATCH with only chat_pinned.
+    const custRes = await ctx.callRoute('PATCH', '/api/agents/pin_cust/persona', { chat_pinned: false });
+    assert.equal(custRes.status, 200, JSON.stringify(custRes.json));
+    assert.equal(custRes.json.agent.chat_pinned, false);
+    assert.equal(ctx.registry.getAgent('pin_cust')?.chat_pinned, false);
+    const overlaysText = fs.readFileSync(ctx.overlaysPath, 'utf8');
+    assert.ok(overlaysText.includes('pin_cust'));
+    const agentsText = fs.readFileSync(ctx.agentPath, 'utf8');
+    assert.ok(!agentsText.includes('chat_pinned'), 'agents.yaml must not store chat_pinned');
+
+    // PUT upsert path for system and custom agents.
+    const putSys = await ctx.callRoute('PUT', '/api/agents/general-assistant', {
+      role: '',
+      nickname: '旺财',
+      chat_pinned: false,
+    });
+    assert.equal(putSys.status, 200, JSON.stringify(putSys.json));
+    assert.equal(ctx.registry.getAgent('general-assistant')?.chat_pinned, false);
+
+    const putCust = await ctx.callRoute('PUT', '/api/agents/pin_cust', {
+      role: 'general/researcher',
+      description: '自定义常驻测试',
+      chat_exposure: 'assistant',
+      chat_pinned: true,
+    });
+    assert.equal(putCust.status, 200, JSON.stringify(putCust.json));
+    assert.equal(ctx.registry.getAgent('pin_cust')?.chat_pinned, true);
+
+    // Catalog view used by homepage refreshAll exposes chat_pinned.
+    const svc = Object.create(AgentOperationsService.prototype) as AgentOperationsService;
+    const rec = svc as unknown as Record<string, unknown>;
+    rec['agentRegistry'] = ctx.registry;
+    rec['getRegistry'] = () => ctx.roles;
+    rec['config'] = { capabilityBindings: {} };
+    rec['getAgentCapabilityProfile'] = async () => null;
+    const catalog = await svc.listAgentCatalogView();
+    assert.equal(catalog.find((c) => c.id === 'ops-assistant')?.chat_pinned, false);
+    assert.equal(catalog.find((c) => c.id === 'general-assistant')?.chat_pinned, false);
+    assert.equal(catalog.find((c) => c.id === 'pin_cust')?.chat_pinned, true);
+
+    // Restore true via PATCH and verify original delete protection untouched.
+    const restoreSys = await ctx.callRoute('PATCH', '/api/agents/ops-assistant/persona', { chat_pinned: true });
+    assert.equal(restoreSys.status, 200);
+    assert.equal(ctx.registry.getAgent('ops-assistant')?.chat_pinned, true);
+    assert.throws(() => ctx.registry.deleteAgent('general-assistant'), /cannot be deleted/);
+    assert.throws(() => ctx.registry.upsertAgentOverlay('ops-assistant', { hidden: true }), /cannot be deleted or hidden/);
+  } finally {
+    fs.rmSync(ctx.tmp, { recursive: true, force: true });
+  }
+});

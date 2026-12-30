@@ -64,5 +64,5 @@ export function defaultAvatarForAgent(id: string): string {
 
 export function hasRuntimeOverlayFields(ov: Record<string, unknown> | undefined): boolean {
   if (!ov) return false;
-  return Object.keys(ov).some((k) => k !== 'hidden' && k !== 'nickname' && k !== 'avatar');
+  return Object.keys(ov).some((k) => k !== 'hidden' && k !== 'nickname' && k !== 'avatar' && k !== 'chat_pinned');
 }

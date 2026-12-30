@@ -202,6 +202,12 @@ function normalizeCoordinationMode(val: unknown): TeamCoordinationMode {
   return 'collaborative';
 }
 
+export function assertValidDiscussionRounds(value: unknown): void {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 3) {
+    throw new Error('discussion_rounds must be an integer between 1 and 3');
+  }
+}
+
 function normalizeGroupPolicy(val: unknown): GroupResponsePolicy {
   return val === 'all_discuss' || val === 'coordinator_only' ? val : 'smart_host';
 }
@@ -664,8 +670,93 @@ export class TeamRepository {
 
   // ---- Group Chat Members & Turns ----
 
-  public getGroupConfig(threadId: string): { members: GroupChatMemberRecord[]; policy: GroupResponsePolicy } {
-    return { members: this.listGroupMembers(threadId), policy: this.getGroupPolicy(threadId) };
+  public getGroupConfig(threadId: string): {
+    members: GroupChatMemberRecord[];
+    policy: GroupResponsePolicy;
+    discussionRounds: number;
+    activeArtifact: { path: string; version: number; stage: 'discussion' | 'delivery' } | null;
+  } {
+    const art = this.getThreadArtifact(threadId);
+    return {
+      members: this.listGroupMembers(threadId),
+      policy: this.getGroupPolicy(threadId),
+      discussionRounds: this.getDiscussionRounds(threadId),
+      activeArtifact: art ? { path: art.path, version: art.version, stage: art.stage } : null,
+    };
+  }
+
+  public getThreadArtifact(threadId: string): {
+    path: string;
+    version: number;
+    stage: 'discussion' | 'delivery';
+    workspaceDir: string;
+  } | null {
+    const meta = this.readThreadMetaRow(threadId);
+    if (!meta) return null;
+    const p = typeof meta['active_artifact_path'] === 'string' ? meta['active_artifact_path'].trim() : '';
+    const ws = typeof meta['active_artifact_workspace'] === 'string' ? meta['active_artifact_workspace'].trim() : '';
+    if (!p || !ws) return null;
+    const rawVer = meta['active_artifact_version'];
+    const version = typeof rawVer === 'number' && Number.isInteger(rawVer) && rawVer >= 1 ? rawVer : 1;
+    const stage: 'discussion' | 'delivery' = meta['artifact_stage'] === 'delivery' ? 'delivery' : 'discussion';
+    return { path: p, version, stage, workspaceDir: ws };
+  }
+
+  public setThreadArtifact(
+    threadId: string,
+    info: { path: string; version: number; stage: 'discussion' | 'delivery'; workspaceDir: string } | null,
+    tenantId?: string | null,
+  ): void {
+    const now = new Date().toISOString();
+    if (!info) {
+      this.db
+        .prepare(
+          `UPDATE agent_chat_thread_meta
+           SET active_artifact_path = NULL, active_artifact_version = NULL, artifact_stage = NULL, active_artifact_workspace = NULL, updated_at = ?
+           WHERE thread_id = ?`,
+        )
+        .run(now, threadId);
+      return;
+    }
+    if (!info.path || !info.workspaceDir || !Number.isInteger(info.version) || info.version < 1) {
+      throw new Error('Invalid thread artifact metadata');
+    }
+    const meta = this.readThreadMetaRow(threadId);
+    const tenant = tenantId !== undefined ? tenantId : (typeof meta?.['tenant_id'] === 'string' ? meta['tenant_id'] : null);
+    this.db
+      .prepare(
+        `INSERT INTO agent_chat_thread_meta
+           (thread_id, tenant_id, active_artifact_path, active_artifact_version, artifact_stage, active_artifact_workspace, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           active_artifact_path = excluded.active_artifact_path,
+           active_artifact_version = excluded.active_artifact_version,
+           artifact_stage = excluded.artifact_stage,
+           active_artifact_workspace = excluded.active_artifact_workspace,
+           updated_at = excluded.updated_at`,
+      )
+      .run(threadId, tenant, info.path, info.version, info.stage, info.workspaceDir, now, now);
+  }
+
+  public getDiscussionRounds(threadId: string): number {
+    const row = this.db.prepare('SELECT discussion_rounds FROM agent_chat_thread_meta WHERE thread_id = ?').get(threadId) as { discussion_rounds?: unknown } | undefined;
+    const raw = row?.discussion_rounds;
+    return typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 3 ? raw : 2;
+  }
+
+  public setDiscussionRounds(threadId: string, rounds: number, tenantId?: string | null): number {
+    assertValidDiscussionRounds(rounds);
+    const now = new Date().toISOString();
+    const meta = this.readThreadMetaRow(threadId);
+    const tenant = tenantId !== undefined ? tenantId : (typeof meta?.['tenant_id'] === 'string' ? meta['tenant_id'] : null);
+    this.db
+      .prepare(
+        `INSERT INTO agent_chat_thread_meta (thread_id, tenant_id, discussion_rounds, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET discussion_rounds = excluded.discussion_rounds, updated_at = excluded.updated_at`,
+      )
+      .run(threadId, tenant, rounds, now, now);
+    return rounds;
   }
 
   public getGroupPolicy(threadId: string): GroupResponsePolicy {
@@ -729,9 +820,11 @@ export class TeamRepository {
         isCoordinator?: boolean;
       }>;
       policy?: GroupResponsePolicy;
+      discussionRounds?: number;
       tenantId?: string | null;
     },
-  ): { members: GroupChatMemberRecord[]; policy: GroupResponsePolicy } {
+  ): { members: GroupChatMemberRecord[]; policy: GroupResponsePolicy; discussionRounds: number; activeArtifact: { path: string; version: number; stage: 'discussion' | 'delivery' } | null } {
+    if (input.discussionRounds !== undefined) assertValidDiscussionRounds(input.discussionRounds);
     if (!Array.isArray(input.members) || input.members.length < 1) {
       throw new Error('Group chat requires at least 1 member');
     }
@@ -781,6 +874,7 @@ export class TeamRepository {
       throw err;
     }
     if (input.policy) this.setGroupPolicy(threadId, input.policy, input.tenantId ?? null);
+    if (input.discussionRounds !== undefined) this.setDiscussionRounds(threadId, input.discussionRounds, input.tenantId ?? null);
     return this.getGroupConfig(threadId);
   }
 

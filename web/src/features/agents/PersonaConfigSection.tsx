@@ -22,6 +22,7 @@ interface PersonaConfigSectionProps {
     id: string;
     nickname: string;
     avatar: string;
+    chat_pinned: boolean;
     description: string;
     soul: string;
     persona_overlay: string;
@@ -198,6 +199,23 @@ export function PersonaConfigSection({
             />
           </label>
         </div>
+        <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginTop: '10px', cursor: 'pointer' }} data-field="chat-pinned-row">
+          <input
+            type="checkbox"
+            checked={v.chat_pinned}
+            data-field="chat-pinned"
+            style={{ marginTop: '3px' }}
+            onChange={(e) => patch({ chat_pinned: (e.currentTarget as HTMLInputElement).checked })}
+          />
+          <span style={{ fontSize: '12.5px' }}>
+            <strong>{zh ? '常驻对话框' : 'Pin to chat sidebar'}</strong>
+            <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
+              {zh
+                ? '勾选后固定在首页左侧助手列表；取消勾选后收起到侧边栏底部「已隐藏/非常驻助手」分组，不影响群聊与任务调用。'
+                : 'Pinned assistants stay in the chat sidebar; unpinned ones move to the collapsed section without affecting chats or tasks.'}
+            </span>
+          </span>
+        </label>
       </section>
 
       <div class="field-group">

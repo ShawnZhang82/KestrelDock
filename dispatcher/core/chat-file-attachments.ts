@@ -331,12 +331,13 @@ export function getWorkspaceFileResponseHeaders(fileName: string, inline: boolea
 }
 
 
-export function buildFederatedTaskFileAttachments(view: {
+export async function buildFederatedTaskFileAttachments(view: {
   runId: string;
   artifacts?: Array<{ name: string; sizeBytes?: number; mimeType?: string }> | null;
   summary?: string | null;
   result?: Record<string, unknown> | null;
-}): ChatFileAttachment[] {
+  verifyWorkspaceFile?: (relativePath: string) => Promise<{ ok: boolean; sizeBytes?: number }>;
+}): Promise<ChatFileAttachment[]> {
   const out: ChatFileAttachment[] = [];
   const seenUrls = new Set<string>();
   const runEnc = encodeURIComponent(view.runId);
@@ -359,45 +360,83 @@ export function buildFederatedTaskFileAttachments(view: {
     });
   }
 
+  const structured: string[] = [];
+  const textCandidates = new Set<string>();
   const texts: string[] = [];
   if (typeof view.summary === 'string' && view.summary) texts.push(view.summary);
   const r = view.result;
   if (r && typeof r === 'object') {
+    const stats = r['stats'] && typeof r['stats'] === 'object' ? (r['stats'] as Record<string, unknown>) : null;
+    if (typeof stats?.['path'] === 'string' && stats['path']) structured.push(stats['path']);
+    if (typeof r['path'] === 'string' && r['path'] && r['ok'] !== false) structured.push(r['path']);
+    for (const key of ['files', 'written', 'output_files']) {
+      const arr = r[key];
+      if (Array.isArray(arr)) {
+        for (const v of arr.slice(0, 10)) if (typeof v === 'string' && v.trim()) structured.push(v.trim());
+      }
+    }
     for (const k of ['summary', 'answer', 'response', 'report', 'text', 'conclusion']) {
       const v = r[k];
       if (typeof v === 'string' && v.trim()) texts.push(v);
     }
   }
-  const candidateRelPaths = new Set<string>();
   for (const text of texts) {
-    for (const m of text.matchAll(/`([^`\n]{1,200})`/g)) if (m[1]) candidateRelPaths.add(m[1].trim());
+    for (const m of text.matchAll(/`([^`\n]{1,200})`/g)) if (m[1]) textCandidates.add(m[1].trim());
     for (const m of text.matchAll(/[\w.-]+\.(?:html?|pdf|json|csv|txt|md|py|js|ts|css|sh|xlsx|docx|pptx|zip|png|jpe?g|webp)/gi)) {
-      if (m[0]) candidateRelPaths.add(m[0]);
+      if (m[0]) textCandidates.add(m[0]);
     }
   }
-  let addedWs = 0;
-  for (const raw of candidateRelPaths) {
-    if (addedWs >= 10) break;
-    if (!raw || raw.length > 200 || raw.includes('\0')) continue;
+
+  const verifier = view.verifyWorkspaceFile;
+  if (!verifier) return out;
+
+  const candidates: string[] = [];
+  const queued = new Set<string>();
+  for (const item of [...structured, ...textCandidates]) {
+    if (candidates.length >= 12) break;
+    const raw = item.trim();
+    if (!raw || raw.length > 200 || raw.includes('\0') || queued.has(raw)) continue;
     if (raw.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith('..')) continue;
     const segments = raw.split('/');
     if (segments.some((seg) => seg === '..' || seg === '.' || seg.length === 0)) continue;
     const baseName = path.basename(raw);
     if (!baseName || SKIP_ARTIFACT_NAMES.has(baseName)) continue;
     if (out.some((a) => a.name === baseName && a.source === 'artifact')) continue;
-    const baseUrl = `/api/tasks/${runEnc}/workspace-file/download?path=${encodeURIComponent(raw)}`;
-    if (seenUrls.has(baseUrl)) continue;
-    seenUrls.add(baseUrl);
-    const ext = path.extname(baseName).toLowerCase();
-    out.push({
-      name: baseName,
-      source: 'workspace',
-      runId: view.runId,
-      relativePath: raw,
-      downloadUrl: baseUrl,
-      ...(PREVIEWABLE_EXTS.has(ext) ? { previewUrl: `${baseUrl}&inline=1` } : {}),
-    });
-    addedWs += 1;
+    queued.add(raw);
+    candidates.push(raw);
+  }
+
+  let addedWs = 0;
+  const seenRelPaths = new Set<string>();
+  for (let i = 0; i < candidates.length && addedWs < 10; i += 4) {
+    const batch = candidates.slice(i, i + 4);
+    const checked = await Promise.all(batch.map(async (rel) => {
+      try {
+        return { rel, result: await verifier(rel) };
+      } catch {
+        return { rel, result: { ok: false as const } };
+      }
+    }));
+    for (const { rel, result } of checked) {
+      if (addedWs >= 10) break;
+      if (!result || !result.ok || seenRelPaths.has(rel)) continue;
+      seenRelPaths.add(rel);
+      const baseUrl = `/api/tasks/${runEnc}/workspace-file/download?path=${encodeURIComponent(rel)}`;
+      if (seenUrls.has(baseUrl)) continue;
+      seenUrls.add(baseUrl);
+      const baseName = path.basename(rel);
+      const ext = path.extname(baseName).toLowerCase();
+      out.push({
+        name: baseName,
+        ...(typeof result.sizeBytes === 'number' ? { sizeBytes: result.sizeBytes } : {}),
+        source: 'workspace',
+        runId: view.runId,
+        relativePath: rel,
+        downloadUrl: baseUrl,
+        ...(PREVIEWABLE_EXTS.has(ext) ? { previewUrl: `${baseUrl}&inline=1` } : {}),
+      });
+      addedWs += 1;
+    }
   }
   return out;
 }

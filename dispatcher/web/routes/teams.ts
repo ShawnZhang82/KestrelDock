@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { PolicyViolationError } from '../../core/policy.js';
+import { resolveSafeWorkspaceFileForDelivery, getWorkspaceFileResponseHeaders } from '../../core/chat-file-attachments.js';
 import { normalizeLimit, normalizeOffset } from '../../core/store/sqlite-helpers.js';
 import { ChatSyncError } from '../../core/chat-session-sync.js';
 import type {
@@ -371,6 +374,11 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     try {
       const mentionRaw = body['mention_member_ids'] ?? body['mentionMemberIds'];
       const mentionMemberIds = Array.isArray(mentionRaw) ? mentionRaw.map((x) => String(x)).filter(Boolean) : undefined;
+      const rawRounds = 'discussion_rounds' in body ? body['discussion_rounds'] : body['discussionRounds'];
+      if (rawRounds !== undefined && (typeof rawRounds !== 'number' || !Number.isInteger(rawRounds) || rawRounds < 1 || rawRounds > 3)) {
+        sendJson(res, 400, { error: { code: 'invalid_discussion_rounds', message: 'discussion_rounds must be an integer between 1 and 3' } });
+        return true;
+      }
       const rawPolicy = strField(body, 'policy');
       const groupPolicy = rawPolicy === 'smart_host' || rawPolicy === 'all_discuss' || rawPolicy === 'coordinator_only' ? rawPolicy : undefined;
       const rawMembers = Array.isArray(body['members']) ? body['members'] as Array<Record<string, unknown>> : undefined;
@@ -392,6 +400,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         ...(mentionMemberIds ? { mentionMemberIds } : {}),
         ...(members ? { members } : {}),
         ...(groupPolicy ? { policy: groupPolicy } : {}),
+        ...(rawRounds !== undefined ? { discussionRounds: rawRounds as number } : {}),
         targetNode: optStrOrNull(body, 'target_node', 'targetNode') ?? null,
         workspace: strField(body, 'workspace') ?? undefined,
         ...(tenantId !== undefined ? { tenantId } : {}),
@@ -406,6 +415,43 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       } else {
         sendJson(res, msg.includes('not found') ? 404 : 400, { error: { code: 'group_send_failed', message: msg } });
       }
+    }
+    return true;
+  }
+
+  const groupArtifactFileMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/artifact-file$/);
+  if (method === 'GET' && groupArtifactFileMatch?.[1]) {
+    const threadId = safeDecodePathSegment(groupArtifactFileMatch[1]);
+    try {
+      dispatcher.agentTeams.getGroupConfig(threadId, tenantId);
+    } catch (err) {
+      const code = err instanceof PolicyViolationError ? 403 : 400;
+      sendJson(res, code, { error: { code: 'artifact_forbidden', message: err instanceof Error ? err.message : String(err) } });
+      return true;
+    }
+    const art = dispatcher.stateStore.getThreadArtifact(threadId);
+    if (!art) {
+      sendJson(res, 404, { error: { code: 'artifact_not_found', message: 'No active artifact for this thread' } });
+      return true;
+    }
+    const relPath = url.searchParams.get('path') ?? '';
+    const allowedRel = relPath === art.path || (relPath.startsWith('versions/') && !relPath.includes('..'));
+    if (!allowedRel) {
+      sendJson(res, 400, { error: { code: 'invalid_artifact_path', message: 'Only canonical or versioned artifact files are downloadable here' } });
+      return true;
+    }
+    const resolved = resolveSafeWorkspaceFileForDelivery([art.workspaceDir], art.workspaceDir, relPath);
+    if (!resolved.ok) {
+      sendJson(res, resolved.code === 'not_found' ? 404 : 400, { error: { code: resolved.code, message: resolved.message } });
+      return true;
+    }
+    try {
+      const data = fs.readFileSync(resolved.absPath);
+      const headers = getWorkspaceFileResponseHeaders(path.basename(resolved.absPath), url.searchParams.get('inline') === '1');
+      res.writeHead(200, { ...headers, 'Content-Length': String(data.byteLength) });
+      res.end(data);
+    } catch {
+      sendJson(res, 404, { error: { code: 'not_found', message: 'Artifact file not found' } });
     }
     return true;
   }
@@ -439,6 +485,11 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         remoteAgentId: typeof m['remoteAgentId'] === 'string' ? m['remoteAgentId'] : (typeof m['remote_agent_id'] === 'string' ? m['remote_agent_id'] : null),
           isCoordinator: m['isCoordinator'] === true,
         })) : undefined;
+        const rawRounds = 'discussion_rounds' in body ? body['discussion_rounds'] : body['discussionRounds'];
+        if (rawRounds !== undefined && (typeof rawRounds !== 'number' || !Number.isInteger(rawRounds) || rawRounds < 1 || rawRounds > 3)) {
+          sendJson(res, 400, { error: { code: 'invalid_discussion_rounds', message: 'discussion_rounds must be an integer between 1 and 3' } });
+          return true;
+        }
         const rawPolicy = strField(body, 'policy');
         const policy = rawPolicy === 'smart_host' || rawPolicy === 'all_discuss' || rawPolicy === 'coordinator_only' ? rawPolicy : undefined;
         if ('policy' in body && !policy) {
@@ -449,6 +500,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         const group = dispatcher.agentTeams.saveGroupConfig(threadId, {
           ...(members ? { members } : {}),
           ...(policy ? { policy } : {}),
+          ...(rawRounds !== undefined ? { discussionRounds: rawRounds as number } : {}),
           ...(syncToTeam ? { syncToTeam: true } : {}),
         }, tenantId);
         sendJson(res, 200, { group });

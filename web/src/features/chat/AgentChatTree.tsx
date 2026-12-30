@@ -13,7 +13,7 @@ import { computeThreadMenuPosition, type ThreadMenuAction } from '../../lib/chat
 import { ThreadRowItem } from './ThreadRowItem';
 import { AgentAvatar } from '../../components/AgentAvatar';
 
-export type NodeMenuAction = 'new_thread' | 'edit' | 'memory' | 'delete';
+export type NodeMenuAction = 'new_thread' | 'edit' | 'memory' | 'delete' | 'toggle_pin';
 
 interface AgentChatTreeProps {
   zh: boolean;
@@ -41,6 +41,7 @@ interface FloatingNodeMenu {
   kind: 'agent' | 'group';
   id: string;
   isSystem?: boolean;
+  chatPinned?: boolean;
   anchor: DOMRect;
 }
 
@@ -69,6 +70,7 @@ export function AgentChatTree({
   const [menuPos, setMenuPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const menuRef = useRef<HTMLDivElement>(null);
   const [legacyOpen, setLegacyOpen] = useState(false);
+  const [unpinnedOpen, setUnpinnedOpen] = useState(false);
 
   useLayoutEffect(() => {
     if (!nodeMenu) return;
@@ -103,7 +105,7 @@ export function AgentChatTree({
     e.stopPropagation();
     const btn = e.currentTarget as HTMLElement;
     const anchor = btn.getBoundingClientRect();
-    setMenuPos(computeThreadMenuPosition(anchor, { width: 184, height: 136 }, { width: window.innerWidth, height: window.innerHeight }));
+    setMenuPos(computeThreadMenuPosition(anchor, { width: 184, height: payload.kind === 'agent' ? 180 : 136 }, { width: window.innerWidth, height: window.innerHeight }));
     setNodeMenu((prev) => (prev && prev.kind === payload.kind && prev.id === payload.id ? null : { ...payload, anchor }));
   }
 
@@ -171,6 +173,21 @@ export function AgentChatTree({
           </button>
           {!showArchived && (
             <div class="tree-node-actions">
+              {!node.chatPinned && (
+                <button
+                  type="button"
+                  class="tree-action-btn"
+                  style={{ width: 'auto', padding: '0 6px', fontSize: '11px' }}
+                  data-restore-pin={node.id}
+                  title={zh ? '恢复常驻到助手列表' : 'Restore to pinned assistants'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAgentMenuAction(node.id, 'toggle_pin');
+                  }}
+                >
+                  {zh ? '恢复' : 'Pin'}
+                </button>
+              )}
               <button
                 type="button"
                 class="tree-action-btn"
@@ -191,7 +208,7 @@ export function AgentChatTree({
                 aria-label={zh ? `管理 ${node.label}` : `Manage ${node.label}`}
                 title={zh ? 'Agent 选项' : 'Agent options'}
                 aria-haspopup="menu"
-                onClick={(e) => openNodeMenu(e as unknown as MouseEvent, { kind: 'agent', id: node.id, isSystem: node.isSystem })}
+                onClick={(e) => openNodeMenu(e as unknown as MouseEvent, { kind: 'agent', id: node.id, isSystem: node.isSystem, chatPinned: node.chatPinned })}
               >
                 ⋯
               </button>
@@ -295,14 +312,35 @@ export function AgentChatTree({
             </button>
           )}
         </div>
-        {tree.agentNodes.length === 0 ? (
+        {tree.agentNodes.length === 0 && tree.unpinnedAgentNodes.length === 0 ? (
           <div class="tree-empty-hint">
             {showArchived
               ? (zh ? '暂无已归档的助手会话' : 'No archived agent chats')
               : (zh ? '暂无匹配的助手' : 'No matching agents')}
           </div>
+        ) : tree.agentNodes.length === 0 ? (
+          <div class="tree-empty-hint">{zh ? '暂无常驻助手，可在下方展开恢复' : 'No pinned assistants; expand below to restore'}</div>
         ) : (
           tree.agentNodes.map(renderAgentNode)
+        )}
+        {!showArchived && tree.unpinnedAgentNodes.length > 0 && (
+          <div class="tree-unpinned-section" data-unpinned-agents-section style={{ marginTop: '4px' }}>
+            <button
+              type="button"
+              class="tree-legacy-toggle"
+              aria-expanded={unpinnedOpen}
+              data-toggle-unpinned-agents
+              onClick={() => setUnpinnedOpen((v) => !v)}
+            >
+              <span>{unpinnedOpen ? '▾' : '▸'} {zh ? '已隐藏/非常驻助手' : 'Hidden / Unpinned'}</span>
+              <span class="tree-node-count tabular">{tree.unpinnedAgentNodes.length}</span>
+            </button>
+            {unpinnedOpen && (
+              <div data-unpinned-agents-list>
+                {tree.unpinnedAgentNodes.map(renderAgentNode)}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -404,6 +442,22 @@ export function AgentChatTree({
             <span class="thread-menu-icon" aria-hidden="true">⚙</span>
             <span>{nodeMenu.kind === 'agent' ? (zh ? '配置 Agent' : 'Configure Agent') : (zh ? '群成员与策略' : 'Members & policy')}</span>
           </button>
+          {nodeMenu.kind === 'agent' && (
+            <button
+              type="button"
+              role="menuitem"
+              class="thread-menu-item"
+              data-agent-menu-toggle-pin
+              onClick={() => {
+                const m = nodeMenu;
+                setNodeMenu(null);
+                onAgentMenuAction(m.id, 'toggle_pin');
+              }}
+            >
+              <span class="thread-menu-icon" aria-hidden="true">{nodeMenu.chatPinned === false ? '📌' : '👁'}</span>
+              <span>{nodeMenu.chatPinned === false ? (zh ? '恢复常驻到侧边栏' : 'Pin to sidebar') : (zh ? '隐藏助手（取消常驻）' : 'Hide from sidebar')}</span>
+            </button>
+          )}
           {nodeMenu.kind === 'agent' && (
             <button
               type="button"

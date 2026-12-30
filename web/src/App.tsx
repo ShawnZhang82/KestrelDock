@@ -741,6 +741,24 @@ export function App() {
       setQuickAgentModal({ mode: 'memory', agentId });
       return;
     }
+    if (action === 'toggle_pin') {
+      const ag = agents.find((a) => a.id === agentId);
+      const label = ag?.nickname || ag?.name || ag?.description || agentId;
+      const nextPinned = ag?.chat_pinned === false;
+      try {
+        await api.updateAgentPersona(agentId, { chat_pinned: nextPinned });
+        showToast(
+          'ok',
+          nextPinned
+            ? (lang === 'zh' ? `已恢复常驻到助手列表：${label}` : `Pinned to sidebar: ${label}`)
+            : (lang === 'zh' ? `已隐藏助手：${label}（可在底部「已隐藏/非常驻助手」中恢复）` : `Hidden from sidebar: ${label}`),
+        );
+        await refreshAll();
+      } catch (err) {
+        showToast('err', err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
     if (action === 'delete') {
       const ag = agents.find((a) => a.id === agentId);
       const label = ag?.name || ag?.description || agentId;

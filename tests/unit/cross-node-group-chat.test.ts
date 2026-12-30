@@ -110,13 +110,14 @@ test('orchestrator dispatches each member to its own nodeId and merges remote fi
   }
 });
 
-test('buildFederatedTaskFileAttachments emits safe Hub proxy URLs and rejects traversal candidates', () => {
+test('buildFederatedTaskFileAttachments emits safe Hub proxy URLs and rejects traversal candidates', async () => {
   const fedId = encodeFederatedRunId('tokyo-vps', 'run_remote1');
   assert.deepEqual(parseFederatedRunId(fedId), { nodeId: 'tokyo-vps', remoteRunId: 'run_remote1' });
-  const files = buildFederatedTaskFileAttachments({
+  const files = await buildFederatedTaskFileAttachments({
     runId: fedId,
     artifacts: [{ name: 'bundle.zip', sizeBytes: 100 }, { name: 'report.md', sizeBytes: 10 }],
     summary: '已完成游戏 `match3.html`，另外伪造路径 `../../etc/passwd` 与 `/etc/hosts` 不可作为卡片',
+    verifyWorkspaceFile: async (rel) => (rel === 'match3.html' ? { ok: true, sizeBytes: 321 } : { ok: false }),
   });
   const names = files.map((f) => f.name);
   assert.ok(names.includes('bundle.zip'));
@@ -125,8 +126,42 @@ test('buildFederatedTaskFileAttachments emits safe Hub proxy URLs and rejects tr
   assert.ok(!names.includes('hosts'));
   assert.ok(!names.includes('report.md'));
   const htmlCard = files.find((f) => f.name === 'match3.html')!;
+  assert.equal(htmlCard.sizeBytes, 321);
   assert.ok(htmlCard.downloadUrl.startsWith(`/api/tasks/${encodeURIComponent(fedId)}/workspace-file/download?path=`));
   assert.ok(htmlCard.previewUrl?.includes('inline=1'));
+});
+
+test('buildFederatedTaskFileAttachments never emits phantom text-mentioned files missing on remote workspace', async () => {
+  const fedId = encodeFederatedRunId('gcp-us', 'run_remote_phantom');
+  const phantomText = '结合群里 Kimi 已完成的 `tetris.html`，我再讨论设计；真正产出的是 `game.html`。';
+
+  const verified = await buildFederatedTaskFileAttachments({
+    runId: fedId,
+    artifacts: [{ name: 'notes.pdf', sizeBytes: 50 }],
+    summary: phantomText,
+    result: { files: ['game.html'] },
+    verifyWorkspaceFile: async (rel) => (rel === 'game.html' ? { ok: true, sizeBytes: 2048 } : { ok: false }),
+  });
+  assert.ok(verified.some((f) => f.name === 'notes.pdf' && f.source === 'artifact'));
+  const gameCard = verified.find((f) => f.name === 'game.html');
+  assert.ok(gameCard, 'real remote workspace file should be emitted');
+  assert.equal(gameCard!.sizeBytes, 2048);
+  assert.ok(!verified.some((f) => f.name === 'tetris.html'), 'mentioned-but-missing tetris.html must not produce a card');
+
+  const failClosed = await buildFederatedTaskFileAttachments({
+    runId: fedId,
+    artifacts: [{ name: 'notes.pdf', sizeBytes: 50 }],
+    summary: '产出 `tetris.html`',
+  });
+  assert.ok(failClosed.some((f) => f.name === 'notes.pdf'));
+  assert.ok(!failClosed.some((f) => f.name === 'tetris.html'), 'without verifier workspace cards must fail closed');
+
+  const verifierThrows = await buildFederatedTaskFileAttachments({
+    runId: fedId,
+    summary: '产出 `tetris.html`',
+    verifyWorkspaceFile: async () => { throw new Error('network down'); },
+  });
+  assert.equal(verifierThrows.length, 0, 'verifier errors must not produce cards');
 });
 
 test('real federated peer server: get_task via MCP and signed /federation/task-file transfer with path & auth guards', async () => {
@@ -194,6 +229,23 @@ test('real federated peer server: get_task via MCP and signed /federation/task-f
     assert.ok(fetched.body.toString('utf8').includes('P2P_GAME_OK'));
     assert.ok(fetched.headers['content-type']?.includes('text/html'));
     assert.ok(fetched.headers['content-security-policy']?.includes('sandbox'));
+
+    // 2b. Federated attachment cards verified against real remote workspace: only match3.html card, not mentioned tetris.html
+    const fedRunId = encodeFederatedRunId('peer-node-1', 'run_peer_task1');
+    const cards = await buildFederatedTaskFileAttachments({
+      runId: fedRunId,
+      summary: '已在工作区生成 `match3.html`，群里讨论的 `tetris.html` 不是本任务产出。',
+      verifyWorkspaceFile: async (relPath) => {
+        try {
+          const r = await fed.fetchRemoteTaskFile({ nodeId: 'peer-node-1', remoteRunId: 'run_peer_task1', kind: 'workspace', path: relPath, inline: true });
+          return { ok: true, sizeBytes: r.body.byteLength };
+        } catch {
+          return { ok: false };
+        }
+      },
+    });
+    assert.deepEqual(cards.map((c) => c.name), ['match3.html']);
+    assert.ok(cards[0]!.previewUrl?.startsWith(`/api/tasks/${encodeURIComponent(fedRunId)}/workspace-file/download?path=`));
 
     // 3. Path traversal outside workspace rejected
     await assert.rejects(

@@ -28,6 +28,10 @@ test('group policy labels and stage badges map cleanly in zh/en', () => {
   assert.equal(m.groupStageBadgeLabel('summary', 'coordinator', true), '调度总结');
   assert.equal(m.groupStageBadgeLabel('reply', 'member', true), null);
   assert.equal(m.groupStageBadgeLabel('reply', 'coordinator', true), '调度员回复');
+  assert.equal(m.groupStageBadgeLabel('reply', 'member', true, 1), '第 1 轮提案');
+  assert.equal(m.groupStageBadgeLabel('discuss', 'member', true, 2), '第 2 轮互评');
+  assert.equal(m.groupTurnStageLabel('discussing', true), '多轮讨论中');
+  assert.equal(m.groupTurnStageLabel('consensus_checking', true), '共识确认中');
 });
 
 test('collectGroupMentionIds matches exact @labels without partial label collision', () => {

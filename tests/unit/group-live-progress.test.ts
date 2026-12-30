@@ -92,7 +92,7 @@ test('group all_discuss turn updates ONE live progress bubble in place and final
       },
     });
     const turn = store.createGroupTurn({ threadId: 'gth_disc', prompt: '设计一款三消游戏', mentionMemberIds: [], mode: 'all_discuss' });
-    await orch.runTurn(turn.turnId, { targetId: 'team_t', maxReworkRounds: 0, progressIntervalMs: 12 });
+    await orch.runTurn(turn.turnId, { targetId: 'team_t', maxReworkRounds: 0, progressIntervalMs: 12, discussionRounds: 1 });
 
     assert.ok(liveUpdates >= 1, `live progress bubble should be updated while task runs (got ${liveUpdates})`);
     const msgs = store.listChatMessages('gth_disc', { limit: 50 }).filter((m) => m.senderRole === 'assistant');

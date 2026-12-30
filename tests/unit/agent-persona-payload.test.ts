@@ -118,3 +118,22 @@ test('formValuesToUpsertBody full body, version payload, and buildAgentSaveReque
   assert.equal(cReq.method, 'PUT');
   assert.equal('role' in cReq.body && 'skills' in cReq.body, true);
 });
+
+
+test('chat_pinned defaults true, roundtrips false, and is emitted in persona/basic/all save bodies', () => {
+  const { agentDetailToFormValues, personaValuesToPatchBody, basicValuesToUpsertBody, formValuesToUpsertBody } =
+    loadModule('web/src/features/agents/agent-form-payload.ts');
+  const defVals = agentDetailToFormValues({ id: 'general-assistant' }, 'assistant');
+  assert.equal(defVals.chat_pinned, true);
+
+  const unpinned = agentDetailToFormValues({ id: 'kimi_code_assistant', chat_pinned: false }, 'assistant');
+  assert.equal(unpinned.chat_pinned, false);
+  assert.equal(personaValuesToPatchBody(unpinned).chat_pinned, false);
+  assert.equal(basicValuesToUpsertBody(unpinned, true).chat_pinned, false);
+  assert.equal(formValuesToUpsertBody(unpinned, true).chat_pinned, false);
+
+  unpinned.chat_pinned = true;
+  assert.equal(personaValuesToPatchBody(unpinned).chat_pinned, true);
+  assert.equal(basicValuesToUpsertBody(unpinned, true).chat_pinned, true);
+  assert.equal(formValuesToUpsertBody(unpinned, true).chat_pinned, true);
+});

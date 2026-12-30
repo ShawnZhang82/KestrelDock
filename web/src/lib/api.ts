@@ -305,6 +305,7 @@ export interface AgentSummary {
   id: string;
   name?: string;
   nickname?: string;
+  chat_pinned?: boolean;
   avatar?: string | null;
   display_name?: string;
   tools?: string[];
@@ -472,6 +473,7 @@ export interface AgentEffectivePreview {
 export interface AgentConfigDetail {
   id: string;
   nickname?: string;
+  chat_pinned?: boolean;
   avatar?: string | null;
   display_name?: string;
   name?: string;
@@ -2274,7 +2276,7 @@ export const api = {
     ),
   saveGroupConfig: (
     threadId: string,
-    body: { members?: Array<Record<string, unknown>>; policy?: string; sync_to_team?: boolean },
+    body: { members?: Array<Record<string, unknown>>; policy?: string; discussion_rounds?: number; sync_to_team?: boolean },
   ) =>
     apiJson<{ group: import('../features/chat/group-chat-model').GroupConfigView }>(
       `/api/agent-chat/threads/${encodeURIComponent(threadId)}/group`,

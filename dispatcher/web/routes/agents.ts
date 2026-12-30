@@ -446,6 +446,7 @@ export async function handleAgentsRoutes(ctx: WebRouteContext): Promise<boolean>
           ...('federation_exposure' in body ? { federation_exposure: (body['federation_exposure'] ?? null) as 'off' | 'metadata_only' | 'callable' | null } : {}),
           ...('federation_allowed_callers' in body ? { federation_allowed_callers: (Array.isArray(body['federation_allowed_callers']) ? body['federation_allowed_callers'].map((x) => String(x)) : null) as string[] | null } : {}),
           ...('federation_max_concurrent' in body ? { federation_max_concurrent: (typeof body['federation_max_concurrent'] === 'number' ? body['federation_max_concurrent'] : null) as number | null } : {}),
+          ...('chat_pinned' in body ? { chat_pinned: body['chat_pinned'] as boolean | null } : {}),
           ...('nickname' in body
             ? { nickname: typeof body['nickname'] === 'string' || body['nickname'] === null ? body['nickname'] as string | null : (() => { throw new Error('nickname must be a string or null'); })() }
             : {}),

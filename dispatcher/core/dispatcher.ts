@@ -736,6 +736,20 @@ export class KestrelDockDispatcher {
       },
       dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
       getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
+      verifyRemoteWorkspaceFile: async ({ nodeId, remoteRunId, path: relPath }) => {
+        try {
+          const fetched = await this.nodeFederation.fetchRemoteTaskFile({
+            nodeId,
+            remoteRunId,
+            kind: 'workspace',
+            path: relPath,
+            inline: true,
+          });
+          return { ok: true, sizeBytes: fetched.body.byteLength };
+        } catch {
+          return { ok: false };
+        }
+      },
       cancelTask: (runId) => this.cancelTask(runId),
       resolveAgentTarget: (targetId) => {
         const entry = this.agentRegistry.getAgent(targetId);
@@ -801,6 +815,12 @@ export class KestrelDockDispatcher {
         );
         return (resp.content ?? '').trim();
       },
+      resolveArtifactWorkspaceDir: (threadId) =>
+        path.join(
+          this.config.paths.workspacesDir,
+          'chats',
+          threadId.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^\.+/, '_').slice(0, 80) || 'default',
+        ),
       defaultWorkspace: () =>
         this.config.security.allowedWorkspaces.find((dir) => fs.existsSync(dir))
         ?? this.config.security.allowedWorkspaces[0]
