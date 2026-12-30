@@ -45,6 +45,7 @@ import { PolicyViolationError } from './policy.js';
 import { renderWorkflowPromptTemplate } from './workflow-template.js';
 import type { RoleRegistry } from './registry.js';
 import { redactSensitiveText } from './secret-hygiene.js';
+import { buildDecisionTrailFromWorkflowRun } from './decision-trail.js';
 import type { StateStore } from './state-store.js';
 import type {
   CapabilityBinding,
@@ -1962,6 +1963,13 @@ export class WorkflowPlatformCoordinator {
         ? summaryCandidate.trim().slice(0, 1000)
         : (stageState.summary ?? `Awaiting human approval under policy '${policy}'.`);
 
+    const runEvents = this.deps.stateStore.getWorkflowRunEvents(run.runId, 200);
+    const { trail: decisionTrail, attentionFlags } = buildDecisionTrailFromWorkflowRun({
+      runId: run.runId,
+      stages: run.stages,
+      events: runEvents,
+    });
+
     return {
       schemaVersion: 1,
       runId: run.runId,
@@ -1982,6 +1990,8 @@ export class WorkflowPlatformCoordinator {
         allowedInputOverrideKeys,
         redoCandidateStages,
       },
+      decisionTrail,
+      attentionFlags,
       capturedAt: new Date().toISOString(),
     };
   }

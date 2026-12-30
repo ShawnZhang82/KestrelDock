@@ -163,6 +163,93 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
     }
   }
 
+  const projectVerificationMatch = pathname.match(/^\/api\/projects\/([^/]+)\/verification$/);
+  if (projectVerificationMatch?.[1]) {
+    const id = safeDecodePathSegment(projectVerificationMatch[1]);
+    if (method === 'GET') {
+      try {
+        const result = dispatcher.projectManager.getProjectVerificationSpec(id, {
+          tenantId: apiPrincipal?.tenantId,
+        });
+        sendJson(res, 200, {
+          project_id: result.project.id,
+          verification: result.spec,
+          audit: result.audit,
+        });
+      } catch (err) {
+        if (err instanceof PolicyViolationError && err.code === 'project_not_found') {
+          sendJson(res, 404, { error: { code: 'project_not_found', message: 'Project not found.' } });
+        } else {
+          sendJson(res, 400, {
+            error: {
+              code: 'project_verification_load_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+      }
+      return true;
+    }
+    if (method === 'PUT') {
+      const body = await readJsonBody(req);
+      try {
+        const rawSpec = body['verification'] ?? body;
+        const saved = dispatcher.projectManager.saveProjectVerificationSpec(id, rawSpec, {
+          tenantId: apiPrincipal?.tenantId,
+        });
+        sendJson(res, 200, {
+          project_id: saved.project.id,
+          verification: saved.spec,
+          audit: saved.audit,
+        });
+      } catch (err) {
+        if (err instanceof PolicyViolationError && err.code === 'project_not_found') {
+          sendJson(res, 404, { error: { code: 'project_not_found', message: 'Project not found.' } });
+        } else {
+          sendJson(res, 400, {
+            error: {
+              code: 'project_verification_save_failed',
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+      }
+      return true;
+    }
+  }
+
+  const projectVerificationScaffoldMatch = pathname.match(
+    /^\/api\/projects\/([^/]+)\/verification\/scaffold$/,
+  );
+  if (method === 'POST' && projectVerificationScaffoldMatch?.[1]) {
+    const id = safeDecodePathSegment(projectVerificationScaffoldMatch[1]);
+    const body = await readJsonBody(req);
+    try {
+      const result = dispatcher.projectManager.scaffoldProjectVerificationSpec(id, {
+        tenantId: apiPrincipal?.tenantId,
+        persist: Boolean(body['persist']),
+      });
+      sendJson(res, 200, {
+        project_id: result.project.id,
+        verification: result.spec,
+        audit: result.audit,
+        persisted: result.persisted,
+      });
+    } catch (err) {
+      if (err instanceof PolicyViolationError && err.code === 'project_not_found') {
+        sendJson(res, 404, { error: { code: 'project_not_found', message: 'Project not found.' } });
+      } else {
+        sendJson(res, 400, {
+          error: {
+            code: 'project_verification_scaffold_failed',
+            message: err instanceof Error ? err.message : String(err),
+          },
+        });
+      }
+    }
+    return true;
+  }
+
   const projectItemMatch = pathname.match(/^\/api\/projects\/([^/]+)$/);
   if (projectItemMatch?.[1]) {
     const id = safeDecodePathSegment(projectItemMatch[1]);

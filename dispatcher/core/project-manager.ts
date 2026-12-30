@@ -8,6 +8,14 @@ import { promisify } from 'node:util';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { assertWorkspaceAllowed, PolicyViolationError, resolveRealPathOrAncestor } from './policy.js';
+import {
+  loadProjectVerificationSpec,
+  saveProjectVerificationSpec,
+  scaffoldVerificationSpecFromWorkspace,
+  validateVerificationSpec,
+  type ProjectVerificationSpec,
+  type VerificationSpecAuditResult,
+} from './project-verification.js';
 import { isValidTenantId } from './tenant-scope.js';
 import type { StateStore } from './state-store.js';
 import type { ArtifactEntry, ProjectMode, ProjectRecord, TaskRecord } from './types.js';
@@ -683,6 +691,53 @@ export class ProjectManager {
       project,
       output_files: mirrored.outputFiles,
       conversation_log: mirrored.conversationLog,
+    };
+  }
+
+  public getProjectVerificationSpec(
+    projectId: string,
+    options: { tenantId?: string } = {},
+  ): { project: ProjectRecord; spec: ProjectVerificationSpec | null; audit: VerificationSpecAuditResult | null } {
+    const project = this.getProject(projectId, options);
+    if (!project) {
+      throw new PolicyViolationError('project_not_found', `Project not found: ${projectId}`);
+    }
+    const spec = loadProjectVerificationSpec(project.root_path);
+    const audit = spec ? validateVerificationSpec(spec) : null;
+    return { project, spec, audit };
+  }
+
+  public saveProjectVerificationSpec(
+    projectId: string,
+    rawSpec: unknown,
+    options: { tenantId?: string } = {},
+  ): { project: ProjectRecord; spec: ProjectVerificationSpec; audit: VerificationSpecAuditResult; filePath: string } {
+    const project = this.getProject(projectId, options);
+    if (!project) {
+      throw new PolicyViolationError('project_not_found', `Project not found: ${projectId}`);
+    }
+    const saved = saveProjectVerificationSpec(project.root_path, rawSpec);
+    return { project, ...saved };
+  }
+
+  public scaffoldProjectVerificationSpec(
+    projectId: string,
+    options: { tenantId?: string; persist?: boolean } = {},
+  ): { project: ProjectRecord; spec: ProjectVerificationSpec; audit: VerificationSpecAuditResult; persisted: boolean } {
+    const project = this.getProject(projectId, options);
+    if (!project) {
+      throw new PolicyViolationError('project_not_found', `Project not found: ${projectId}`);
+    }
+    const draft = scaffoldVerificationSpecFromWorkspace(project.root_path, project.title);
+    if (options.persist) {
+      const saved = saveProjectVerificationSpec(project.root_path, draft);
+      return { project, spec: saved.spec, audit: saved.audit, persisted: true };
+    }
+    return {
+      project,
+      spec: draft,
+      audit: validateVerificationSpec(draft),
+      persisted: false,
     };
   }
 }

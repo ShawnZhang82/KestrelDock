@@ -90,3 +90,12 @@ Full catalog: **[Documentation Index (`docs/README.md`)](./docs/README.md)**
 - [Prompt Engineering Guidelines](./docs/dev/prompt-engineering-guidelines.md) — `SOUL.md` & role/agent prompt design conventions
 - [Unified Roadmap](./docs/dev/roadmap.md) · [Bug Tracker](./docs/dev/bug-tracker.md)
 - [AI Host Skill (`AGENT_SKILL.md`)](./docs/integrations/AGENT_SKILL.md) — orchestration instructions for primary MCP agents
+
+## Acknowledgements & Open-Source References
+
+KestrelDock stands on the shoulders of the open-source engineering community. Beyond our runtime dependencies (Node.js, Preact, Vite, TypeScript, Zod, and the Model Context Protocol SDK), we explicitly credit the open-source projects whose engineering patterns, verification philosophies, and architectural ideas have inspired or informed KestrelDock's design. Future referenced projects will continue to be tracked in this table:
+
+| Project | Author / Organization | License | Inspired / Referenced Capabilities in KestrelDock |
+| :--- | :--- | :--- | :--- |
+| **[cursor/plugins — `pstack`](https://github.com/cursor/plugins/tree/main/pstack)** | Lauren Tan (`@poteto`) / Cursor | MIT | Blinded & cross-vendor Arena judging, Pick+Graft synthesis, evidence-proven adversarial review (`interrogate`), append-only Decision Trail with event-log auditing, writer/verifier separation & gate-relaxation countersigning, project-level Verification Harness & Feature Map, global reasoning budget presets, prompt anti-bloat hygiene auditing, and TLA+ formal specifications for critical concurrent state machines (P48). |
+| *(Future open-source references)* | — | — | Additional open-source projects referenced during future KestrelDock milestones will be documented here with attribution, license, and concrete design lineage. |

@@ -95,6 +95,52 @@ export interface CreateRuntimeDelegationArgs {
   }>;
 }
 
+export interface FreshSubagentHandoffInput {
+  originalGoal: string;
+  directives?: readonly string[];
+  priorRunId?: string | null;
+  priorOutcomeSummary?: string | null;
+  priorFailureReason?: string | null;
+  artifactRefs?: readonly string[];
+  nextStepFocus: string;
+}
+
+/**
+ * P48.4 — Builds a compact, bounded handoff prompt for a fresh subagent retry/rework
+ * (inspired by pstack "Fresh subagents by default" & session-pickup) so retries inherit
+ * verified state and failure evidence without carrying polluted prior conversation context.
+ */
+export function buildFreshSubagentHandoff(input: FreshSubagentHandoffInput): string {
+  const sections: string[] = [
+    '## Original Goal',
+    input.originalGoal.trim(),
+  ];
+
+  const directives = (input.directives ?? []).map((d) => d.trim()).filter(Boolean);
+  if (directives.length > 0) {
+    sections.push('', '## Active Constraints & Directives', ...directives.map((d) => `- ${d}`));
+  }
+
+  if (input.priorRunId || input.priorOutcomeSummary || input.priorFailureReason) {
+    sections.push('', '## Prior Attempt Handoff (Read-Only Context; Do Not Redo Completed Work)');
+    if (input.priorRunId) sections.push(`- Prior Run ID: ${input.priorRunId}`);
+    if (input.priorOutcomeSummary?.trim()) {
+      sections.push(`- Prior Result Summary: ${input.priorOutcomeSummary.trim().slice(0, 1200)}`);
+    }
+    if (input.priorFailureReason?.trim()) {
+      sections.push(`- Failure / Blocker to Resolve: ${input.priorFailureReason.trim().slice(0, 800)}`);
+    }
+  }
+
+  const artifacts = (input.artifactRefs ?? []).map((a) => a.trim()).filter(Boolean);
+  if (artifacts.length > 0) {
+    sections.push('', '## Artifact References', ...artifacts.slice(0, 20).map((a) => `- ${a}`));
+  }
+
+  sections.push('', '## Scope For This Fresh Run', input.nextStepFocus.trim());
+  return sections.join('\n').trim();
+}
+
 export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): {
   hook: DelegationRuntimeHook;
   candidates: Array<{ id: string; role: string; description: string }>;

@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { consolidateAgentMemoryEntry } from './agent-memory-consolidator.js';
+import {
+  buildArenaGraftPrompt,
+  buildBlindedArenaPrompt,
+  buildInterrogatePrompt,
+  evaluateCrossVendorJudge,
+  filterAndMergeInterrogateFindings,
+  parseBlindedJudgeResult,
+  scoreArenaOutcomeDeterministically,
+  type InterrogateReport,
+} from './arena-governance.js';
 import { enrichChatMessageWithFiles } from './chat-file-attachments.js';
 import type { ScheduledTaskView } from './agent-scheduler.js';
 import type {
@@ -958,6 +968,13 @@ export class AgentTeamService {
     rubric?: string[];
     judgeAgentId?: string | null;
     judgeRoleId?: string | null;
+    judgeVendorHint?: string | null;
+    participantVendorHints?: string[];
+    blinded?: boolean;
+    swapOrder?: boolean;
+    graft?: boolean;
+    graftAgentId?: string | null;
+    graftRoleId?: string | null;
     threadId?: string | null;
     workspace?: string;
     targetNode?: string | null;
@@ -980,6 +997,9 @@ export class AgentTeamService {
       .map((r) => String(r).trim())
       .filter(Boolean)
       .slice(0, 10);
+
+    const useBlinded = input.blinded !== false;
+    const checkSwapOrder = input.swapOrder === true;
 
     const runRec = this.deps.stateStore.createTeamRun({
       mode: 'arena',
@@ -1010,6 +1030,12 @@ export class AgentTeamService {
     const viable = outcomes.filter((o) => o.status !== 'failed');
     let verdict: ArenaJudgeVerdict | null = null;
 
+    const crossVendor = evaluateCrossVendorJudge(
+      input.judgeVendorHint ?? input.judgeAgentId ?? input.judgeRoleId,
+      input.participantVendorHints ??
+        teams.flatMap((t) => t.members.map((m) => m.workerRef ?? m.agentId ?? m.roleId)),
+    );
+
     if (viable.length === 1) {
       const only = viable[0]!;
       verdict = {
@@ -1021,67 +1047,123 @@ export class AgentTeamService {
         ),
         judgedBy: 'deterministic',
         decidedAt: new Date().toISOString(),
+        blinded: useBlinded,
+        crossVendorStatus: crossVendor.status,
+        judgeVendor: crossVendor.judgeVendor,
+        participantVendors: crossVendor.participantVendors,
       };
     } else if (viable.length >= 2) {
-      // Optional Judge Agent/Role evaluation
+      // Optional Judge Agent/Role evaluation (P48.1: blinded by default + optional swap-order check)
       if (input.judgeAgentId || input.judgeRoleId) {
         const judgeTarget = input.judgeAgentId
           ? this.deps.resolveAgentTarget(input.judgeAgentId)
           : { roleId: input.judgeRoleId!, agentId: undefined };
-        const rubricText =
-          rubric.length > 0
-            ? `\n\nEvaluation Rubric:\n${rubric.map((r, i) => `${i + 1}. ${r}`).join('\n')}`
-            : '\n\nEvaluation Rubric:\n1. Correctness & completeness\n2. Depth & actionability\n3. Clarity & rigor';
-        const submissions = viable
-          .map(
-            (o) =>
-              `### Team "${o.teamName}" (team_id: ${o.teamId}, mode: ${o.coordinationMode}, duration: ${o.durationMs}ms)\n${o.finalSummary.slice(0, 4000)}`,
-          )
-          .join('\n\n');
-        const judgePrompt = `You are an impartial Arena Judge comparing ${viable.length} competing Agent Teams on the exact same task.${rubricText}\n\n## Task\n${input.prompt}\n\n## Team Submissions\n${submissions}\n\nReturn JSON with { "winner_team_id": "<team_id>", "scores": { "<team_id>": <0-100> }, "rationale": "<concise comparison explaining why the winning team performed best>" }.`;
+
+        const forwardBundle = buildBlindedArenaPrompt({
+          taskPrompt: input.prompt,
+          outcomes: viable,
+          rubric,
+          reverseOrder: false,
+        });
+
+        const judgePromptForward = useBlinded
+          ? forwardBundle.prompt
+          : (() => {
+              const rubricText =
+                rubric.length > 0
+                  ? `\n\nEvaluation Rubric:\n${rubric.map((r, i) => `${i + 1}. ${r}`).join('\n')}`
+                  : '\n\nEvaluation Rubric:\n1. Correctness & completeness\n2. Depth & actionability\n3. Clarity & rigor';
+              const submissions = viable
+                .map(
+                  (o) =>
+                    `### Team "${o.teamName}" (team_id: ${o.teamId}, mode: ${o.coordinationMode})\n${o.finalSummary.slice(0, 4000)}`,
+                )
+                .join('\n\n');
+              return `You are an impartial Arena Judge comparing ${viable.length} competing Agent Teams on the exact same task.${rubricText}\n\n## Task\n${input.prompt}\n\n## Team Submissions\n${submissions}\n\nReturn JSON with { "winner_team_id": "<team_id>", "scores": { "<team_id>": <0-100> }, "rationale": "<concise comparison explaining why the winning team performed best>" }.`;
+            })();
+
         try {
-          const { task } = await this.dispatchAndAwaitMember({
+          const { task: forwardTask } = await this.dispatchAndAwaitMember({
             roleId: judgeTarget.roleId,
             agentId: judgeTarget.agentId ?? null,
-            prompt: judgePrompt,
+            prompt: judgePromptForward,
             workspace: input.workspace,
             traceId,
             tenantId: input.tenantId ?? null,
           });
-          if (task.status === 'succeeded' && task.result) {
-            const chosenId = String(
-              task.result['winner_team_id'] ??
-                task.result['winnerTeamId'] ??
-                task.result['winner'] ??
-                '',
-            ).trim();
-            const winnerTeam = viable.find((o) => o.teamId === chosenId);
-            if (winnerTeam) {
-              const rawScores = task.result['scores'];
-              const scores: Record<string, number> = {};
-              for (const o of outcomes) {
-                const sc =
-                  rawScores && typeof rawScores === 'object'
-                    ? Number((rawScores as Record<string, unknown>)[o.teamId])
-                    : NaN;
-                scores[o.teamId] = Number.isFinite(sc)
-                  ? Math.max(0, Math.min(100, Math.round(sc)))
-                  : o.teamId === winnerTeam.teamId
-                    ? 90
-                    : 70;
+          const forwardParsed =
+            forwardTask.status === 'succeeded'
+              ? parseBlindedJudgeResult(
+                  forwardTask.result,
+                  extractSummaryFromTask(forwardTask),
+                  forwardBundle.labelToTeamId,
+                  outcomes,
+                )
+              : null;
+
+          if (forwardParsed && forwardParsed.winnerTeamId) {
+            let finalWinnerTeamId: string | null = forwardParsed.winnerTeamId;
+            let finalScores = { ...forwardParsed.scoresByTeamId };
+            let finalRationale = forwardParsed.rationale;
+            let positionBiasDetected = false;
+
+            if (checkSwapOrder && useBlinded) {
+              const reverseBundle = buildBlindedArenaPrompt({
+                taskPrompt: input.prompt,
+                outcomes: viable,
+                rubric,
+                reverseOrder: true,
+              });
+              const { task: reverseTask } = await this.dispatchAndAwaitMember({
+                roleId: judgeTarget.roleId,
+                agentId: judgeTarget.agentId ?? null,
+                prompt: reverseBundle.prompt,
+                workspace: input.workspace,
+                traceId,
+                tenantId: input.tenantId ?? null,
+              });
+              const reverseParsed =
+                reverseTask.status === 'succeeded'
+                  ? parseBlindedJudgeResult(
+                      reverseTask.result,
+                      extractSummaryFromTask(reverseTask),
+                      reverseBundle.labelToTeamId,
+                      outcomes,
+                    )
+                  : null;
+              if (reverseParsed && reverseParsed.winnerTeamId) {
+                for (const o of outcomes) {
+                  const s1 = forwardParsed.scoresByTeamId[o.teamId] ?? 0;
+                  const s2 = reverseParsed.scoresByTeamId[o.teamId] ?? 0;
+                  finalScores[o.teamId] = Math.round((s1 + s2) / 2);
+                }
+                if (reverseParsed.winnerTeamId !== forwardParsed.winnerTeamId) {
+                  positionBiasDetected = true;
+                  finalWinnerTeamId = null;
+                  finalRationale = `Position bias detected across swapped A/B judging passes (${forwardParsed.winnerTeamId} vs ${reverseParsed.winnerTeamId}). Treated as tie for operator review. Forward rationale: ${forwardParsed.rationale}`;
+                }
               }
-              verdict = {
-                winnerTeamId: winnerTeam.teamId,
-                winnerTeamName: winnerTeam.teamName,
-                rationale:
-                  typeof task.result['rationale'] === 'string' && task.result['rationale'].trim()
-                    ? task.result['rationale'].trim()
-                    : extractSummaryFromTask(task),
-                scoresByTeamId: scores,
-                judgedBy: 'judge_agent',
-                decidedAt: new Date().toISOString(),
-              };
             }
+
+            const winnerTeam = finalWinnerTeamId
+              ? viable.find((o) => o.teamId === finalWinnerTeamId) ?? null
+              : null;
+
+            verdict = {
+              winnerTeamId: winnerTeam ? winnerTeam.teamId : null,
+              winnerTeamName: winnerTeam ? winnerTeam.teamName : null,
+              rationale: finalRationale,
+              scoresByTeamId: finalScores,
+              judgedBy: 'judge_agent',
+              decidedAt: new Date().toISOString(),
+              blinded: useBlinded,
+              candidateLabels: useBlinded ? forwardBundle.labelToTeamId : undefined,
+              crossVendorStatus: crossVendor.status,
+              judgeVendor: crossVendor.judgeVendor,
+              participantVendors: crossVendor.participantVendors,
+              swapOrderChecked: checkSwapOrder && useBlinded,
+              positionBiasDetected,
+            };
           }
         } catch {
           // fall back to deterministic scoring below
@@ -1089,25 +1171,69 @@ export class AgentTeamService {
       }
 
       if (!verdict) {
-        // Deterministic comparison fallback: prefer full succeeded, higher member pass rate, richer output, faster
-        const scored = outcomes.map((o) => {
-          const totalM = Math.max(1, o.memberResults.length);
-          const okM = o.memberResults.filter((m) => m.status === 'succeeded').length;
-          const base = o.status === 'succeeded' ? 70 : o.status === 'partial' ? 45 : 0;
-          const memberBonus = Math.round((okM / totalM) * 20);
-          const richnessBonus = Math.min(10, Math.floor(o.finalSummary.length / 200));
-          return { outcome: o, score: Math.min(100, base + memberBonus + richnessBonus) };
-        });
+        // Deterministic comparison fallback (P48.1): zero verbosity/length bias.
+        const scored = outcomes.map((o) => ({
+          outcome: o,
+          score: scoreArenaOutcomeDeterministically(o),
+        }));
         scored.sort((a, b) => b.score - a.score || a.outcome.durationMs - b.outcome.durationMs);
         const top = scored[0]!;
         verdict = {
           winnerTeamId: top.outcome.teamId,
           winnerTeamName: top.outcome.teamName,
-          rationale: `Deterministic ranking selected '${top.outcome.teamName}' (score ${top.score}/100, ${top.outcome.durationMs}ms). You can also review all outputs side-by-side and pick a winner manually.`,
+          rationale: `Deterministic ranking (length-bias free) selected '${top.outcome.teamName}' (score ${top.score}/100, ${top.outcome.durationMs}ms). You can also review all outputs side-by-side and pick a winner manually.`,
           scoresByTeamId: Object.fromEntries(scored.map((s) => [s.outcome.teamId, s.score])),
           judgedBy: 'deterministic',
           decidedAt: new Date().toISOString(),
+          blinded: useBlinded,
+          crossVendorStatus: crossVendor.status,
+          judgeVendor: crossVendor.judgeVendor,
+          participantVendors: crossVendor.participantVendors,
         };
+      }
+
+      // Optional Pick+Graft synthesis (Arena Phase E, opt-in)
+      if (input.graft && verdict.winnerTeamId) {
+        const baseOutcome = viable.find((o) => o.teamId === verdict!.winnerTeamId);
+        const losingOutcomes = viable.filter((o) => o.teamId !== verdict!.winnerTeamId);
+        if (baseOutcome && losingOutcomes.length > 0) {
+          const graftTarget = input.graftAgentId
+            ? this.deps.resolveAgentTarget(input.graftAgentId)
+            : input.graftRoleId
+              ? { roleId: input.graftRoleId, agentId: undefined }
+              : input.judgeAgentId
+                ? this.deps.resolveAgentTarget(input.judgeAgentId)
+                : { roleId: input.judgeRoleId ?? 'coding/reviewer', agentId: undefined };
+          try {
+            const graftPrompt = buildArenaGraftPrompt({
+              taskPrompt: input.prompt,
+              baseOutcome,
+              losingOutcomes,
+              judgeRationale: verdict.rationale,
+            });
+            const { task: graftTask } = await this.dispatchAndAwaitMember({
+              roleId: graftTarget.roleId,
+              agentId: graftTarget.agentId ?? null,
+              prompt: graftPrompt,
+              workspace: input.workspace,
+              traceId,
+              tenantId: input.tenantId ?? null,
+            });
+            if (graftTask.status === 'succeeded') {
+              const summaryFromResult =
+                graftTask.result && typeof graftTask.result['summary'] === 'string'
+                  ? graftTask.result['summary'].trim()
+                  : '';
+              verdict = {
+                ...verdict,
+                graftSummary: summaryFromResult || extractSummaryFromTask(graftTask),
+                graftedFromTeamIds: losingOutcomes.map((o) => o.teamId),
+              };
+            }
+          } catch {
+            // Best-effort synthesis: preserve base verdict if graft fails
+          }
+        }
       }
     }
 
@@ -1128,6 +1254,134 @@ export class AgentTeamService {
       },
       input.tenantId,
     )!;
+  }
+
+  /**
+   * P48.1 — Adversarial Interrogate mode (inspired by pstack /interrogate).
+   * Dispatches parallel adversarial reviewers and keeps ONLY findings proven by
+   * an actual command + observed output + expected behavior.
+   */
+  public async runTeamInterrogate(input: {
+    teamIds: string[];
+    intent: string;
+    targetDescription: string;
+    rubric?: string[];
+    threadId?: string | null;
+    workspace?: string;
+    targetNode?: string | null;
+    tenantId?: string;
+  }): Promise<{ teamRun: AgentTeamRunRecord; report: InterrogateReport }> {
+    const uniqueTeamIds = Array.from(new Set(input.teamIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueTeamIds.length < 1 || uniqueTeamIds.length > 4) {
+      throw new Error('Interrogate requires between 1 and 4 distinct reviewer teams');
+    }
+    if (!input.intent.trim()) throw new Error('Interrogate intent is required');
+    if (!input.targetDescription.trim()) throw new Error('Interrogate targetDescription is required');
+
+    const teams: AgentTeamRecord[] = [];
+    for (const id of uniqueTeamIds) {
+      const t = this.deps.stateStore.getTeam(id, input.tenantId);
+      if (!t) throw new Error(`Team '${id}' not found`);
+      teams.push(t);
+    }
+
+    const rubric = (input.rubric ?? [])
+      .map((r) => String(r).trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
+    const interrogatePrompt = buildInterrogatePrompt({
+      intent: input.intent,
+      targetDescription: input.targetDescription,
+      rubric,
+    });
+
+    const runRec = this.deps.stateStore.createTeamRun({
+      mode: 'interrogate',
+      threadId: input.threadId ?? null,
+      prompt: interrogatePrompt,
+      teamIds: uniqueTeamIds,
+      rubric,
+      tenantId: input.tenantId ?? null,
+    });
+
+    const traceId = `tr_interrogate_${randomUUID().slice(0, 12)}`;
+    const outcomes = await Promise.all(
+      teams.map((team) =>
+        this.executeSingleTeam(team, interrogatePrompt, {
+          traceId,
+          workspace: input.workspace,
+          targetNode: input.targetNode,
+          tenantId: input.tenantId ?? null,
+        }),
+      ),
+    );
+
+    const resultsMap: Record<string, TeamExecutionOutcome> = {};
+    const submissions: Array<{ reviewerId: string; rawFindings: Record<string, unknown>[] }> = [];
+
+    for (const o of outcomes) {
+      resultsMap[o.teamId] = o;
+      const rawFindings: Record<string, unknown>[] = [];
+      const collectFromObj = (obj: Record<string, unknown> | null | undefined) => {
+        if (!obj || typeof obj !== 'object') return;
+        const arr = obj['findings'];
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (item && typeof item === 'object' && !Array.isArray(item)) {
+              rawFindings.push(item as Record<string, unknown>);
+            }
+          }
+        }
+      };
+      collectFromObj(o.finalOutput);
+      if (rawFindings.length === 0) {
+        for (const m of o.memberResults) {
+          collectFromObj(m.output);
+        }
+      }
+      submissions.push({ reviewerId: o.teamId, rawFindings });
+    }
+
+    const report = filterAndMergeInterrogateFindings({
+      intent: input.intent,
+      submissions,
+    });
+
+    const viableCount = outcomes.filter((o) => o.status !== 'failed').length;
+    const overallStatus =
+      viableCount === 0 ? 'failed' : viableCount < outcomes.length ? 'partial' : 'succeeded';
+
+    const verdict: ArenaJudgeVerdict = {
+      winnerTeamId: null,
+      winnerTeamName: null,
+      rationale:
+        report.totalVerifiedFindings === 0
+          ? `No verified findings survived evidence filtering (${report.totalDroppedFindings} unverified dropped across ${report.reviewerCount} reviewers).`
+          : `${report.totalVerifiedFindings} verified finding(s) survived evidence filtering (${report.totalDroppedFindings} unverified dropped).`,
+      scoresByTeamId: Object.fromEntries(
+        outcomes.map((o) => [
+          o.teamId,
+          report.verifiedFindings.filter((f) => f.reportedBy.includes(o.teamId)).length,
+        ]),
+      ),
+      judgedBy: 'deterministic',
+      decidedAt: report.decidedAt,
+      interrogateReport: report as unknown as Record<string, unknown>,
+    };
+
+    const updated = this.deps.stateStore.updateTeamRun(
+      runRec.teamRunId,
+      {
+        status: overallStatus,
+        results: resultsMap,
+        judgeVerdict: verdict,
+        finishedAt: new Date().toISOString(),
+      },
+      input.tenantId,
+    )!;
+
+    return { teamRun: updated, report };
   }
 
   public pickArenaWinner(

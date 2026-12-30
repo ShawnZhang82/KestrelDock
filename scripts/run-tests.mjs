@@ -243,6 +243,11 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/subagent-proposal-contract-inheritance.test.js',
   'unit/chat-file-attachments.test.js',
   'unit/chat-default-workspace.test.js',
+  'unit/p48-arena-governance-and-interrogate.test.js',
+  'unit/p48-decision-trail-and-gates.test.js',
+  'unit/p48-project-verification.test.js',
+  'unit/p48-reasoning-budget-and-contract.test.js',
+  'unit/p48-prompt-hygiene-and-formal-specs.test.js',
 ]);
 
 /**

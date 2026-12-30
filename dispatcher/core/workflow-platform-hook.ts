@@ -9,6 +9,10 @@
 import type { AgentWorkflowSpec } from './agent-workflow.js';
 import type { NodeCapabilityMatchCandidateV1 } from './node-capability-matching.js';
 import type { NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
+import type {
+  DecisionTrailAttentionFlag,
+  DecisionTrailEntry,
+} from './decision-trail.js';
 import type { SelectedRoleWorker } from './worker-candidates.js';
 import type { PersistedVerificationResultRecord } from './execution-fabric-hook.js';
 import type {
@@ -432,6 +436,8 @@ export interface WorkflowApprovalContextRecord {
     allowedInputOverrideKeys: string[];
     redoCandidateStages: string[];
   };
+  decisionTrail?: DecisionTrailEntry[];
+  attentionFlags?: DecisionTrailAttentionFlag[];
   capturedAt: string;
 }
 

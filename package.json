@@ -47,6 +47,7 @@
     "test:runner": "node --test scripts/run-tests.test.mjs",
     "mcp": "node dist/dispatcher/cli/index.js mcp",
     "benchmark:cow": "node scripts/benchmark-cow.mjs",
+    "audit:prompts": "node scripts/audit-prompts-hygiene.mjs",
     "deploy:push": "node scripts/deploy/push-release.mjs",
     "deploy:migrate-service": "node scripts/deploy/service-migration.mjs"
   },

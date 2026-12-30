@@ -4,7 +4,7 @@ import { redactSensitiveJson, redactSensitiveText } from '../secret-hygiene.js';
 import { normalizeLimit, normalizeOffset } from './sqlite-helpers.js';
 
 export type TeamCoordinationMode = 'collaborative' | 'pipeline' | 'debate' | 'supervisor';
-export type TeamRunMode = 'single_team' | 'arena';
+export type TeamRunMode = 'single_team' | 'arena' | 'interrogate';
 export type TeamRunStatus = 'running' | 'succeeded' | 'partial' | 'failed';
 export type ChatTargetKind = 'agent' | 'team' | 'arena';
 export type ChatSenderRole = 'user' | 'assistant' | 'system';
@@ -100,6 +100,16 @@ export interface ArenaJudgeVerdict {
   scoresByTeamId: Record<string, number>;
   judgedBy: 'judge_agent' | 'deterministic' | 'human_operator';
   decidedAt: string;
+  blinded?: boolean;
+  candidateLabels?: Record<string, string>;
+  crossVendorStatus?: 'verified' | 'same_vendor_warning' | 'unknown';
+  judgeVendor?: string | null;
+  participantVendors?: string[];
+  swapOrderChecked?: boolean;
+  positionBiasDetected?: boolean;
+  graftSummary?: string | null;
+  graftedFromTeamIds?: string[];
+  interrogateReport?: Record<string, unknown> | null;
 }
 
 export interface AgentTeamRunRecord {
@@ -266,7 +276,12 @@ export class TeamRepository {
   }
 
   private mapTeamRunRow(row: Record<string, unknown>): AgentTeamRunRecord {
-    const mode: TeamRunMode = row['mode'] === 'arena' ? 'arena' : 'single_team';
+    const mode: TeamRunMode =
+      row['mode'] === 'arena'
+        ? 'arena'
+        : row['mode'] === 'interrogate'
+          ? 'interrogate'
+          : 'single_team';
     const statusRaw = String(row['status'] ?? 'running');
     const status: TeamRunStatus =
       statusRaw === 'succeeded' || statusRaw === 'partial' || statusRaw === 'failed'

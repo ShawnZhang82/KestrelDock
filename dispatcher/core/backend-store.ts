@@ -3,6 +3,11 @@ import path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { z } from 'zod';
 import { registerSecretForRedaction } from './secret-hygiene.js';
+import {
+  REASONING_BUDGET_PRESETS,
+  resolveEffectiveReasoningMode,
+  type ReasoningBudgetPreset,
+} from './reasoning-budget.js';
 import type {
   BackendApiKeyEntry,
   BackendCapabilities,
@@ -149,6 +154,7 @@ export const UserCapabilityBindingSchema = z.object({
 export const UserBackendsFileSchema = z.object({
   version: z.literal(1).default(1),
   allow_cloud_for_builtin_roles: z.boolean().default(false),
+  reasoning_budget: z.enum(REASONING_BUDGET_PRESETS).optional(),
   role_policy_overrides: z.record(z.string(), z.enum(['local_only', 'cloud_allowed'])).default({}),
   backends: z.record(z.string(), UserBackendEntrySchema).default({}),
   capability_bindings: z.record(z.string(), UserCapabilityBindingSchema).default({}),
@@ -409,6 +415,7 @@ export function mergeBackendsAndBindings(params: {
 }): {
   backends: Record<string, BackendConfig>;
   capabilityBindings: Record<string, CapabilityBinding>;
+  reasoningBudget: ReasoningBudgetPreset;
   cloudRolePolicy: CloudRolePolicy;
 } {
   const env = params.env ?? process.env;
@@ -421,9 +428,13 @@ export function mergeBackendsAndBindings(params: {
     backends[name] = normalizeBackendForRuntime(cfg, env);
   }
 
+  const reasoningBudget: ReasoningBudgetPreset = params.userFile.reasoning_budget ?? 'large';
   const capabilityBindings: Record<string, CapabilityBinding> = {};
   for (const [capName, binding] of Object.entries(params.baseProfileBindings)) {
-    capabilityBindings[capName] = { ...binding };
+    capabilityBindings[capName] = {
+      ...binding,
+      reasoning_mode: resolveEffectiveReasoningMode(binding.reasoning_mode, reasoningBudget),
+    };
   }
   for (const [capName, binding] of Object.entries(params.userFile.capability_bindings)) {
     if (!backends[binding.backend]) {
@@ -469,6 +480,7 @@ export function mergeBackendsAndBindings(params: {
   return {
     backends,
     capabilityBindings,
+    reasoningBudget,
     cloudRolePolicy: {
       allow_cloud_for_builtin_roles: params.userFile.allow_cloud_for_builtin_roles,
       role_policy_overrides: { ...params.userFile.role_policy_overrides },
@@ -875,6 +887,21 @@ export class UserBackendStore {
       capability_bindings: nextBindings,
     };
 
+    saveUserBackendsFile(this.configPath, nextFile);
+    this.userFile = nextFile;
+    return this.getPublicSnapshot();
+  }
+
+  public getReasoningBudget(): ReasoningBudgetPreset {
+    return this.userFile.reasoning_budget ?? 'large';
+  }
+
+  public setReasoningBudget(preset: ReasoningBudgetPreset): PublicBackendsSnapshot {
+    const validated = z.enum(REASONING_BUDGET_PRESETS).parse(preset);
+    const nextFile: UserBackendsFile = {
+      ...this.userFile,
+      reasoning_budget: validated,
+    };
     saveUserBackendsFile(this.configPath, nextFile);
     this.userFile = nextFile;
     return this.getPublicSnapshot();

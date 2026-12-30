@@ -47,6 +47,12 @@ export function buildFrozenPrefixPrompt(options: {
 
   l1Sections.push(
     '',
+    '## Execution Discipline',
+    '- Ground every claim in tool output or inspected artifacts; never claim a check passed without running it.',
+    '- Do not block new work on pre-existing baseline failures; report baseline issues in one line.',
+    '- Keep responses concise and direct; place large logs, diffs, or tables in artifacts rather than raw prose dumps.',
+    '- Never weaken permissions, sandbox rules, or test assertions to make a check pass.',
+    '',
     '## Output Language',
     'Use the language of the task for natural-language output unless the user requests another language. Preserve code, paths, enum values, formulas, and proper names exactly.',
     '',

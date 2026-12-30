@@ -64,6 +64,14 @@ export interface QualityGateEvaluationInputV1 {
   semanticEvaluation?: SemanticQualityEvaluationV1 | null;
   humanApproval?: HumanApprovalRecordV1 | null;
   reworkIterationsUsed: number;
+  /** P48.2: Producer agent ID to enforce strict writer != verifier separation. */
+  producerAgentId?: string | null;
+  /** P48.2: True when a gate threshold, budget, or check was relaxed for this stage. */
+  gateRelaxed?: boolean;
+  /** P48.2: Independent reviewer/operator agent ID countersigning a gate relaxation. */
+  countersignedByAgentId?: string | null;
+  /** P48.2: Explicitly documented pre-existing baseline failures that should not block new work. */
+  baselineKnownFailures?: readonly string[];
   nowIso?: string;
 }
 
@@ -109,7 +117,10 @@ export function evaluateQualityGate(
   const evaluatedAt = input.nowIso ?? new Date().toISOString();
   const blockingReasons: string[] = [];
 
-  // 1. Technical Validity (deterministic contract verification via P14.5)
+  // 1. Technical Validity (deterministic contract verification via P14.5 + P48.2 baseline isolation)
+  const baselineSet = new Set(
+    (input.baselineKnownFailures ?? []).map((item) => item.trim()).filter(Boolean),
+  );
   let technicalValidity: GateDimensionStatus;
   if (!input.policy.requireTechnicalValidity) {
     technicalValidity = 'not_required';
@@ -119,19 +130,34 @@ export function evaluateQualityGate(
   } else if (input.technicalDecision.accepted) {
     technicalValidity = 'passed';
   } else {
-    technicalValidity = 'failed';
-    blockingReasons.push(
-      `technical_validity_failed:${(Array.isArray(input.technicalDecision.failedChecks) ? input.technicalDecision.failedChecks : []).join(',') || 'rejected'}`,
-    );
+    const failedChecks = Array.isArray(input.technicalDecision.failedChecks)
+      ? input.technicalDecision.failedChecks
+      : [];
+    const newlyIntroducedFailures = failedChecks.filter((c) => !baselineSet.has(c.trim()));
+    if (failedChecks.length > 0 && newlyIntroducedFailures.length === 0) {
+      technicalValidity = 'passed';
+    } else {
+      technicalValidity = 'failed';
+      blockingReasons.push(
+        `technical_validity_failed:${newlyIntroducedFailures.join(',') || 'rejected'}`,
+      );
+    }
   }
 
-  // 2. Content Quality (semantic evaluator Agent + score threshold)
+  // 2. Content Quality (semantic evaluator Agent + score threshold + P48.2 writer != verifier separation)
+  const normalizedProducer = input.producerAgentId?.trim() ?? '';
   let contentQuality: GateDimensionStatus;
   if (!input.policy.requireContentQuality) {
     contentQuality = 'not_required';
   } else if (!input.semanticEvaluation) {
     contentQuality = 'unknown';
     blockingReasons.push('content_quality_unknown');
+  } else if (
+    normalizedProducer &&
+    input.semanticEvaluation.evaluatorAgentId.trim() === normalizedProducer
+  ) {
+    contentQuality = 'unknown';
+    blockingReasons.push('self_review_not_allowed');
   } else if (input.semanticEvaluation.status === 'unknown') {
     contentQuality = 'unknown';
     blockingReasons.push('content_quality_uncertain');
@@ -152,6 +178,16 @@ export function evaluateQualityGate(
       blockingReasons.push(
         `content_quality_below_threshold:${input.semanticEvaluation.score}<${threshold}`,
       );
+    }
+  }
+
+  // 2b. Gate-relaxation independent countersignature check (P48.2)
+  let relaxationBlocked = false;
+  if (input.gateRelaxed) {
+    const countersigner = input.countersignedByAgentId?.trim() ?? '';
+    if (!countersigner || (normalizedProducer && countersigner === normalizedProducer)) {
+      relaxationBlocked = true;
+      blockingReasons.push('gate_relaxation_countersign_required');
     }
   }
 
@@ -181,7 +217,8 @@ export function evaluateQualityGate(
   const anyUnknownOrPending =
     technicalValidity === 'unknown' ||
     contentQuality === 'unknown' ||
-    humanApproval === 'pending';
+    humanApproval === 'pending' ||
+    relaxationBlocked;
 
   const canDeliverFinalOutput = !anyFailed && !anyUnknownOrPending;
 
@@ -194,6 +231,9 @@ export function evaluateQualityGate(
   } else if (humanApproval === 'failed') {
     outcome = 'failed';
     nextAction = 'block_delivery';
+  } else if (relaxationBlocked) {
+    outcome = 'needs_review';
+    nextAction = 'escalate_human';
   } else if (technicalValidity === 'failed' || contentQuality === 'failed') {
     if (input.reworkIterationsUsed < input.policy.maxReworkIterations) {
       outcome = 'failed';

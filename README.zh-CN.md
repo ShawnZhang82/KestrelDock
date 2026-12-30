@@ -90,3 +90,12 @@ kdk fleet verify    # 巡检全网联邦节点在线状态、版本与三层就�
 - [提示词编写规范](./docs/dev/prompt-engineering-guidelines.md) — `SOUL.md` 与内置角色/Agent 提示词设计原则
 - [统一研发路线图](./docs/dev/roadmap.md) · [Bug 跟踪清单](./docs/dev/bug-tracker.md)
 - [外部 AI 宿主集成 Skill（`AGENT_SKILL.md`）](./docs/integrations/AGENT_SKILL.md) — 供主 Agent 挂载的调度规范
+
+## 致谢与参考开源项目
+
+KestrelDock 的演进受益于众多优秀的开源社区项目。除核心运行时依赖（Node.js、Preact、Vite、TypeScript、Zod、Model Context Protocol SDK 等）外，我们在此特别向在工程方法论、实证验证与多 Agent 治理架构上为 KestrelDock 提供启发与参考的开源项目致谢，并将持续在此列表中登记未来参考的开源项目：
+
+| 开源项目 | 作者 / 组织 | 许可证 | 在 KestrelDock 中的参考与借鉴方向 |
+| :--- | :--- | :--- | :--- |
+| **[cursor/plugins — `pstack`](https://github.com/cursor/plugins/tree/main/pstack)** | Lauren Tan (`@poteto`) / Cursor | MIT | 脱盲与跨厂商 Arena 裁判、Pick+Graft 择优嫁接、基于运行实证的对抗审查（`interrogate`）、追加式决策轨迹（Decision Trail）与事件流防造假核查、写者/验证者分离与门禁放宽会签、项目级实证验证契约与 Feature Map、全局推理预算档位、提示词反膨胀审计以及核心并发状态机 TLA+ 形式化规格（P48）。 |
+| *（未来参考开源项目预留）* | — | — | 后续研发阶段借鉴架构理念、验证范式或工程实践的开源项目，均将在此表中持续登记来源、许可证与具体借鉴点。 |

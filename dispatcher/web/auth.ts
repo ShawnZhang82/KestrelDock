@@ -204,10 +204,20 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   if (pathname === '/api/team-runs') {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
+  if (
+    pathname === '/api/team-runs/arena' ||
+    pathname === '/api/team-runs/interrogate' ||
+    /^\/api\/team-runs\/[^/]+\/pick-winner$/.test(pathname)
+  ) {
+    return method.toUpperCase() === 'POST';
+  }
   if (/^\/api\/team-runs\/[^/]+$/.test(pathname)) {
     return ['GET', 'HEAD', 'PATCH', 'DELETE'].includes(method.toUpperCase());
   }
-  if (pathname === '/api/team-runs/arena' || /^\/api\/team-runs\/[^/]+\/pick-winner$/.test(pathname)) {
+  if (/^\/api\/projects\/[^/]+\/verification$/.test(pathname)) {
+    return ['GET', 'HEAD', 'PUT'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/projects\/[^/]+\/verification\/scaffold$/.test(pathname)) {
     return method.toUpperCase() === 'POST';
   }
   if (pathname === '/api/agent-chat/threads') {

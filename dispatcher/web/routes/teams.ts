@@ -184,7 +184,9 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   if (method === 'GET' && pathname === '/api/team-runs') {
     const modeParam = url.searchParams.get('mode');
     const mode: TeamRunMode | undefined =
-      modeParam === 'arena' || modeParam === 'single_team' ? modeParam : undefined;
+      modeParam === 'arena' || modeParam === 'single_team' || modeParam === 'interrogate'
+        ? modeParam
+        : undefined;
     const archivedRaw = url.searchParams.get('archived');
     const runs = dispatcher.agentTeams.listTeamRuns({
       mode,
@@ -213,6 +215,17 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         rubric,
         judgeAgentId: optStrOrNull(body, 'judge_agent_id', 'judgeAgentId'),
         judgeRoleId: optStrOrNull(body, 'judge_role_id', 'judgeRoleId'),
+        judgeVendorHint: optStrOrNull(body, 'judge_vendor_hint', 'judgeVendorHint'),
+        blinded: typeof body['blinded'] === 'boolean' ? body['blinded'] : undefined,
+        swapOrder:
+          typeof body['swap_order'] === 'boolean'
+            ? body['swap_order']
+            : typeof body['swapOrder'] === 'boolean'
+              ? body['swapOrder']
+              : undefined,
+        graft: typeof body['graft'] === 'boolean' ? body['graft'] : undefined,
+        graftAgentId: optStrOrNull(body, 'graft_agent_id', 'graftAgentId'),
+        graftRoleId: optStrOrNull(body, 'graft_role_id', 'graftRoleId'),
         threadId: optStrOrNull(body, 'thread_id', 'threadId'),
         workspace: strField(body, 'workspace'),
         targetNode: optStrOrNull(body, 'target_node', 'targetNode'),
@@ -223,6 +236,38 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       const msg = err instanceof Error ? err.message : String(err);
       sendJson(res, msg.includes('not found') ? 404 : 400, {
         error: { code: 'arena_failed', message: msg },
+      });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/team-runs/interrogate') {
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const teamIds = Array.isArray(body['team_ids'])
+        ? body['team_ids'].map((x) => String(x))
+        : Array.isArray(body['teamIds'])
+          ? body['teamIds'].map((x) => String(x))
+          : [];
+      const rubric = Array.isArray(body['rubric'])
+        ? body['rubric'].map((x) => String(x)).filter(Boolean)
+        : undefined;
+      const { teamRun, report } = await dispatcher.agentTeams.runTeamInterrogate({
+        teamIds,
+        intent: strField(body, 'intent') ?? '',
+        targetDescription:
+          strField(body, 'target_description', 'targetDescription', 'prompt', 'scope') ?? '',
+        rubric,
+        threadId: optStrOrNull(body, 'thread_id', 'threadId'),
+        workspace: strField(body, 'workspace'),
+        targetNode: optStrOrNull(body, 'target_node', 'targetNode'),
+        tenantId,
+      });
+      sendJson(res, 200, { teamRun, report });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      sendJson(res, msg.includes('not found') ? 404 : 400, {
+        error: { code: 'interrogate_failed', message: msg },
       });
     }
     return true;
