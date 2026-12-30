@@ -171,8 +171,9 @@ describe('Node capability snapshot REST and MCP queries', () => {
 
   it('accepts native V1 peer snapshots but downgrades their evidence at the receiving node', async () => {
     assert.ok(dispatcher);
-    const observedAt = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const nowMs = Date.now();
+    const observedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + 60_000).toISOString();
     const nativeSnapshot: NodeCapabilitySnapshotV1 = {
       schemaVersion: 1,
       node: { id: 'legacy-peer', trustZone: 'private_lan' },
@@ -203,8 +204,9 @@ describe('Node capability snapshot REST and MCP queries', () => {
 
   it('falls back to legacy federation data when a native peer snapshot has the wrong node identity', async () => {
     assert.ok(dispatcher);
-    const observedAt = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    const nowMs = Date.now();
+    const observedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + 60_000).toISOString();
     const invalidNative: NodeCapabilitySnapshotV1 = {
       schemaVersion: 1,
       node: { id: 'different-peer', trustZone: 'private_lan' },
