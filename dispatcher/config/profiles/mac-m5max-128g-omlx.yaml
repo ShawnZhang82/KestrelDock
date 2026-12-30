@@ -50,7 +50,7 @@ capability_bindings:
     adapter: null
     reasoning_mode: "off"
     max_context_tokens: 65536
-    max_output_tokens: 8192
+    max_output_tokens: 16384
 
   vision_inspect:
     backend: local_primary

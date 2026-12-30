@@ -2,6 +2,7 @@ import { resolveEffectiveAgentRuntime, buildPreQueueEffectiveRole } from '../age
 import { applyPermissionProfileEnvelope } from '../permission-profile.js';
 import { applyAgentModelOverride } from '../agent-model-override.js';
 import { createRuntimeDelegationHook } from './delegation-runtime.js';
+import type { SubagentProposalItem, SubagentProposalSelectionMode } from '../store/subagent-proposal-repository.js';
 import type { SubagentPolicy } from '../subagent-instance.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -550,6 +551,41 @@ export interface TaskExecutionEngineDeps {
   opsRuntimeFactory?: (context: OpsToolRuntimeContext) => OpsToolRuntime;
   /** P44 Task 11: Builds the read-only ops query hook; gated to `ops/operator` at the call site. */
   opsQueryFactory?: (context: OpsToolRuntimeContext) => OpsQueryRuntimeHook;
+}
+
+type CreateSubagentProposalRow = Parameters<StateStore['createSubagentProposal']>[0];
+
+export function createSubagentProposalViaHook(
+  input: {
+    policy: string;
+    reason: string;
+    items: SubagentProposalItem[];
+    selectionMode?: SubagentProposalSelectionMode;
+    proposalId?: string;
+  },
+  deps: {
+    listPendingByParent: () => Array<{ proposalId: string; status: string; selectionMode: SubagentProposalSelectionMode }>;
+    appendItems: (proposalId: string, items: SubagentProposalItem[]) => { proposalId: string } | null;
+    create: (row: CreateSubagentProposalRow) => { proposalId: string };
+    defaultContext: Partial<Omit<CreateSubagentProposalRow, 'proposalId' | 'policy' | 'reason' | 'items' | 'selectionMode'>>;
+  },
+): { proposalId: string } {
+  if (input.selectionMode !== 'single') {
+    const existing = deps.listPendingByParent().find((p) => p.status === 'pending' && p.selectionMode !== 'single');
+    if (existing) {
+      const appended = deps.appendItems(existing.proposalId, input.items);
+      if (appended) return appended;
+    }
+  }
+  const created = deps.create({
+    ...deps.defaultContext,
+    proposalId: input.proposalId ?? `sp_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+    policy: input.policy,
+    reason: input.reason,
+    items: input.items,
+    selectionMode: input.selectionMode ?? 'multi',
+  } as CreateSubagentProposalRow);
+  return { proposalId: created.proposalId };
 }
 
 export class TaskExecutionEngine {
@@ -2513,27 +2549,25 @@ export class TaskExecutionEngine {
           get: (id) => this.stateStore.getSubagentInstance(id),
           markUsed: (id) => this.stateStore.markSubagentInstanceUsed(id),
         },
-        createProposal: ({ policy, reason, items }) => {
-          const existingPending = this.stateStore.listSubagentProposals({ parentRunId: runId }).find((p) => p.status === 'pending');
-          if (existingPending) {
-            const updated = this.stateStore.appendItemsToPendingSubagentProposal(existingPending.proposalId, items, 6);
-            if (updated) return { proposalId: updated.proposalId };
-          }
-          const created = this.stateStore.createSubagentProposal({
-            proposalId: `sp_${randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        createProposal: (input) => createSubagentProposalViaHook(input, {
+          listPendingByParent: () => this.stateStore.listSubagentProposals({ parentRunId: runId }),
+          appendItems: (proposalId, items) => {
+            const updated = this.stateStore.appendItemsToPendingSubagentProposal(proposalId, items, 6);
+            return updated ? { proposalId: updated.proposalId } : null;
+          },
+          create: (row) => this.stateStore.createSubagentProposal(row),
+          defaultContext: {
             threadId: taskRecordForSession?.auditContext?.chatThreadId ?? null,
             parentRunId: runId,
             parentAgentId: execAgent?.id ?? null,
             parentRole: role.id,
             tenantId: taskRecordForSession?.auditContext?.tenantId ?? null,
-            policy,
-            reason,
-            items,
             originalRequest: String(taskRecordForSession?.task ?? request.task ?? '').slice(0, 6000),
             workspace: request.inputs?.workspace ?? workspace?.workdir ?? null,
-          });
-          return { proposalId: created.proposalId };
-        },
+          },
+        }),
+        workspaceWorkdir: workspace?.workdir ?? (typeof request.inputs?.workspace === 'string' ? request.inputs.workspace : null),
+        originalRequest: String(taskRecordForSession?.task ?? request.task ?? '').slice(0, 6000),
         ...(execAgent?.id ? { selfAgentId: execAgent.id } : {}),
         ...(taskRecordForSession?.auditContext ? { auditContext: taskRecordForSession.auditContext } : {}),
         parentTaskContract: taskRecordForSession?.taskContract ?? undefined,

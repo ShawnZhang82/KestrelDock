@@ -159,3 +159,68 @@ test('AgentTeamService.listChatMessages backfills files for historical childRuns
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('buildTaskFileAttachments extracts real workspace files mentioned in summary backticks for cli_worker text results', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-attach-text-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'match3.html'), '<html><body>match3</body></html>');
+    const outsideFile = path.join(path.dirname(tmp), `outside_${path.basename(tmp)}.txt`);
+    fs.writeFileSync(outsideFile, 'secret');
+    try {
+      const summary = [
+        '三消游戏已写好，保存在当前工作目录下的 `match3.html`（约 18 KB）。',
+        '可运行 `open match3.html` 打开，注意标签是 `</html>`，参考 `missing.html` 与 `' + outsideFile + '` 和 `../outside.txt`。',
+      ].join('\n');
+      const task = makeTask(tmp, {
+        role: 'kimi_code_writer',
+        summary,
+        resultJson: JSON.stringify({ summary }),
+        artifactsJson: JSON.stringify([
+          { name: 'report.md', relativePath: 'artifacts/report.md', sizeBytes: 300, sha256: 'x', mimeType: 'text/markdown' },
+        ]),
+      });
+      const files = buildTaskFileAttachments(task);
+      assert.equal(files.length, 1, 'only the real workspace file mentioned in backticks is attached');
+      assert.equal(files[0]!.name, 'match3.html');
+      assert.equal(files[0]!.source, 'workspace');
+      assert.ok(files[0]!.downloadUrl.includes('/workspace-file/download?path='));
+      assert.ok(files[0]!.previewUrl?.includes('inline=1'), 'html attachment carries previewUrl for browser-open button');
+    } finally {
+      fs.rmSync(outsideFile, { force: true });
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('AgentTeamService.listChatMessages backfills file card for stored Kimi cli_worker bubble without metadata.files', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kdk-chatfiles-kimi-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'match3.html'), '<html>match3</html>');
+    const kimiTask = makeTask(tmp, {
+      runId: 'run_kimi_match3',
+      role: 'kimi_code_chat',
+      summary: '三消游戏已写好，保存在当前工作目录下的 `match3.html`。',
+      resultJson: JSON.stringify({ summary: '三消游戏已写好，保存在当前工作目录下的 `match3.html`。' }),
+    });
+    const fakeStore = {
+      listChatMessages: () => [{
+        id: 301, threadId: 'chat_kimi', title: null, targetKind: 'agent', targetId: 'kimi_code_assistant',
+        senderRole: 'assistant', senderLabel: 'Kimi', content: kimiTask.summary,
+        metadata: { taskRunId: 'run_kimi_match3' },
+        tenantId: null, createdAt: '2026-12-30T03:13:00Z',
+      }],
+      getTask: (runId: string) => (runId === 'run_kimi_match3' ? kimiTask : null),
+      listChildTasks: () => [],
+    };
+    const svc = Object.create(AgentTeamService.prototype) as AgentTeamService;
+    (svc as unknown as Record<string, unknown>)['deps'] = { stateStore: fakeStore };
+    const msgs = svc.listChatMessages('chat_kimi');
+    const files = msgs[0]?.metadata['files'] as Array<{ name: string; downloadUrl: string; previewUrl?: string }> | undefined;
+    assert.ok(Array.isArray(files) && files.length === 1);
+    assert.equal(files![0]!.name, 'match3.html');
+    assert.ok(files![0]!.previewUrl);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

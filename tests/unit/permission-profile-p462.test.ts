@@ -167,7 +167,7 @@ test('runtime delegation auto-executes with session grant, prompts without, and 
 
     // shell_exec tool_worker has null grant category -> even with an existing grant row it must still prompt
     store.upsertSessionApprovalGrant({ threadId: 'chat_grant_rt', kind: SUBAGENT_SESSION_GRANT_KIND, category: SUBAGENT_GRANT_CATEGORY_LOCAL_ANALYSIS });
-    const p3 = await h1.hook.delegateSubtask({ targetAgentId: 'agent_tw', task: '执行命令', inputs: { tool: 'shell_exec' } } as never);
+    const p3 = await h1.hook.delegateSubtask({ targetAgentId: 'agent_tw', task: '执行命令', inputs: { tool: 'shell_exec', tool_args: { command: 'echo hello' } } } as never);
     assert.equal(p3.decision, 'proposed');
     assert.equal(proposalCalls, 2);
     assert.equal(dispatchCalls, 1);

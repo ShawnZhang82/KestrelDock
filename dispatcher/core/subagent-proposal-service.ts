@@ -1,4 +1,6 @@
+import path from 'node:path';
 import type { StateStore } from './state-store.js';
+import { cleanupStagedContent, readAndVerifyStagedContent } from './file-write-channels.js';
 import type {
   SubagentProposalItem,
   SubagentProposalRecord,
@@ -45,6 +47,8 @@ export function buildSubagentSynthesisPrompt(args: {
   originalRequest: string;
   parentSummary: string | null;
   items: Array<{ label: string; role: string; status: string; summary: string | null; result?: Record<string, unknown> | null }>;
+  selectionMode?: 'multi' | 'single';
+  channelIds?: string[];
 }): string {
   const requestText = String(args.originalRequest ?? '').slice(0, 4000);
   const parentSummaryText = String(args.parentSummary ?? '').slice(0, 2000);
@@ -53,6 +57,13 @@ export function buildSubagentSynthesisPrompt(args: {
     return [
       '[InlineContinuation] User declined launching subagents and asked you to complete the request directly.',
       'Complete the original request now using your own abilities and tools (runtime delegation is disabled for this turn). Reply in the user\'s language with a concrete, complete answer.',
+      ...(args.selectionMode === 'single'
+        ? [
+            '用户选择了“只在对话中给出代码（不写文件）”：请直接在回复中用 Markdown 代码块给出完整可运行的文件源码（例如完整 HTML）。',
+            '必须明确告知用户：该文件目前尚未写入工作区；如需直接写入文件，请用户重新发起请求并在卡片中选择写入通道。',
+            '禁止调用 office_create_docx、office_create_pptx 等文档工具把代码打包成 .docx 或其他文档冒充交付。',
+          ]
+        : []),
       '',
       '## Original Request Context',
       requestText,
@@ -86,6 +97,16 @@ export function buildSubagentSynthesisPrompt(args: {
     '',
     '## Subagent Execution Reports',
     ...(itemBlocks.length > 0 ? itemBlocks : ['(No subagents were selected for execution.)']),
+    ...(args.channelIds && args.channelIds.length > 0
+      ? [
+          '',
+          '通道交付诚实规则（必须遵守）：',
+          '1. 只能根据子代理报告中的实际证据陈述结果；报告中没有成功回读文件证据时，禁止声称“已回读验证”或“内容已验证完整”。',
+          '2. 若子代理失败或目标文件未确认写入，直接说明未完成及原因并建议用户重新选择执行通道，禁止声称“搞定了”或成功交付。',
+          '3. 禁止使用 office_create_docx 等文档工具把 HTML/代码打包成 .docx 来代替目标文件交付。',
+          '4. 若报告涉及 coding/writer 或 worktree，明确说明修改在隔离 worktree/补丁中，需用户审批合并后才进入源目录。',
+        ]
+      : []),
   ].join('\n').slice(0, 22_000);
 }
 
@@ -196,6 +217,12 @@ export class SubagentProposalService {
     if (!existing || (opts.tenantId !== undefined && (existing.tenantId ?? null) !== opts.tenantId)) {
       throw new PolicyViolationError('subagent_proposal_not_found', `Subagent proposal '${proposalId}' not found`);
     }
+    if (decision === 'approve' && existing.selectionMode === 'single') {
+      const ids = opts.selectedItemIds ?? [];
+      if (ids.length !== 1 || !existing.items.some((it) => it.itemId === ids[0])) {
+        throw new PolicyViolationError('subagent_proposal_invalid_selection', 'Single-choice proposal requires exactly one valid selected item');
+      }
+    }
     const claim = this.deps.stateStore.claimSubagentProposalDecision(proposalId, decision);
     if (!claim.ok) {
       if (claim.code === 'not_found') {
@@ -205,10 +232,11 @@ export class SubagentProposalService {
     }
 
     if (decision === 'cancel') {
+      for (const it of existing.items) await cleanupStagedContent(it.fileContentRef);
       return { proposal: this.enrich(claim.proposal), started: false };
     }
 
-    if (decision === 'approve' && opts.rememberSession && existing.threadId) {
+    if (decision === 'approve' && opts.rememberSession && existing.threadId && existing.selectionMode !== 'single') {
       const selectedSet = opts.selectedItemIds ? new Set(opts.selectedItemIds) : null;
       const categories = new Set<string>();
       for (const it of claim.proposal.items) {
@@ -312,53 +340,65 @@ export class SubagentProposalService {
         : [];
 
     const runItem = async (target: SubagentProposalItem) => {
-      if (!this.deps.stateStore.getSubagentProposal(proposalId)) return;
-      const local = items.find((it) => it.itemId === target.itemId);
-      const pinnedAgentId = target.kind === 'instance' ? target.instanceId : target.agentId;
-      const inputs = {
-        ...(target.inputs ?? {}),
-        ...(proposal.workspace && !(target.inputs && 'workspace' in target.inputs) ? { workspace: proposal.workspace } : {}),
-      };
-      const started = await this.deps.dispatchTask(
-        {
-          role: target.role,
-          ...(pinnedAgentId ? { agent_id: pinnedAgentId } : {}),
-          task: target.task,
-          ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
-          wait_seconds: 0,
-        },
-        {
-          allowRuntimeDelegation: false,
-          skipParentContractInheritance: true,
-          auditContext: {
-            ...(proposal.threadId ? { chatThreadId: proposal.threadId } : {}),
-            ...(proposal.tenantId ? { tenantId: proposal.tenantId } : {}),
-            parentRunId: proposal.parentRunId,
-            initiator: 'system',
-            initiatorId: proposal.parentAgentId ?? 'assistant',
-          },
-        },
-      );
-      if (local) {
-        local.runId = started.run_id;
-        persistItems();
-      }
-      let finished = await this.waitTaskTerminal(started.run_id, this.resolveTimeoutMs(started.run_id));
-      if (finished && !isTaskTerminal(finished)) {
-        try { await this.deps.cancelTask?.(started.run_id); } catch { /* best-effort stop of hung child */ }
-        const afterCancel = await this.waitTaskTerminal(started.run_id, 5_000);
-        finished = afterCancel ?? finished;
-        if (local) {
-          local.wait_timed_out = true;
-          if (isTaskTerminal(finished)) local.runId = finished.runId;
+      try {
+        if (!this.deps.stateStore.getSubagentProposal(proposalId)) return;
+        const local = items.find((it) => it.itemId === target.itemId);
+        const pinnedAgentId = target.kind === 'instance' ? target.instanceId : target.agentId;
+        const inputs: Record<string, unknown> = {
+          ...(target.inputs ?? {}),
+          ...(proposal.workspace && !(target.inputs && 'workspace' in target.inputs) ? { workspace: proposal.workspace } : {}),
+        };
+        if (target.channelId === 'direct_write' && target.fileContentRef) {
+          const rawContent = await readAndVerifyStagedContent(target.fileContentRef);
+          const prevToolArgs = inputs['tool_args'] && typeof inputs['tool_args'] === 'object'
+            ? (inputs['tool_args'] as Record<string, unknown>)
+            : {};
+          inputs['tool'] = 'fs_write';
+          inputs['tool_args'] = { ...prevToolArgs, content: rawContent };
         }
-      }
-      if (local) {
-        local.runId = finished?.runId ?? started.run_id;
-        persistItems();
-      }
-      if (target.kind === 'instance' && target.instanceId) {
-        this.deps.stateStore.markSubagentInstanceUsed(target.instanceId);
+        const started = await this.deps.dispatchTask(
+          {
+            role: target.role,
+            ...(pinnedAgentId ? { agent_id: pinnedAgentId } : {}),
+            task: target.task,
+            ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
+            wait_seconds: 0,
+          },
+          {
+            allowRuntimeDelegation: false,
+            skipParentContractInheritance: true,
+            auditContext: {
+              ...(proposal.threadId ? { chatThreadId: proposal.threadId } : {}),
+              ...(proposal.tenantId ? { tenantId: proposal.tenantId } : {}),
+              parentRunId: proposal.parentRunId,
+              initiator: 'system',
+              initiatorId: proposal.parentAgentId ?? 'assistant',
+            },
+          },
+        );
+        if (local) {
+          local.runId = started.run_id;
+          persistItems();
+        }
+        let finished = await this.waitTaskTerminal(started.run_id, this.resolveTimeoutMs(started.run_id));
+        if (finished && !isTaskTerminal(finished)) {
+          try { await this.deps.cancelTask?.(started.run_id); } catch { /* best-effort stop of hung child */ }
+          const afterCancel = await this.waitTaskTerminal(started.run_id, 5_000);
+          finished = afterCancel ?? finished;
+          if (local) {
+            local.wait_timed_out = true;
+            if (isTaskTerminal(finished)) local.runId = finished.runId;
+          }
+        }
+        if (local) {
+          local.runId = finished?.runId ?? started.run_id;
+          persistItems();
+        }
+        if (target.kind === 'instance' && target.instanceId) {
+          this.deps.stateStore.markSubagentInstanceUsed(target.instanceId);
+        }
+      } finally {
+        await cleanupStagedContent(target.fileContentRef);
       }
     };
 
@@ -391,11 +431,57 @@ export class SubagentProposalService {
       };
     });
 
+    if (decision === 'approve' && selected.length === 1 && selected[0]?.channelId === 'direct_write') {
+      const cur = items.find((it) => it.itemId === selected[0]!.itemId);
+      const t = cur?.runId ? this.deps.stateStore.getTask(cur.runId) : null;
+      const reportStatus = cur?.wait_timed_out && t && !isTaskTerminal(t) ? 'timed_out' : (t?.status ?? 'unknown');
+      const prevToolArgs = cur?.inputs?.['tool_args'] && typeof cur.inputs['tool_args'] === 'object'
+        ? (cur.inputs['tool_args'] as Record<string, unknown>)
+        : {};
+      const relPath = String(prevToolArgs['path'] ?? '');
+      const fullPath = proposal.workspace ? path.join(proposal.workspace, relPath) : relPath;
+      const bytes = cur?.fileContentRef?.bytes;
+      const ok = reportStatus === 'succeeded';
+      const replyText = ok
+        ? `已按你选择的「直接写入」方式生成文件：\n\n- 文件路径：\`${relPath}\`\n- 完整位置：\`${fullPath}\`${typeof bytes === 'number' ? `\n- 写入大小：${bytes} 字节` : ''}\n\n说明：内容已由确定性写入工具落盘（未额外做模型回读，可直接用浏览器打开预览）。`
+        : `所选「直接写入」通道未能完成（文件未写入）：${redactSensitiveText(String(t?.errorMessage ?? reportStatus)).slice(0, 400)}\n\n你可以重新发起请求并选择其他执行方式。`;
+      if (proposal.threadId && this.deps.stateStore.getSubagentProposal(proposalId)) {
+        this.deps.stateStore.appendChatMessage({
+          threadId: proposal.threadId,
+          targetKind: 'agent',
+          targetId: proposal.parentAgentId ?? proposal.parentRole,
+          senderRole: 'assistant',
+          senderLabel: proposal.parentAgentId ?? proposal.parentRole,
+          content: replyText,
+          metadata: {
+            taskRunId: cur?.runId ?? null,
+            status: reportStatus,
+            proposalId,
+            subagentDecision: decision,
+            ...(proposal.parentAgentId ? { agentId: proposal.parentAgentId } : {}),
+            childRuns: cur?.runId
+              ? [{ run_id: cur.runId, role: cur.role, agent_id: cur.agentId ?? null, status: reportStatus, summary: t?.summary ?? null }]
+              : [],
+          },
+          tenantId: proposal.tenantId ?? null,
+        });
+      }
+      this.deps.stateStore.finishSubagentProposal(
+        proposalId,
+        ok ? 'completed' : 'failed',
+        ok ? null : String(t?.errorMessage ?? reportStatus).slice(0, 300),
+      );
+      for (const it of items) await cleanupStagedContent(it.fileContentRef);
+      return;
+    }
+
     const synthPrompt = buildSubagentSynthesisPrompt({
       decision: decision === 'inline' ? 'inline' : 'approve',
       originalRequest: proposal.originalRequest,
       parentSummary: proposal.parentSummary,
       items: childReports,
+      selectionMode: proposal.selectionMode,
+      channelIds: selected.flatMap((it) => (it.channelId ? [it.channelId] : [])),
     });
 
     const synthStart = await this.deps.dispatchTask(
@@ -463,5 +549,6 @@ export class SubagentProposalService {
       synthSucceeded ? 'completed' : 'failed',
       synthSucceeded ? null : (synthTask?.errorMessage ? redactSensitiveText(synthTask.errorMessage).slice(0, 300) : 'Summary synthesis did not complete successfully'),
     );
+    for (const it of items) await cleanupStagedContent(it.fileContentRef);
   }
 }

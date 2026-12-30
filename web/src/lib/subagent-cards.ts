@@ -123,6 +123,22 @@ export function shouldPollSubagentProposals(
   return false;
 }
 
+export function isSingleChoiceProposal(p: { selectionMode?: string }): boolean {
+  return p.selectionMode === 'single';
+}
+
+export function defaultSingleChoiceItemId(items: ReadonlyArray<{ itemId: string }>): string {
+  return items[0]?.itemId ?? '';
+}
+
+export function subagentChannelBadgeLabel(channelId: string | undefined, lang: string): string {
+  const zh = lang === 'zh';
+  if (channelId === 'direct_write') return zh ? '本地 · 零模型秒级' : 'Local · zero-model instant';
+  if (channelId === 'kimi_code_write') return zh ? '云端 · Kimi 订阅推理' : 'Cloud · Kimi subscription';
+  if (channelId === 'worktree_writer') return zh ? '本地 · worktree 工程流' : 'Local · worktree workflow';
+  return '';
+}
+
 export function formatSubagentToolSummary(inputs: Record<string, unknown> | undefined | null): string | null {
   if (!inputs || typeof inputs !== 'object') return null;
   const tool = typeof inputs['tool'] === 'string' && inputs['tool'].trim() ? inputs['tool'].trim() : '';

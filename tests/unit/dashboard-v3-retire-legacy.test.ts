@@ -30,7 +30,7 @@ test('P4B legacy v2 UI modules are deleted and server has no legacy shell depend
   }
 });
 
-test('P4B v3 frontend has zero /legacy links, legacy i18n keys, and Settings only holds 3 tabs', () => {
+test('P4B v3 frontend has zero /legacy links, legacy i18n keys, and Settings exposes current tabs without legacy projects', () => {
   const forbidden = ['/legacy', 'legacyLink', 'phasePreviewNote', 'openLegacyWorkbench'];
   for (const file of walkFiles('web/src', /\.(ts|tsx)$/)) {
     const src = fs.readFileSync(file, 'utf8');
@@ -40,7 +40,7 @@ test('P4B v3 frontend has zero /legacy links, legacy i18n keys, and Settings onl
   }
 
   const settingsSrc = fs.readFileSync('web/src/features/settings/SettingsWorkbench.tsx', 'utf8');
-  assert.ok(settingsSrc.includes("export type SettingsTab = 'models' | 'workers' | 'mcp';"), 'SettingsTab must only be models | workers | mcp');
+  assert.ok(settingsSrc.includes("export type SettingsTab = 'models' | 'mcp' | 'routing' | 'workers' | 'roles';"), 'SettingsTab must expose current tabs and exclude legacy projects');
   assert.ok(!settingsSrc.includes("['projects',"), 'Settings must not render legacy projects tab entry');
   assert.ok(!settingsSrc.includes('projects: ProjectSummary[]'), 'SettingsWorkbench props must not require legacy projects prop');
 

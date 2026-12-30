@@ -2,7 +2,10 @@ import { useState } from 'preact/hooks';
 import type { SubagentProposalView } from '../../lib/api';
 import type { Lang } from '../../lib/i18n';
 import {
+  defaultSingleChoiceItemId,
   formatSubagentToolSummary,
+  isSingleChoiceProposal,
+  subagentChannelBadgeLabel,
   subagentProposalStatusLabel,
   subagentRunStatusLabel,
 } from '../../lib/subagent-cards';
@@ -19,7 +22,12 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
   const [uncheckedIds, setUncheckedIds] = useState<Record<string, boolean>>({});
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [expandedBriefs, setExpandedBriefs] = useState<Record<string, boolean>>({});
+  const [chosenId, setChosenId] = useState<string>(() => defaultSingleChoiceItemId(proposal.items));
   const zh = lang === 'zh';
+  const isSingle = isSingleChoiceProposal(proposal);
+  const effectiveChosen = proposal.items.some((it) => it.itemId === chosenId)
+    ? chosenId
+    : defaultSingleChoiceItemId(proposal.items);
   const isPending = proposal.status === 'pending';
   const isRunning = proposal.status === 'running';
   const checkedIds = proposal.items.filter((it) => !uncheckedIds[it.itemId]).map((it) => it.itemId);
@@ -31,31 +39,46 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
       <div class="inline-card-head" style={{ alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
         <span class="inline-card-title">
           {statusTone ? <span class={`dot ${statusTone}`} /> : null}
-          {zh ? '子代理执行方案' : 'Subagent Plan'} · {subagentProposalStatusLabel(proposal.status, lang)}
+          {isSingle ? (zh ? '选择文件执行方式' : 'Choose File Execution') : (zh ? '子代理执行方案' : 'Subagent Plan')} · {subagentProposalStatusLabel(proposal.status, lang)}
         </span>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span class="mono" style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{proposal.items.length}</span>
           {isPending && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }} data-subagent-actions-top="true">
-              <button
-                type="button"
-                class="pill-btn primary"
-                data-subagent-decision="approve"
-                disabled={busy || checkedIds.length === 0}
-                onClick={() => void onDecide(proposal.proposalId, 'approve', checkedIds)}
-              >
-                {busy ? (zh ? '处理中…' : 'Working…') : (zh ? `批准并启动（${checkedIds.length}）` : `Approve & Launch (${checkedIds.length})`)}
-              </button>
-              <button
-                type="button"
-                class="pill-btn"
-                data-subagent-decision="approve_session"
-                title={zh ? '批准本次启动，并在本会话内对同风险类别（不含 shell / 部署 / admin）的子代理委派免重复确认；24 小时内有效，可随时撤销' : 'Approve now and skip repeat confirmation for same-category subagent delegations in this conversation'}
-                disabled={busy || checkedIds.length === 0}
-                onClick={() => void onDecide(proposal.proposalId, 'approve', checkedIds, true)}
-              >
-                {zh ? '批准，本会话同类免问' : 'Approve, remember in session'}
-              </button>
+              {!isSingle && (
+                <>
+                  <button
+                    type="button"
+                    class="pill-btn primary"
+                    data-subagent-decision="approve"
+                    disabled={busy || checkedIds.length === 0}
+                    onClick={() => void onDecide(proposal.proposalId, 'approve', checkedIds)}
+                  >
+                    {busy ? (zh ? '处理中…' : 'Working…') : (zh ? `批准并启动（${checkedIds.length}）` : `Approve & Launch (${checkedIds.length})`)}
+                  </button>
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    data-subagent-decision="approve_session"
+                    title={zh ? '批准本次启动，并在本会话内对同风险类别（不含 shell / 部署 / admin）的子代理委派免重复确认；24 小时内有效，可随时撤销' : 'Approve now and skip repeat confirmation for same-category subagent delegations in this conversation'}
+                    disabled={busy || checkedIds.length === 0}
+                    onClick={() => void onDecide(proposal.proposalId, 'approve', checkedIds, true)}
+                  >
+                    {zh ? '批准，本会话同类免问' : 'Approve, remember in session'}
+                  </button>
+                </>
+              )}
+              {isSingle && (
+                <button
+                  type="button"
+                  class="pill-btn primary"
+                  data-subagent-decision="approve_single"
+                  disabled={busy || !effectiveChosen}
+                  onClick={() => void onDecide(proposal.proposalId, 'approve', effectiveChosen ? [effectiveChosen] : [])}
+                >
+                  {busy ? (zh ? '处理中…' : 'Working…') : (zh ? '按所选方式执行' : 'Run selected method')}
+                </button>
+              )}
               <button
                 type="button"
                 class="pill-btn"
@@ -63,7 +86,9 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
                 disabled={busy}
                 onClick={() => void onDecide(proposal.proposalId, 'inline')}
               >
-                {zh ? '不用子代理，直接做' : 'Do it directly'}
+                {isSingle
+                  ? (zh ? '只在对话中给出代码（不写文件）' : 'Reply with code only (no file write)')
+                  : (zh ? '不用子代理，直接做' : 'Do it directly')}
               </button>
               <button
                 type="button"
@@ -88,7 +113,9 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
 
       {isPending && (
         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-          {zh ? '可勾选需要的子代理（也可只取消勾选单个项目）' : 'Select which subagents to launch'}
+          {isSingle
+            ? (zh ? '请选择一种执行方式（单选，确认后才开始执行）' : 'Choose one execution method (runs only after confirmation)')
+            : (zh ? '可勾选需要的子代理（也可只取消勾选单个项目）' : 'Select which subagents to launch')}
         </div>
       )}
 
@@ -102,7 +129,16 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
             <div key={it.itemId} data-subagent-item={it.itemId} style={{ border: '1px solid var(--border-subtle)', borderRadius: '6px', padding: '6px 8px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1, minWidth: 0 }}>
-                  {isPending && (
+                  {isPending && (isSingle ? (
+                    <input
+                      type="radio"
+                      name={`channel-${proposal.proposalId}`}
+                      data-subagent-radio={it.itemId}
+                      checked={effectiveChosen === it.itemId}
+                      disabled={busy}
+                      onChange={() => setChosenId(it.itemId)}
+                    />
+                  ) : (
                     <input
                       type="checkbox"
                       data-subagent-item-checkbox={it.itemId}
@@ -113,7 +149,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
                         setUncheckedIds((prev) => ({ ...prev, [it.itemId]: !checked }));
                       }}
                     />
-                  )}
+                  ))}
                   <strong style={{ fontSize: '12.5px' }}>{it.label || it.role}</strong>
                   <span class="mono" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{it.role}</span>
                 </label>
@@ -124,6 +160,19 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
                   </span>
                 )}
               </div>
+              {isSingle && it.channelId && (
+                <div style={{ marginTop: '3px', fontSize: '11.5px' }}>
+                  <span class="status-chip" data-channel-badge>
+                    {subagentChannelBadgeLabel(it.channelId, lang)}
+                    {it.fileContentRef ? ` · ${it.fileContentRef.bytes} B` : ''}
+                  </span>
+                </div>
+              )}
+              {isSingle && it.channelId === 'worktree_writer' && (
+                <div style={{ marginTop: '3px', fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  {zh ? '变更在隔离 git worktree 中生成，需审批合并后进入源目录' : 'Changes are created in an isolated git worktree and require merge approval'}
+                </div>
+              )}
               {toolSummary && (
                 <div style={{ marginTop: '2px', fontSize: '11.5px' }}>
                   <span class="status-chip" data-subagent-tool-summary>{zh ? '执行工具' : 'Tool'}: {toolSummary}</span>

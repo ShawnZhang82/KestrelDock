@@ -5,6 +5,8 @@ import { normalizeLimit } from './sqlite-helpers.js';
 export type SubagentProposalStatus = 'pending' | 'running' | 'completed' | 'cancelled' | 'failed';
 export type SubagentProposalDecision = 'approve' | 'inline' | 'cancel';
 export type SubagentProposalItemKind = 'agent' | 'instance';
+export type SubagentProposalSelectionMode = 'multi' | 'single';
+export type SubagentProposalChannelId = 'direct_write' | 'kimi_code_write' | 'worktree_writer';
 
 export interface SubagentProposalItem {
   itemId: string;
@@ -18,6 +20,8 @@ export interface SubagentProposalItem {
   runId: string | null;
   /** Set when the pipeline wait budget expired and the background child was cancelled/stopped. */
   wait_timed_out?: boolean;
+  channelId?: SubagentProposalChannelId;
+  fileContentRef?: { stagedPath: string; sha256: string; bytes: number; preview: string };
 }
 
 export interface SubagentProposalRecord {
@@ -42,9 +46,19 @@ export interface SubagentProposalRecord {
   decidedAt: string | null;
   finishedAt: string | null;
   ownerPid: number | null;
+  selectionMode: SubagentProposalSelectionMode;
 }
 
 const VALID_STATUSES = new Set<SubagentProposalStatus>(['pending', 'running', 'completed', 'cancelled', 'failed']);
+
+function normalizeFileContentRef(v: unknown): { stagedPath: string; sha256: string; bytes: number; preview: string } | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  if (typeof r['stagedPath'] !== 'string' || !r['stagedPath']
+    || typeof r['sha256'] !== 'string' || !r['sha256']
+    || typeof r['bytes'] !== 'number' || !Number.isFinite(r['bytes'])) return null;
+  return { stagedPath: r['stagedPath'], sha256: r['sha256'], bytes: r['bytes'], preview: String(r['preview'] ?? '') };
+}
 
 function normalizeItems(raw: unknown): SubagentProposalItem[] {
   if (!Array.isArray(raw)) return [];
@@ -55,6 +69,7 @@ function normalizeItems(raw: unknown): SubagentProposalItem[] {
     const itemId = typeof r['itemId'] === 'string' && r['itemId'] ? r['itemId'] : `it_${out.length}`;
     const role = String(r['role'] ?? '').trim();
     if (!role) continue;
+    const fileContentRef = normalizeFileContentRef(r['fileContentRef']);
     out.push({
       itemId,
       kind: r['kind'] === 'instance' ? 'instance' : 'agent',
@@ -68,6 +83,10 @@ function normalizeItems(raw: unknown): SubagentProposalItem[] {
         : {}),
       runId: typeof r['runId'] === 'string' && r['runId'] ? r['runId'] : null,
       ...(r['wait_timed_out'] === true ? { wait_timed_out: true } : {}),
+      ...(r['channelId'] === 'direct_write' || r['channelId'] === 'kimi_code_write' || r['channelId'] === 'worktree_writer'
+        ? { channelId: r['channelId'] }
+        : {}),
+      ...(fileContentRef ? { fileContentRef } : {}),
     });
   }
   return out;
@@ -107,6 +126,7 @@ export class SubagentProposalRepository {
       decidedAt: typeof row['decided_at'] === 'string' ? row['decided_at'] : null,
       finishedAt: typeof row['finished_at'] === 'string' ? row['finished_at'] : null,
       ownerPid: row['owner_pid'] !== null && row['owner_pid'] !== undefined ? Number(row['owner_pid']) : null,
+      selectionMode: row['selection_mode'] === 'single' ? 'single' : 'multi',
     };
   }
 
@@ -122,6 +142,7 @@ export class SubagentProposalRepository {
     items: SubagentProposalItem[];
     originalRequest: string;
     workspace?: string | null;
+    selectionMode?: SubagentProposalSelectionMode;
   }): SubagentProposalRecord {
     const proposalId = input.proposalId.trim();
     if (!proposalId || !input.parentRunId.trim() || !input.parentRole.trim()) {
@@ -133,8 +154,8 @@ export class SubagentProposalRepository {
         `INSERT INTO subagent_proposals (
           proposal_id, thread_id, parent_run_id, parent_agent_id, parent_role, tenant_id,
           status, decision, policy, reason, items_json, original_request, parent_summary,
-          workspace, origin_message_id, synthesis_run_id, error, created_at, decided_at, finished_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, ?, NULL, NULL)`,
+          workspace, origin_message_id, synthesis_run_id, error, created_at, decided_at, finished_at, selection_mode
+        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?, NULL, ?, NULL, NULL, NULL, ?, NULL, NULL, ?)`,
       )
       .run(
         proposalId,
@@ -149,6 +170,7 @@ export class SubagentProposalRepository {
         redactSensitiveText(String(input.originalRequest ?? '')).slice(0, 8000),
         input.workspace ?? null,
         now,
+        input.selectionMode === 'single' ? 'single' : 'multi',
       );
     const created = this.get(proposalId);
     if (!created) throw new Error(`Subagent proposal '${proposalId}' missing after insert`);
@@ -221,7 +243,7 @@ export class SubagentProposalRepository {
     maxItems = 6,
   ): SubagentProposalRecord | null {
     const existing = this.get(proposalId);
-    if (!existing || existing.status !== 'pending') return null;
+    if (!existing || existing.status !== 'pending' || existing.selectionMode === 'single') return null;
     const merged = [...existing.items];
     const seenIds = new Set(merged.map((it) => it.itemId));
     for (const incoming of normalizeItems(items)) {
@@ -231,7 +253,7 @@ export class SubagentProposalRepository {
       seenIds.add(incoming.itemId);
     }
     const res = this.db
-      .prepare("UPDATE subagent_proposals SET items_json = ? WHERE proposal_id = ? AND status = 'pending'")
+      .prepare("UPDATE subagent_proposals SET items_json = ? WHERE proposal_id = ? AND status = 'pending' AND selection_mode = 'multi'")
       .run(redactSensitiveJson(JSON.stringify(merged)), proposalId);
     return Number(res.changes ?? 0) === 1 ? this.get(proposalId) : null;
   }

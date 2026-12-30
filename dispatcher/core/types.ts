@@ -1123,6 +1123,14 @@ export interface BlackboardRuntimeHook {
 }
 
 export interface DelegationRuntimeHook {
+  proposeFileWrite?(input: { path: string; content: string; brief: string }): Promise<{
+    ok: boolean;
+    decision: 'proposed' | 'denied';
+    proposalId?: string;
+    status?: string;
+    errorCode?: string;
+    errorMessage?: string;
+  }>;
   delegateSubtask(input: {
     role?: string;
     targetAgentId?: string;

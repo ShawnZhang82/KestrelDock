@@ -49,6 +49,7 @@ function makeFakeStore() {
         decidedAt: null,
         finishedAt: null,
         ownerPid: null,
+        selectionMode: input.selectionMode === 'single' ? 'single' : 'multi',
       };
       proposals.set(input.proposalId, rec);
       return rec;

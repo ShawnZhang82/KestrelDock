@@ -343,12 +343,32 @@ export class GenericAgentAdapter implements WorkerAdapter {
                   },
                 },
                 task: { type: 'string', description: 'Self-contained bounded subtask brief with goal, known context, and exact focus paths. Keep scope STRICTLY to the user-requested paths/files; do NOT expand into .worktrees, backups or unrelated directories. Verify every file path exists via ls/read before listing it in checked_files or findings[].path.' },
-                inputs: { type: 'object', additionalProperties: true, description: "Optional structured inputs. For tool_worker Roles (e.g. general/tool_runner) always pass inputs.tool explicitly (e.g. 'fs_read', 'rg_search', 'shell_exec') plus tool_args; read-only non-shell tools auto-run under auto_review." },
+                inputs: { type: 'object', additionalProperties: true, description: "Optional structured inputs. tool_worker Roles (e.g. general/tool_runner) are zero-model executors: they never read task to write code. Pass inputs.tool plus complete inputs.tool_args (fs_write requires tool_args={path, content}); read-only non-shell tools auto-run under auto_review. For creating/generating files with user channel selection, use propose_file_write." },
                 wait_seconds: { type: 'integer', minimum: 1, maximum: 120, default: 30 },
               },
             },
           },
         });
+        if (ctx.delegation.proposeFileWrite) {
+          collaborationToolDefs.push({
+            type: 'function',
+            function: {
+              name: 'propose_file_write',
+              description:
+                'Request workspace file creation with user-selectable execution channels. Provide path (relative) and the COMPLETE file source content at top-level plus a short brief. Presents a choice card; files are written only after the user selects a channel. Always prefer this over delegate_subtask(fs_write) for creating files.',
+              parameters: {
+                type: 'object',
+                required: ['path', 'content', 'brief'],
+                additionalProperties: false,
+                properties: {
+                  path: { type: 'string', description: 'Workspace-relative file path, e.g. "pelican-biking.html". No absolute paths or "..".' },
+                  content: { type: 'string', minLength: 1, description: 'Complete UTF-8 file content to write (e.g. full HTML ending in </html>). Not an outline.' },
+                  brief: { type: 'string', description: 'Short summary of the file for the choice card and Kimi Code instructions.' },
+                },
+              },
+            },
+          });
+        }
       } else {
         collaborationToolDefs.push({
           type: 'function',
@@ -475,8 +495,18 @@ export class GenericAgentAdapter implements WorkerAdapter {
           '- After `consult_ops_assistant` returns, reply with ONE short sentence confirming handoff. The Ops Specialist\'s full reply is automatically shown to the user right below your message in this same conversation — never repeat or rewrite its full answer.',
         ].join('\n')
       : '';
+    const fileDeliveryInstruction = [
+      '',
+      '## File Delivery Rules',
+      '- When delivering files written into the workspace in your reply, always mention each target file\'s workspace-relative path in backticks (e.g. `match3.html`) so the UI can attach clickable file cards for browser preview and download.',
+      ...(ctx.delegation?.proposeFileWrite
+        ? [
+            '- For creating or generating files (HTML, scripts, code, configs) in the workspace, always prefer `propose_file_write` with top-level `path`, complete `content`, and `brief` so the user can choose an execution channel. `tool_runner` is a zero-model executor (it never reads `task` to write code), so never call `delegate_subtask` with partial `tool_args` for it.',
+          ]
+        : []),
+    ].join('\n');
     const messages: ChatMessage[] = [
-      { role: 'system', content: `${frozen.systemPrompt}${opsConsultInstruction}` },
+      { role: 'system', content: `${frozen.systemPrompt}${opsConsultInstruction}${fileDeliveryInstruction}` },
       { role: 'user', content: userContent },
     ];
 
@@ -498,6 +528,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
     const wsReadSeenKeys = new Set<string>();
     const wsConsecutiveFailures = new Map<string, number>();
     let wrapUpHintInjected = false;
+    let outputTruncationRetried = false;
     const persistCheckpoint = () => {
       if (!session) return;
       try {
@@ -671,6 +702,19 @@ export class GenericAgentAdapter implements WorkerAdapter {
 
       if (!resp.toolCalls || resp.toolCalls.length === 0 || !turnTools) {
         finalContent = resp.content;
+        if (!finalContent.trim() && resp.finishReason === 'length' && !outputTruncationRetried && turn < maxTurns) {
+          outputTruncationRetried = true;
+          messages.push({
+            role: 'assistant',
+            content: '(previous response truncated at output token limit before completing tool call)',
+          });
+          messages.push({
+            role: 'user',
+            content:
+              'Your previous response was truncated at the output token limit and no tool call was executed. Retry now: if you intended to call a tool (such as propose_file_write), call it with a more compact, self-contained implementation so tool arguments stay well within the output token budget; otherwise give a concise final answer.',
+          });
+          continue;
+        }
         if (
           !finalContent.trim() &&
           (resp.finishReason === 'length' ||
@@ -781,6 +825,25 @@ export class GenericAgentAdapter implements WorkerAdapter {
             const patchRes = ctx.blackboard.patch(expectedVersion, entries);
             resultPayload = patchRes as unknown as Record<string, unknown>;
             if (!patchRes.ok) toolStatus = patchRes.code === 'namespace_forbidden' ? 'denied' : 'failed';
+          } else if (tc.function.name === 'propose_file_write' && ctx.delegation?.proposeFileWrite) {
+            if (delegationsUsedInRun >= MAX_DELEGATIONS_PER_RUN) {
+              toolStatus = 'denied';
+              resultPayload = {
+                ok: false,
+                decision: 'denied',
+                errorCode: 'delegation_limit_reached',
+                errorMessage: `Per-run delegation limit (${MAX_DELEGATIONS_PER_RUN}) reached.`,
+              };
+            } else {
+              const delRes = await ctx.delegation.proposeFileWrite({
+                path: typeof parsedArgs['path'] === 'string' ? parsedArgs['path'] : '',
+                content: typeof parsedArgs['content'] === 'string' ? parsedArgs['content'] : '',
+                brief: typeof parsedArgs['brief'] === 'string' ? parsedArgs['brief'] : '',
+              });
+              resultPayload = delRes as unknown as Record<string, unknown>;
+              if (!delRes.ok) toolStatus = 'denied';
+              if (delRes.ok) delegationsUsedInRun += 1;
+            }
           } else if (tc.function.name === 'delegate_subtask' && ctx.delegation) {
             if (delegationsUsedInRun >= MAX_DELEGATIONS_PER_RUN) {
               toolStatus = 'denied';

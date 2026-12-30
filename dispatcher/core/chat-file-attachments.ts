@@ -145,6 +145,8 @@ export function buildTaskFileAttachments(task: TaskRecord): ChatFileAttachment[]
   }
 
   const candidates = new Set<string>();
+  const summaryTexts: string[] = [];
+  if (typeof task.summary === 'string' && task.summary) summaryTexts.push(task.summary);
   if (task.resultJson) {
     try {
       const res = JSON.parse(task.resultJson) as Record<string, unknown>;
@@ -157,12 +159,25 @@ export function buildTaskFileAttachments(task: TaskRecord): ChatFileAttachment[]
           for (const v of arr.slice(0, 10)) if (typeof v === 'string' && v.trim()) candidates.add(v.trim());
         }
       }
+      if (typeof res['summary'] === 'string' && res['summary']) summaryTexts.push(res['summary']);
     } catch { /* ignore malformed resultJson */ }
   }
 
+  for (const text of summaryTexts) {
+    for (const m of text.matchAll(/`([^`\n]{1,300})`/g)) {
+      const v = m[1]?.trim();
+      if (v) candidates.add(v);
+    }
+    for (const m of text.matchAll(/[\w.-]+\.(?:html?|pdf|json|csv|txt|md|py|js|ts|css|sh|xlsx|docx|pptx|zip|png|jpe?g|webp)/gi)) {
+      if (m[0]) candidates.add(m[0]);
+    }
+  }
+
   let addedWs = 0;
+  let scanned = 0;
   for (const candidate of candidates) {
-    if (addedWs >= 10) break;
+    if (addedWs >= 10 || scanned >= 40) break;
+    scanned += 1;
     const resolved = resolveSafeWorkspaceFileForDelivery([task.sourceWorkspace], task.sourceWorkspace, candidate);
     if (!resolved.ok) continue;
     const st = fs.statSync(resolved.absPath);

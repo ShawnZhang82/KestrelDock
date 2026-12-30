@@ -791,7 +791,8 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         created_at TEXT NOT NULL,
         decided_at TEXT,
         finished_at TEXT,
-        owner_pid INTEGER
+        owner_pid INTEGER,
+        selection_mode TEXT NOT NULL DEFAULT 'multi'
       );
       CREATE INDEX IF NOT EXISTS idx_subagent_proposals_thread
         ON subagent_proposals(thread_id, created_at DESC);
@@ -882,6 +883,9 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
     const subagentProposalCols = db.prepare('PRAGMA table_info(subagent_proposals)').all() as unknown as Array<{ name: string }>;
     if (!subagentProposalCols.some((c) => c.name === 'owner_pid')) {
       db.exec('ALTER TABLE subagent_proposals ADD COLUMN owner_pid INTEGER');
+    }
+    if (!subagentProposalCols.some((c) => c.name === 'selection_mode')) {
+      db.exec("ALTER TABLE subagent_proposals ADD COLUMN selection_mode TEXT NOT NULL DEFAULT 'multi'");
     }
 
     // P44: forward-compatible guards for the ops autonomy tables. New tables are

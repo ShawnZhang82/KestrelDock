@@ -168,7 +168,7 @@ export function QuickAgentModal({
         <div class="empty-state" style={{ padding: '18px' }}>{zh ? '正在加载 Agent 配置…' : 'Loading configuration…'}</div>
       ) : (
         <AgentConfigForm
-          key={`${agentId ?? '__new__'}:${detail.updated_at ?? ''}:${agentSummaryObj?.has_local_override ? '1' : '0'}`}
+          key={`${agentId ?? '__new__'}:${detail.version ?? ''}:${agentSummaryObj?.has_local_override ? '1' : '0'}`}
           mode="assistant"
           initialId={isEdit ? agentId : undefined}
           initial={detail}

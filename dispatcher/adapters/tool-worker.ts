@@ -1087,7 +1087,7 @@ async function runFsRead(
   args: Record<string, unknown>,
 ): Promise<DeterministicToolRunResult> {
   const relPath = typeof args['path'] === 'string' ? args['path'].trim() : '';
-  if (!relPath) throw new Error('fs_read requires tool_args.path');
+  if (!relPath) throw new PolicyViolationError('invalid_request', 'fs_read requires tool_args.path');
   const fullPath = resolveConfinedPath(workdir, relPath);
   const raw = await fsp.readFile(fullPath, 'utf8');
   const lines = raw.split(/\r?\n/);
@@ -1186,8 +1186,8 @@ async function runFsWrite(
   args: Record<string, unknown>,
 ): Promise<DeterministicToolRunResult> {
   const relPath = typeof args['path'] === 'string' ? args['path'].trim() : '';
-  if (!relPath) throw new Error('fs_write requires tool_args.path');
-  if (typeof args['content'] !== 'string') throw new Error('fs_write requires string tool_args.content');
+  if (!relPath) throw new PolicyViolationError('invalid_request', 'fs_write requires tool_args.path');
+  if (typeof args['content'] !== 'string') throw new PolicyViolationError('invalid_request', 'fs_write requires string tool_args.content');
   const append = Boolean(args['append']);
   const fullPath = resolveConfinedPath(workdir, relPath, true);
   await fsp.mkdir(path.dirname(fullPath), { recursive: true });
@@ -1220,7 +1220,7 @@ async function runFsEdit(
   const target = typeof args['target'] === 'string' ? args['target'] : '';
   const replacement = typeof args['replacement'] === 'string' ? args['replacement'] : '';
   const replaceAll = Boolean(args['replace_all']);
-  if (!relPath || !target) throw new Error('fs_edit requires tool_args.path and non-empty tool_args.target');
+  if (!relPath || !target) throw new PolicyViolationError('invalid_request', 'fs_edit requires tool_args.path and non-empty tool_args.target');
 
   const fullPath = resolveConfinedPath(workdir, relPath);
   const original = await fsp.readFile(fullPath, 'utf8');
@@ -1250,7 +1250,7 @@ async function runFsMkdir(
   args: Record<string, unknown>,
 ): Promise<DeterministicToolRunResult> {
   const relPath = typeof args['path'] === 'string' ? args['path'].trim() : '';
-  if (!relPath) throw new Error('fs_mkdir requires tool_args.path');
+  if (!relPath) throw new PolicyViolationError('invalid_request', 'fs_mkdir requires tool_args.path');
   const fullPath = resolveConfinedPath(workdir, relPath, true);
   await fsp.mkdir(fullPath, { recursive: true });
   const md = `# Directory Created\n\n- Path: \`${relPath}\``;

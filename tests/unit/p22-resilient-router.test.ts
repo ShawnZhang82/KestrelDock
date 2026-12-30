@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, it } from 'node:test';
 import {
@@ -460,23 +462,30 @@ describe('P22.1–P22.2 ResilientBackendRouter: multi-key pools, fallback chains
     });
     assert.equal(parsedBinding.max_output_tokens, 8192);
 
-    // 2. Built-in profile tiered defaults
-    const macCfg = loadConfig({ profileName: 'mac-m5max-128g-omlx' });
-    assert.equal(macCfg.capabilityBindings['coding_fast']?.max_output_tokens, 4096);
-    assert.equal(macCfg.capabilityBindings['coding_deep']?.max_output_tokens, 16384);
-    assert.equal(macCfg.capabilityBindings['coding_deep']?.thinking_budget, 4096);
-    assert.equal(macCfg.capabilityBindings['general_research']?.max_output_tokens, 8192);
-    assert.equal(macCfg.capabilityBindings['vision_inspect']?.max_output_tokens, 4096);
+    // 2. Built-in profile tiered defaults (isolated from machine user backends.yaml)
+    const prevBackendsFile = process.env['KESTRELDOCK_BACKENDS_FILE'];
+    process.env['KESTRELDOCK_BACKENDS_FILE'] = path.join(os.tmpdir(), `kdk-missing-backends-${process.pid}.yaml`);
+    try {
+      const macCfg = loadConfig({ profileName: 'mac-m5max-128g-omlx' });
+      assert.equal(macCfg.capabilityBindings['coding_fast']?.max_output_tokens, 4096);
+      assert.equal(macCfg.capabilityBindings['coding_deep']?.max_output_tokens, 16384);
+      assert.equal(macCfg.capabilityBindings['coding_deep']?.thinking_budget, 4096);
+      assert.equal(macCfg.capabilityBindings['general_research']?.max_output_tokens, 16384);
+      assert.equal(macCfg.capabilityBindings['vision_inspect']?.max_output_tokens, 4096);
 
-    const vllmCfg = loadConfig({ profileName: 'linux-nvidia-vllm' });
-    assert.equal(vllmCfg.capabilityBindings['coding_deep']?.max_output_tokens, 16384);
-    assert.equal(vllmCfg.capabilityBindings['general_research']?.max_output_tokens, 8192);
+      const vllmCfg = loadConfig({ profileName: 'linux-nvidia-vllm' });
+      assert.equal(vllmCfg.capabilityBindings['coding_deep']?.max_output_tokens, 16384);
+      assert.equal(vllmCfg.capabilityBindings['general_research']?.max_output_tokens, 8192);
 
-    const llamaCfg = loadConfig({ profileName: 'cross-platform-llamacpp' });
-    assert.equal(llamaCfg.capabilityBindings['coding_fast']?.max_output_tokens, 4096);
-    assert.equal(llamaCfg.capabilityBindings['coding_deep']?.max_output_tokens, 8192);
-    assert.equal(llamaCfg.capabilityBindings['general_research']?.max_output_tokens, 6144);
-    assert.equal(llamaCfg.capabilityBindings['vision_inspect']?.max_output_tokens, 4096);
+      const llamaCfg = loadConfig({ profileName: 'cross-platform-llamacpp' });
+      assert.equal(llamaCfg.capabilityBindings['coding_fast']?.max_output_tokens, 4096);
+      assert.equal(llamaCfg.capabilityBindings['coding_deep']?.max_output_tokens, 8192);
+      assert.equal(llamaCfg.capabilityBindings['general_research']?.max_output_tokens, 6144);
+      assert.equal(llamaCfg.capabilityBindings['vision_inspect']?.max_output_tokens, 4096);
+    } finally {
+      if (prevBackendsFile === undefined) delete process.env['KESTRELDOCK_BACKENDS_FILE'];
+      else process.env['KESTRELDOCK_BACKENDS_FILE'] = prevBackendsFile;
+    }
 
     // 3. ResilientBackendRouter clamps capability max_output_tokens to model-level ceiling
     const seenRouterMaxTokens: number[] = [];

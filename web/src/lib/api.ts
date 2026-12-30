@@ -1072,6 +1072,8 @@ export interface SubagentProposalItemView {
   run_summary?: string | null;
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
+  channelId?: 'direct_write' | 'kimi_code_write' | 'worktree_writer';
+  fileContentRef?: { stagedPath: string; sha256: string; bytes: number; preview: string };
 }
 
 export interface SubagentProposalView {
@@ -1095,6 +1097,7 @@ export interface SubagentProposalView {
   createdAt: string;
   decidedAt: string | null;
   finishedAt: string | null;
+  selectionMode?: 'multi' | 'single';
 }
 
 export interface ChatFileAttachment {

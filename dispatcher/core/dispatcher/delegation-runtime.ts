@@ -4,6 +4,7 @@ import type { RoleRegistry } from '../registry.js';
 import type { StateStore } from '../state-store.js';
 import type { DelegationRuntimeHook, RoleDefinition, TaskAuditContext } from '../types.js';
 import { PolicyViolationError } from '../policy.js';
+import { validateToolWorkerToolArgs } from '../tool-args-validation.js';
 import { applyPermissionProfileEnvelope } from '../permission-profile.js';
 import {
   buildEphemeralAgentEntry,
@@ -18,7 +19,12 @@ import {
   type SubagentPolicy,
 } from '../subagent-instance.js';
 import type { SubagentInstanceRecord } from '../store/subagent-instance-repository.js';
-import type { SubagentProposalItem } from '../store/subagent-proposal-repository.js';
+import type { SubagentProposalItem, SubagentProposalSelectionMode } from '../store/subagent-proposal-repository.js';
+import {
+  PROPOSAL_STAGING_DEFAULT_DIR,
+  buildFileWriteChannelItems,
+  validateProposeFileWriteInput,
+} from '../file-write-channels.js';
 
 type DelegateChildResult = {
   decision: 'approved' | 'escalated' | 'denied' | string;
@@ -62,10 +68,16 @@ export interface CreateRuntimeDelegationArgs {
     get: (id: string) => SubagentInstanceRecord | null;
     markUsed: (id: string) => void;
   };
+  workspaceWorkdir?: string | null;
+  originalRequest?: string;
+  proposalStagingDir?: string;
+  isGitWorkTree?: (dir: string) => boolean;
   createProposal?: (input: {
     policy: SubagentPolicy;
     reason: string;
     items: SubagentProposalItem[];
+    selectionMode?: SubagentProposalSelectionMode;
+    proposalId?: string;
   }) => { proposalId: string };
   delegateChildTaskFn?: (
     parentRunId: string,
@@ -137,7 +149,45 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
     errorMessage,
   });
 
+  const proposeFileWrite: NonNullable<DelegationRuntimeHook['proposeFileWrite']> = async (input) => {
+    if (mode !== 'subagents_only') {
+      return { ok: false, decision: 'denied', errorCode: 'delegation_unavailable', errorMessage: 'File creation proposals are only available in subagents_only mode' };
+    }
+    const checked = validateProposeFileWriteInput(input);
+    if (!checked.ok) {
+      return { ok: false, decision: 'denied', errorCode: 'invalid_file_request', errorMessage: checked.error };
+    }
+    if (!createProposal) {
+      return { ok: false, decision: 'denied', errorCode: 'delegation_proposal_unavailable', errorMessage: 'Proposal store is not configured' };
+    }
+    const proposalId = `sp_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const items = buildFileWriteChannelItems({
+      input: checked.value,
+      originalRequest: String(args.originalRequest ?? stateStore.getTask(runId)?.task ?? input.brief),
+      workspaceWorkdir: args.workspaceWorkdir ?? null,
+      parentDataPolicy,
+      roleRegistry,
+      ...(args.isGitWorkTree ? { isGitWorkTree: args.isGitWorkTree } : {}),
+      stagingDir: args.proposalStagingDir ?? PROPOSAL_STAGING_DEFAULT_DIR,
+      proposalId,
+    });
+    const created = createProposal({
+      policy: subagentPolicy,
+      reason: 'Choose how to create the requested file',
+      items,
+      selectionMode: 'single',
+      proposalId,
+    });
+    return {
+      ok: true,
+      decision: 'proposed',
+      proposalId: created.proposalId,
+      status: 'awaiting_user_confirmation',
+    };
+  };
+
   const hook: DelegationRuntimeHook = {
+    proposeFileWrite,
     delegateSubtask: async (input) => {
       try {
         const waitSeconds = Math.max(1, Math.min(120, input.waitSeconds ?? 30));
@@ -243,6 +293,16 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
           }
           if (parentDataPolicy === 'local_only' && childDp === 'cloud_allowed') {
             return denied('delegation_policy_denied', `Subagent '${entry.id}' data_policy exceeds parent local_only policy`);
+          }
+          if (childRole.adapter === 'tool_worker') {
+            const workerTool = resolveEffectiveToolWorkerTool(effectiveInputs);
+            const argError = validateToolWorkerToolArgs(workerTool, effectiveInputs?.['tool_args']);
+            if (argError) {
+              return denied(
+                'invalid_tool_args',
+                `${argError}。tool_runner 是零模型执行器，不读取 task 自动编写参数，请在 inputs.tool_args 中直接提供完整参数；创建新文件请改用 propose_file_write。`,
+              );
+            }
           }
 
           let depthHops = 0;
