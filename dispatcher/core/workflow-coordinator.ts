@@ -179,6 +179,14 @@ export interface WorkflowCoordinatorDeps {
   nodeFederation: NodeFederationManager;
   /** Ensure chat-bound execution session for a conversation thread (wired by dispatcher). */
   ensureChatThreadSession?: (chatThreadId: string, tenantId: string | null) => string | null;
+  /** P56.5: Notify scheduler event bus when a workflow run reaches terminal state. */
+  onWorkflowRunFinished?: (info: {
+    runId: string;
+    workflowId: string;
+    status: 'succeeded' | 'failed' | 'partial';
+    errorCode?: string | null;
+    tenantId?: string | null;
+  }) => void;
   capabilityBindings: Record<string, CapabilityBinding>;
   workflowPlatform?: WorkflowPlatformHook;
   collectPlacementCandidates: () => Promise<{
@@ -2569,6 +2577,15 @@ export class WorkflowPlatformCoordinator {
         errorCode: 'mandatory_gate_not_passed',
         blockingStageId: blockedMandatoryGate.nodeId,
       });
+      try {
+        this.deps.onWorkflowRunFinished?.({
+          runId,
+          workflowId: finalRun.workflowId,
+          status: 'failed',
+          errorCode: 'mandatory_gate_not_passed',
+          tenantId: finalRun.tenantId ?? null,
+        });
+      } catch { /* non-fatal */ }
       return;
     }
 
@@ -2585,6 +2602,15 @@ export class WorkflowPlatformCoordinator {
         errorCode: failedStage?.errorCode ?? 'workflow_stage_failed',
         failedStageId: failedStage?.nodeId ?? null,
       });
+      try {
+        this.deps.onWorkflowRunFinished?.({
+          runId,
+          workflowId: finalRun.workflowId,
+          status: 'failed',
+          errorCode: failedStage?.errorCode ?? 'workflow_stage_failed',
+          tenantId: finalRun.tenantId ?? null,
+        });
+      } catch { /* non-fatal */ }
       return;
     }
 
@@ -2594,6 +2620,15 @@ export class WorkflowPlatformCoordinator {
         errorCode: 'workflow_incomplete',
         errorMessage: 'Workflow stopped with pending stages remaining.',
       });
+      try {
+        this.deps.onWorkflowRunFinished?.({
+          runId,
+          workflowId: finalRun.workflowId,
+          status: 'partial',
+          errorCode: 'workflow_incomplete',
+          tenantId: finalRun.tenantId ?? null,
+        });
+      } catch { /* non-fatal */ }
       return;
     }
 
@@ -2614,6 +2649,15 @@ export class WorkflowPlatformCoordinator {
       completedStages: allStageStates.filter((s) => s.status === 'succeeded').length,
       skippedStages: allStageStates.filter((s) => s.status === 'skipped').length,
     });
+    try {
+      this.deps.onWorkflowRunFinished?.({
+        runId,
+        workflowId: finalRun.workflowId,
+        status: 'succeeded',
+        errorCode: null,
+        tenantId: finalRun.tenantId ?? null,
+      });
+    } catch { /* non-fatal */ }
   }
 
   private async executeSingleStage(

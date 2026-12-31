@@ -7,8 +7,9 @@ import { AgentQualitySection } from './AgentQualitySection';
 import { AgentRouteSection } from './AgentRouteSection';
 import { AgentRunDetailModal } from './AgentRunDetailModal';
 import { AgentRunsSection, DEFAULT_RUNS_FILTER, type AgentRunsFilterState } from './AgentRunsSection';
+import { GoldenEvalSection } from './GoldenEvalSection';
 
-type OpsSubTab = 'runs' | 'quality';
+type OpsSubTab = 'runs' | 'quality' | 'evals';
 
 export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeContextNonce = 0 }: {
   lang: Lang;
@@ -56,6 +57,7 @@ export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeCon
         tabs={[
           { id: 'runs', label: zh ? '运行记录' : 'Runs' },
           { id: 'quality', label: zh ? '质量报告' : 'Quality' },
+          { id: 'evals', label: zh ? 'Golden Eval 评测' : 'Golden Evals' },
         ]}
       />
 
@@ -75,6 +77,9 @@ export function AgentOpsPanel({ lang, roleGroups, externalNodeId = null, nodeCon
           presetReportUrl={qualityReportUrl}
           queryNonce={qualityQueryNonce}
         />
+      )}
+      {subTab === 'evals' && (
+        <GoldenEvalSection zh={zh} />
       )}
 
       <details

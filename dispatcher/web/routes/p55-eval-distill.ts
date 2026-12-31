@@ -1,4 +1,5 @@
 import { PolicyViolationError } from '../../core/policy.js';
+import { parseFederatedRunId } from '../../core/node-federation.js';
 import { distillThreadToWorkflowDraft } from '../../core/agent-workflow-distiller.js';
 import {
   captureGoldenEvalCaseFromThread,
@@ -132,17 +133,40 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
         slicedSuite,
         async (evalCase) => {
           const startedAt = Date.now();
+          if (evalCase.targetKind === 'team') {
+            try {
+              const teamRun = await dispatcher.agentTeams.runTeamTask(evalCase.targetId, {
+                prompt: evalCase.prompt,
+                ...(evalCase.workspaceFixture ? { workspace: evalCase.workspaceFixture } : {}),
+                ...(targetNode ? { targetNode } : {}),
+                ...(tenantId ? { tenantId } : {}),
+              });
+              const outcome = teamRun.results?.[evalCase.targetId] ?? Object.values(teamRun.results ?? {})[0];
+              const status = teamRun.status === 'succeeded' ? 'succeeded' : 'failed';
+              return {
+                outputText: outcome?.finalSummary || '',
+                durationMs: Date.now() - startedAt,
+                tokensUsed: 0,
+                workspaceDir: evalCase.workspaceFixture ?? null,
+                status,
+              };
+            } catch (err) {
+              return {
+                outputText: err instanceof Error ? err.message : String(err),
+                durationMs: Date.now() - startedAt,
+                tokensUsed: 0,
+                workspaceDir: evalCase.workspaceFixture ?? null,
+                status: 'failed',
+              };
+            }
+          }
           const dispatchReq: Record<string, unknown> = {
             task: evalCase.prompt,
             wait_seconds: waitSeconds,
+            agent_id: evalCase.targetId,
             ...(targetNode ? { target_node: targetNode } : {}),
             ...(evalCase.workspaceFixture ? { inputs: { workspace: evalCase.workspaceFixture } } : {}),
           };
-          if (evalCase.targetKind === 'agent') {
-            dispatchReq['agent_id'] = evalCase.targetId;
-          } else {
-            dispatchReq['role'] = 'general/researcher';
-          }
           try {
             const view = await dispatcher.dispatchTask(dispatchReq, {
               auditContext: {
@@ -150,7 +174,9 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
               },
             });
             const row = dispatcher.stateStore.getTask(view.run_id);
-            const tokensUsed = extractTokensFromMetricsJson(row?.metricsJson);
+            const tokensUsed = row
+              ? extractTokensFromMetricsJson(row.metricsJson)
+              : extractTokensFromMetricsJson(view.metrics ? JSON.stringify(view.metrics) : null);
             const summaryText =
               typeof view.summary === 'string' && view.summary.trim()
                 ? view.summary
@@ -267,13 +293,28 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
     try {
       const messages = dispatcher.agentTeams.listChatMessages(threadId, tenantId, 200);
       const tokensByRunId = new Map<string, number>();
+      let remoteLookups = 0;
       for (const m of messages) {
-        const runId = typeof (m.metadata as Record<string, unknown>)['taskRunId'] === 'string'
-          ? String((m.metadata as Record<string, unknown>)['taskRunId'])
+        const meta = m.metadata as Record<string, unknown>;
+        const runId = typeof meta['taskRunId'] === 'string'
+          ? String(meta['taskRunId'])
           : '';
         if (runId && !tokensByRunId.has(runId)) {
           const row = dispatcher.stateStore.getTask(runId);
-          tokensByRunId.set(runId, extractTokensFromMetricsJson(row?.metricsJson));
+          if (row) {
+            tokensByRunId.set(runId, extractTokensFromMetricsJson(row.metricsJson));
+          } else if (typeof meta['tokensUsed'] === 'number' && Number.isFinite(meta['tokensUsed'])) {
+            tokensByRunId.set(runId, meta['tokensUsed']);
+          } else if (parseFederatedRunId(runId) && remoteLookups < 8) {
+            remoteLookups += 1;
+            try {
+              const remoteTask = await dispatcher.getTaskAsync(runId, tenantId ? { tenantId } : undefined);
+              const rawMetrics = remoteTask?.metrics ? JSON.stringify(remoteTask.metrics) : null;
+              tokensByRunId.set(runId, extractTokensFromMetricsJson(rawMetrics));
+            } catch {
+              tokensByRunId.set(runId, 0);
+            }
+          }
         }
       }
       const ledger = computeReworkCostLedger({ threadId, messages, taskTokensByRunId: tokensByRunId });
@@ -291,13 +332,14 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
   const timelineMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/timeline$/);
   if (method === 'GET' && timelineMatch?.[1]) {
     const runId = safeDecodePathSegment(timelineMatch[1]);
-    const task = dispatcher.getTask(runId);
+    const task = await dispatcher.getTaskAsync(runId, tenantId ? { tenantId } : undefined).catch(() => null);
     const taskTenant = task?.audit_context?.tenantId ?? null;
     if (!task || (tenantId !== undefined && taskTenant !== tenantId)) {
       sendJson(res, 404, { error: { code: 'task_not_found', message: `Task not found: ${runId}` } });
       return true;
     }
-    const events = dispatcher.stateStore.getEvents(runId, 500, 0);
+    const eventPage = await dispatcher.getTaskEvents(runId, 500, 0).catch(() => null);
+    const events = eventPage?.events ?? dispatcher.stateStore.getEvents(runId, 500, 0);
     const timeline = buildTaskTraceTimeline({
       runId,
       events,

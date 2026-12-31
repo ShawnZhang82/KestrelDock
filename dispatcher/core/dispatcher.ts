@@ -634,6 +634,15 @@ export class KestrelDockDispatcher {
     this.nodeFederation.setOperationsEventSink((event) => {
       try { this.stateStore.recordOperationsEvent(event); } catch { /* observability must not alter federation behavior */ }
     });
+    // P56.5: Emit event-driven schedule notifications when a federated node opens its quality circuit.
+    this.nodeFederation.qualityLedger.setOnCircuitOpened((info) => {
+      void this.emitScheduleEvent('node.circuit_opened', {
+        nodeId: info.nodeId,
+        roleKey: info.roleKey,
+        consecutiveFailures: info.consecutiveFailures,
+        circuitOpenUntil: new Date(info.circuitOpenUntilMs).toISOString(),
+      }).catch(() => {});
+    });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
     this.toolReadinessProber =
       overrides.toolReadinessProber ??
@@ -683,6 +692,18 @@ export class KestrelDockDispatcher {
       agentRegistry: this.agentRegistry,
       nodeFederation: this.nodeFederation,
       ensureChatThreadSession: (chatThreadId, tenantId) => this.chatSessionSync.ensureBoundSession(chatThreadId, tenantId ?? undefined),
+      onWorkflowRunFinished: (info) => {
+        void this.emitScheduleEvent(
+          `workflow.${info.status}`,
+          {
+            runId: info.runId,
+            workflowId: info.workflowId,
+            status: info.status,
+            errorCode: info.errorCode ?? null,
+          },
+          info.tenantId ?? undefined,
+        ).catch(() => {});
+      },
       capabilityBindings: this.config.capabilityBindings,
       workflowPlatform: overrides.workflowPlatform,
       customToolsDir: this.config.paths.customToolsDir,
@@ -795,6 +816,20 @@ export class KestrelDockDispatcher {
           });
         } catch {
           return { ok: false };
+        }
+      },
+      fetchRemoteWorkspaceFile: async ({ nodeId, remoteRunId, kind, pathOrName }) => {
+        try {
+          const fetched = await this.nodeFederation.fetchRemoteTaskFile({
+            nodeId,
+            remoteRunId,
+            kind,
+            ...(kind === 'artifact' ? { name: pathOrName } : { path: pathOrName }),
+          });
+          if (fetched.status !== 200 || fetched.body.byteLength > 25 * 1024 * 1024) return null;
+          return { body: fetched.body };
+        } catch {
+          return null;
         }
       },
       cancelTask: (runId) => this.cancelTask(runId),

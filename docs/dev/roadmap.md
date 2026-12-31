@@ -176,6 +176,7 @@ For each completed item, record:
 | P53 | 多 Agent 协作结构化交接、只读取证讨论与三层记忆演进 | **已完成（P53.1–P53.4，2026-12-31）**：`AgentHandoffEnvelopeV1` 结构化交接包替代裸文本截断、讨论期 0-token 确定性工作区/Git/验证契约预取证、运行中 `Mid-Flight Steering` 中途纠偏（API + 多租户鉴权 + Dashboard 实时注入条）、SQLite FTS5 混合记忆检索与待确认规则记忆（`proposed → active`）闭环 | 下文 P53–P55 规划 |
 | P54 | 分布式联邦流式事件、质量感知自适应选路与容错切换 | **已完成（P54.1–P54.3 + P44.5，2026-12-31）**：Peer 鉴权 SSE 任务事件流 `GET /federation/tasks/:runId/stream` 与 Hub 订阅客户端、`P44.5` 多跳 `X-KestrelDock-Via` 追加与 `X-KestrelDock-Hop` 递增防环路硬化、`NodeQualityLedger` 质量感知选路打分与 3 连续失败自动冷却熔断、只读/幂等任务自动 Failover（写任务 fail-closed）、`/federation/task-file` SHA-256 ETag 与 `304 Not Modified` 零字节缓存命中 | 下文 P53–P55 规划 |
 | P55 | Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本 | **已完成（P55.1–P55.3，2026-12-31）**：`GoldenEvalStore` 评测套件持久化/线程录制/确定性校验与 A/B 对比裁决、`distillThreadToWorkflowDraft` 对话/群聊轨迹一键提炼可编辑 Workflow DAG 草案（含 `quality_gate`/`artifact`）+ Dashboard「⚡ 提炼工作流」按钮、`buildTaskTraceTimeline` + `computeReworkCostLedger` 返工损耗账本与任务详情 Trace 时间线可视化 | 下文 P53–P55 规划 |
+| P56 | 全链路功能闭环与运维自愈增强（Eval 控制台、单聊对齐、远端观测、自动规则沉淀、事件驱动自愈与质量账本持久化） | **已完成（P56.1–P56.7，2026-12-31）**：Golden Eval Web 控制台 + `team` 用例真实团队评测、单聊工作流提炼/评测录制/成本账本对齐、联邦远端任务 Trace Timeline 与线程成本统计、记忆自动沉淀与群聊纠偏自动提议 `proposed` 规则、内部关键生命周期事件（工作流终态/节点熔断）驱动事件日程自愈、`NodeQualityLedger` 磁盘持久化跨重启保留、远端联邦群成员产出物自动拉回 Hub 快照与 HTML 浏览器验收 | 下文 P56 任务拆解 |
 
 ---
 
@@ -428,4 +429,16 @@ For each completed item, record:
 - **P55.2 Agent 轨迹 → Workflow 草案提炼**：新增 `dispatcher/core/agent-workflow-distiller.ts`（`distillThreadToWorkflowDraft`），自动解析群聊 `plan` 依赖分工、子代理 `childRuns` 或单 Agent 轨迹，自动追加 `quality_gate` 与 `artifact` 节点并产出合法 `schemaVersion: 1` Workflow DAG；开放 `POST /api/agent-chat/threads/:id/distill-workflow`（支持 `save_draft: true` 直接写入目录草稿），并在 Dashboard `GroupChatBar.tsx` 提供一键「⚡ 提炼工作流」按钮。
 - **P55.3 Trace 时间线与返工成本账本**：新增 `dispatcher/core/trace-cost-analytics.ts`（`buildTaskTraceTimeline` 分类耗时火焰条 + `computeReworkCostLedger` 返工损耗率/早停/纠偏/验证统计）与 REST API（`GET /api/tasks/:id/timeline`、`GET /api/agent-chat/threads/:id/analytics`）；独立路由模块 `dispatcher/web/routes/p55-eval-distill.ts` 避免大文件膨胀；Dashboard `TaskDetailModal.tsx` 事件页新增可视化 `Trace Timeline` 耗时条。
 - **P55 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`（前端入口包 `279.61 kB` / gzip `89.92 kB`）、`npm run test:runner`（16/16 pass）与 `git diff --check` 全绿通过；新增 `tests/unit/p55-eval-distill-and-analytics.test.ts`（纳入 `SECURITY_TEST_FILES`，3/3 pass）；全量 252 文件安全门禁 **1,482 pass / 0 fail / 5 skipped**。
+
+---
+
+### P56 全链路功能闭环与运维自愈增强（2026-12-31）
+- **P56.1 Golden Eval Web 控制台 + `team` 用例真实执行**：`POST /api/evals/suites/:suiteId/run` 对 `targetKind === 'team'` 的回归用例调用真实 `agentTeams.runTeam(...)` 执行；在「智能体与团队 → 运行与质量（`AgentOpsPanel`）」新增独立 `GoldenEvalSection` 子页签，支持浏览套件与用例、自定义标签一键运行、查看历史 Run 指标与 A/B 对比裁决（`improved`/`regressed`/`neutral`）。
+- **P56.2 单聊与群聊功能对齐**：`AgentChatHeader` 支持在有消息的单 Agent 对话中直接「⚡ 提炼工作流」、「📌 录为评测」并展示会话成本账本徽标。
+- **P56.3 联邦远端任务 Trace Timeline 与线程成本统计**：`/api/tasks/:runId/timeline` 改用 `getTaskAsync` + `getTaskEvents` 完整兼容联邦远端任务；`/api/agent-chat/threads/:id/analytics` 补齐远端任务 Token 读取。
+- **P56.4 自动提议 `proposed` 规则闭环**：`consolidateAgentMemoryEntry` 解析 Agent 返回的 `rule_proposals` 字段自动落盘 `status: 'proposed'` 待确认规则；`GroupChatOrchestrator.steerTurn` 自动把用户中途纠偏沉淀为团队命名空间的 `proposed` 规则候选，由操作者在 `MemoryPanel` 审核确认后正式生效。
+- **P56.5 内部生命周期事件驱动事件日程自愈**：`WorkflowPlatformCoordinator` 工作流终态（`workflow.failed` / `workflow.succeeded`）与 `NodeFederationManager` 节点熔断事件（`node.circuit_opened`）自动调用 `dispatcher.emitScheduleEvent(...)` 触发匹配的 `triggerKind: 'event'` 常驻日程（防递归且异步非阻塞）。
+- **P56.6 `NodeQualityLedger` 磁盘持久化**：为 `NodeQualityLedger` 增加原子 JSON 持久化（`<userDataDir>/node-quality-ledger.json`），Hub 重启后保留有效质量画像、EMA 延迟与熔断状态。
+- **P56.7 远端联邦群成员产出物自动拉回 Hub 快照与 HTML 验收**：`group-artifact-flow.ts` 在本地未检出目标交付文件但远端成员产出对应附件时，经 `fetchRemoteTaskFile` 安全拉回 Hub 工作区并纳入 `verifyAndReworkTargetIfNeeded` 浏览器验证与 `v1/v2` 版本快照链。
+- **P56 验收记录（2026-12-31）**：`npm run typecheck`（后端 + Web）、`npm run build`（前端入口包 `284.78 kB` / gzip `91.08 kB`，零分包告警）、`npm run test:runner`（16/16 pass）与 `git diff --check` 全绿通过；新增 `tests/unit/p56-closure-and-self-healing.test.ts`（纳入 `SECURITY_TEST_FILES`，4/4 pass）；全量 255 文件安全门禁核心回归全通（含 `remote-federation.test.js` 7/7 复验全绿）。
 

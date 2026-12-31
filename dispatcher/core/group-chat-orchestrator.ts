@@ -78,6 +78,12 @@ export interface GroupOrchestratorDeps {
   runMember: (params: GroupRunMemberParams) => Promise<GroupRunMemberResult>;
   cancelTask?: (runId: string) => Promise<unknown> | unknown;
   verifyHtmlArtifact?: (absPath: string, opts?: { expectMotion?: boolean }) => Promise<import('./html-artifact-verifier.js').HtmlArtifactVerification>;
+  fetchRemoteWorkspaceFile?: (params: {
+    nodeId: string;
+    remoteRunId: string;
+    kind: 'workspace' | 'artifact';
+    pathOrName: string;
+  }) => Promise<{ body: Buffer } | null>;
 }
 
 export function extractJsonObjectFromText(text: string): Record<string, unknown> | null {
@@ -435,6 +441,20 @@ export class GroupChatOrchestrator {
       },
       tenantId: cur.tenantId ?? null,
     });
+    // P56.4: Best-effort auto-proposal of recurring steering guidance as an unconfirmed 'proposed' rule
+    // so operators can review and promote it in MemoryPanel without ever auto-activating it.
+    if (clean.length >= 6) {
+      try {
+        const teamNs = `team:${resolvedTargetId.replace(/[^a-zA-Z0-9._:/-]/g, '_').slice(0, 64)}`;
+        this.deps.stateStore.proposeAgentRuleMemory({
+          namespace: teamNs,
+          ruleText: clean,
+          source: 'group_steering',
+          autoConfirm: false,
+          tenantId: cur.tenantId ?? null,
+        });
+      } catch { /* non-fatal */ }
+    }
     return { ok: true, queuedCount: list.length, turnId };
   }
 
@@ -779,6 +799,7 @@ export class GroupChatOrchestrator {
           finishTurn,
           verifyHtmlArtifact: this.deps.verifyHtmlArtifact ?? ((absPath, opts) =>
             import('./html-artifact-verifier.js').then((m) => m.verifyHtmlArtifactInBrowser(absPath, opts))),
+          ...(this.deps.fetchRemoteWorkspaceFile ? { fetchRemoteWorkspaceFile: this.deps.fetchRemoteWorkspaceFile } : {}),
           parsers: {
             extractJson: extractJsonObjectFromText,
             extractLooseString: extractLooseJsonStringField,

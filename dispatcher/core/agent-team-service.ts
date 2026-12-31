@@ -83,6 +83,12 @@ export interface AgentTeamServiceDeps {
     remoteRunId: string;
     path: string;
   }) => Promise<{ ok: boolean; sizeBytes?: number }>;
+  fetchRemoteWorkspaceFile?: (params: {
+    nodeId: string;
+    remoteRunId: string;
+    kind: 'workspace' | 'artifact';
+    pathOrName: string;
+  }) => Promise<{ body: Buffer } | null>;
   cancelTask?: (runId: string) => Promise<unknown> | unknown;
   /** Pure text-only model completion for coordination decisions/reviews/summaries — never spawns tool workers. */
   completeText?: (params: {
@@ -287,6 +293,7 @@ export class AgentTeamService {
           ...(files && files.length > 0 ? { files } : {}),
         };
       },
+      ...(deps.fetchRemoteWorkspaceFile ? { fetchRemoteWorkspaceFile: deps.fetchRemoteWorkspaceFile } : {}),
     });
     try {
       deps.stateStore.failStaleGroupTurns((pid) => {

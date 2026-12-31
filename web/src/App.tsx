@@ -1879,10 +1879,46 @@ export function App() {
                     agent={activeAgentObj}
                     fallbackAgentId={targetAgentId}
                     activeThread={activeChatThreadSummary ?? null}
+                    hasMessages={messages.length > 0}
                     projectLabel={activeProjLabel}
                     onNewThread={() => openNewAgentThread(activeAgentObj?.id || selectedAgentId || 'general-assistant')}
                     onEditAgent={activeAgentObj ? () => setQuickAgentModal({ mode: 'edit', agentId: activeAgentObj.id }) : undefined}
                     onOpenMemory={activeAgentObj ? () => setQuickAgentModal({ mode: 'memory', agentId: activeAgentObj.id }) : undefined}
+                    onDistillWorkflow={activeThreadId && messages.length > 0 ? async () => {
+                      const res = await api.distillThreadToWorkflow(activeThreadId, { save_draft: true });
+                      if (res.savedDraft?.saved) {
+                        showToast(
+                          'ok',
+                          lang === 'zh'
+                            ? `已提炼并保存工作流草稿：${res.workflowId}@${res.savedDraft.version}（${res.extractedStepCount} 阶段）`
+                            : `Distilled workflow draft: ${res.workflowId}@${res.savedDraft.version} (${res.extractedStepCount} stages)`,
+                        );
+                      } else {
+                        const errDetail = res.savedDraft?.error ? `：${res.savedDraft.error}` : '';
+                        showToast(
+                          'err',
+                          lang === 'zh'
+                            ? `工作流草稿保存失败（${res.workflowId}）${errDetail}`
+                            : `Failed to save distilled workflow (${res.workflowId})${errDetail}`,
+                        );
+                      }
+                      void refreshAll();
+                    } : undefined}
+                    onCaptureEvalCase={activeThreadId && messages.length > 0 ? async () => {
+                      const res = await api.captureThreadToEval('golden-default', {
+                        thread_id: activeThreadId,
+                        suite_name: 'Default Golden Suite',
+                        title: activeChatThreadSummary?.title || undefined,
+                      });
+                      const caseId = String(res.capturedCase?.['caseId'] ?? '');
+                      showToast(
+                        'ok',
+                        lang === 'zh'
+                          ? `已录制 Golden Eval 用例：${caseId || activeThreadId}（套件 golden-default）`
+                          : `Captured Golden Eval case: ${caseId || activeThreadId} (suite golden-default)`,
+                      );
+                    } : undefined}
+                    onNotify={(tone, text) => { if (tone === 'err') setSendError(text); else showToast(tone, text); }}
                   />
                 );
               })() : undefined}

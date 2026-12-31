@@ -27,13 +27,15 @@ export function consolidateAgentMemoryEntry(input: AgentMemoryConsolidationInput
   episodicKey: string | null;
   cursorKeys: string[];
   semanticKeys: string[];
+  proposedRuleKeys: string[];
 } {
   const ns = input.memoryNamespace?.trim();
-  if (!ns) return { episodicKey: null, cursorKeys: [], semanticKeys: [] };
+  if (!ns) return { episodicKey: null, cursorKeys: [], semanticKeys: [], proposedRuleKeys: [] };
 
   const now = new Date().toISOString();
   const cursorKeys: string[] = [];
   const semanticKeys: string[] = [];
+  const proposedRuleKeys: string[] = [];
   let episodicKey: string | null = null;
 
   try {
@@ -94,6 +96,43 @@ export function consolidateAgentMemoryEntry(input: AgentMemoryConsolidationInput
       }
     }
 
+    // P56.4: Extract optional structured `rule_proposals` into status='proposed' rules (never auto-confirmed).
+    const rawRuleProposals = resObj && Array.isArray(resObj['rule_proposals'])
+      ? (resObj['rule_proposals'] as unknown[]).slice(0, 3)
+      : [];
+    for (const item of rawRuleProposals) {
+      try {
+        let ruleText = '';
+        let entryKey: string | undefined;
+        let source = `consolidator:${input.source}`;
+        if (typeof item === 'string') {
+          ruleText = item.trim();
+        } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+          const obj = item as Record<string, unknown>;
+          ruleText = String(obj['rule'] ?? obj['rule_text'] ?? obj['text'] ?? '').trim();
+          if (typeof obj['key'] === 'string' && SAFE_MEMORY_KEY_RE.test(obj['key'].trim())) {
+            entryKey = obj['key'].trim();
+          }
+          if (typeof obj['source'] === 'string' && obj['source'].trim()) {
+            source = obj['source'].trim().slice(0, 64);
+          }
+        }
+        if (ruleText.length >= 6) {
+          const saved = input.stateStore.proposeAgentRuleMemory({
+            namespace: ns,
+            ruleText,
+            ...(entryKey ? { entryKey } : {}),
+            source,
+            autoConfirm: false,
+            tenantId: input.tenantId ?? null,
+          });
+          proposedRuleKeys.push(saved.entryKey);
+        }
+      } catch {
+        // Best-effort rule proposal persistence
+      }
+    }
+
     const prefix = input.source === 'workflow' ? 'wf' : input.source;
     const rawSuffix = input.runId
       ? `${input.stageId ? `${input.stageId}_` : ''}${input.runId}`
@@ -128,7 +167,7 @@ export function consolidateAgentMemoryEntry(input: AgentMemoryConsolidationInput
     // Best-effort consolidation must never fail a completed turn or workflow stage
   }
 
-  return { episodicKey, cursorKeys, semanticKeys };
+  return { episodicKey, cursorKeys, semanticKeys, proposedRuleKeys };
 }
 
 /**

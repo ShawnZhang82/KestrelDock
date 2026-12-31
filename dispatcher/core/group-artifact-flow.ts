@@ -10,6 +10,7 @@ import {
   formatHandoffEnvelopesForPrompt,
   type AgentHandoffEnvelopeV1,
 } from './agent-handoff.js';
+import { parseFederatedRunId } from './node-federation.js';
 import {
   formatSurgicalReworkPrompt,
   runDeliverableVerification,
@@ -100,6 +101,12 @@ export interface ArtifactFlowContext {
   ) => unknown;
   finishTurn: (status: 'succeeded' | 'failed' | 'cancelled', error?: string) => void;
   verifyHtmlArtifact?: (absPath: string, opts?: { expectMotion?: boolean }) => Promise<HtmlArtifactVerification>;
+  fetchRemoteWorkspaceFile?: (params: {
+    nodeId: string;
+    remoteRunId: string;
+    kind: 'workspace' | 'artifact';
+    pathOrName: string;
+  }) => Promise<{ body: Buffer } | null>;
   parsers: {
     extractJson: (text: string) => Record<string, unknown> | null;
     extractLooseString: (text: string, key: string, nextKey?: string) => string | null;
@@ -508,6 +515,48 @@ async function executeAssignments(
   return { outByKey, execChildRuns, execFiles, failedCount: Array.from(outByKey.values()).filter((o) => o.status !== 'succeeded').length };
 }
 
+/**
+ * P56.7: When a federated remote group member produced the target deliverable on a peer node
+ * (not in Hub's local workspace), pull it back into Hub's workspace so it enters the same
+ * deterministic verification, headless browser HTML check, and v1/v2 version snapshot chain.
+ */
+async function pullRemoteTargetIntoWorkspaceIfNeeded(
+  ctx: ArtifactFlowContext,
+  ws: string,
+  preferredTarget: string,
+  outByKey: ReadonlyMap<string, { taskRunId: string | null; files?: ChatFileAttachment[] }>,
+): Promise<string | null> {
+  if (!ctx.fetchRemoteWorkspaceFile) return null;
+  const preferredBase = path.basename(preferredTarget).toLowerCase();
+  const preferredExt = path.extname(preferredBase);
+  for (const out of outByKey.values()) {
+    const fed = out.taskRunId ? parseFederatedRunId(out.taskRunId) : null;
+    if (!fed || !out.files || out.files.length === 0) continue;
+    const match =
+      out.files.find((f) => path.basename(f.relativePath || f.name).toLowerCase() === preferredBase)
+      ?? (preferredExt ? out.files.find((f) => path.extname(f.relativePath || f.name).toLowerCase() === preferredExt) : undefined)
+      ?? out.files[0];
+    if (!match) continue;
+    const kind: 'workspace' | 'artifact' = match.downloadUrl.includes('/artifact-file') ? 'artifact' : 'workspace';
+    const pathOrName = kind === 'artifact' ? path.basename(match.name) : (match.relativePath || match.name);
+    if (!pathOrName) continue;
+    const pulled = await ctx.fetchRemoteWorkspaceFile({
+      nodeId: fed.nodeId,
+      remoteRunId: fed.remoteRunId,
+      kind,
+      pathOrName,
+    });
+    if (!pulled || pulled.body.byteLength === 0 || pulled.body.byteLength > 25 * 1024 * 1024) continue;
+    const safeLocalName = sanitizeTargetFileName(path.basename(match.name), preferredTarget);
+    const dest = path.resolve(ws, safeLocalName);
+    if (path.dirname(dest) !== path.resolve(ws)) continue;
+    fs.mkdirSync(ws, { recursive: true });
+    fs.writeFileSync(dest, pulled.body);
+    return safeLocalName;
+  }
+  return null;
+}
+
 function trySnapshotLocalTarget(
   ctx: ArtifactFlowContext,
   ws: string,
@@ -771,7 +820,8 @@ async function runDirectDeliverWithSpec(
   let verification: (HtmlArtifactVerification & { reworked?: boolean }) | undefined;
   let deliverableReport: (DeliverableVerificationReport & { reworked?: boolean; escalatedReasoningMode?: ReasoningMode }) | undefined;
   if (exec.failedCount < assignments.length) {
-    const foundRel = pickTargetRelFile(ctx, ws, targetName, execStartedAtMs);
+    const foundRel = pickTargetRelFile(ctx, ws, targetName, execStartedAtMs)
+      ?? await pullRemoteTargetIntoWorkspaceIfNeeded(ctx, ws, targetName, exec.outByKey);
     if (foundRel) {
       const vr = await verifyAndReworkTargetIfNeeded(
         ctx,
@@ -905,7 +955,8 @@ async function runFreshDiscussion(
     let verification: (HtmlArtifactVerification & { reworked?: boolean }) | undefined;
     let deliverableReport: (DeliverableVerificationReport & { reworked?: boolean; escalatedReasoningMode?: ReasoningMode }) | undefined;
     if (exec.failedCount < parsed.assignments.length) {
-      const foundRel = pickTargetRelFile(ctx, ws, targetName, execStartedAtMs);
+      const foundRel = pickTargetRelFile(ctx, ws, targetName, execStartedAtMs)
+        ?? await pullRemoteTargetIntoWorkspaceIfNeeded(ctx, ws, targetName, exec.outByKey);
       if (foundRel) {
         const vr = await verifyAndReworkTargetIfNeeded(
           ctx,

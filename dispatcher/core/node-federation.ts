@@ -875,8 +875,8 @@ interface CachedProbe {
 export class NodeFederationManager {
   public readonly configPath: string;
   public readonly localNodeId: string;
-  /** P54.2: Rolling execution quality ledger + per-node cooldown circuit breaker. */
-  public readonly qualityLedger = new NodeQualityLedger();
+  /** P54.2 + P56.6: Persistent rolling execution quality ledger + per-node cooldown circuit breaker. */
+  public readonly qualityLedger: NodeQualityLedger;
   private readonly probeCache = new Map<string, CachedProbe>();
   private readonly inFlightProbes = new Map<string, Promise<NodeProbeResult>>();
   private readonly healthObservations = new Map<string, NodeHealthObservation>();
@@ -905,6 +905,9 @@ export class NodeFederationManager {
     this.localNodeId = options.localNodeId
       ? sanitizeNodeId(options.localNodeId)
       : buildDefaultNodeId();
+    this.qualityLedger = new NodeQualityLedger({
+      storagePath: path.join(path.dirname(this.configPath), 'node-quality-ledger.json'),
+    });
     this.probeTtlMs = options.probeTtlMs ?? 5000;
     this.circuitFailureThreshold = Math.max(1, options.circuitFailureThreshold ?? 3);
     this.circuitBaseCooldownMs = Math.max(250, options.circuitBaseCooldownMs ?? 5_000);

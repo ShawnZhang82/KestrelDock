@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
 export interface NodeQualityBucket {
   nodeId: string;
   roleKey: string;
@@ -26,6 +30,10 @@ export interface NodeQualityLedgerOptions {
   cooldownMs?: number;
   /** Max age in ms before old outcomes decay out of consideration (default 6 hours). */
   staleAfterMs?: number;
+  /** P56.6: Optional JSON file path for atomic persistence across Hub restarts. */
+  storagePath?: string | null;
+  /** P56.5: Optional callback fired when a node transitions into circuit-open cooldown. */
+  onCircuitOpened?: (info: { nodeId: string; roleKey: string; consecutiveFailures: number; circuitOpenUntilMs: number }) => void;
   nowFn?: () => number;
 }
 
@@ -43,13 +51,64 @@ export class NodeQualityLedger {
   private readonly failureThreshold: number;
   private readonly cooldownMs: number;
   private readonly staleAfterMs: number;
+  private readonly storagePath: string | null;
+  private onCircuitOpened?: (info: { nodeId: string; roleKey: string; consecutiveFailures: number; circuitOpenUntilMs: number }) => void;
   private readonly nowFn: () => number;
 
   constructor(options: NodeQualityLedgerOptions = {}) {
     this.failureThreshold = Math.max(1, Math.round(options.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD));
     this.cooldownMs = Math.max(1_000, Math.round(options.cooldownMs ?? DEFAULT_COOLDOWN_MS));
     this.staleAfterMs = Math.max(10_000, Math.round(options.staleAfterMs ?? DEFAULT_STALE_AFTER_MS));
+    this.storagePath = options.storagePath ? path.resolve(options.storagePath) : null;
+    this.onCircuitOpened = options.onCircuitOpened;
     this.nowFn = options.nowFn ?? (() => Date.now());
+    this.loadFromDisk();
+  }
+
+  public setOnCircuitOpened(
+    cb?: (info: { nodeId: string; roleKey: string; consecutiveFailures: number; circuitOpenUntilMs: number }) => void,
+  ): void {
+    this.onCircuitOpened = cb;
+  }
+
+  private loadFromDisk(): void {
+    if (!this.storagePath || !fs.existsSync(this.storagePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.storagePath, 'utf8')) as { buckets?: NodeQualityBucket[] };
+      if (!Array.isArray(raw?.buckets)) return;
+      const now = this.nowFn();
+      for (const b of raw.buckets) {
+        if (!b || typeof b.nodeId !== 'string' || typeof b.roleKey !== 'string') continue;
+        if (typeof b.lastOutcomeAtMs !== 'number' || now - b.lastOutcomeAtMs > this.staleAfterMs) continue;
+        this.buckets.set(this.key(b.nodeId, b.roleKey), {
+          nodeId: b.nodeId,
+          roleKey: b.roleKey,
+          totalCalls: Number(b.totalCalls) || 0,
+          succeededCalls: Number(b.succeededCalls) || 0,
+          failedCalls: Number(b.failedCalls) || 0,
+          consecutiveFailures: Number(b.consecutiveFailures) || 0,
+          emaLatencyMs: typeof b.emaLatencyMs === 'number' ? b.emaLatencyMs : null,
+          lastOutcomeAtMs: b.lastOutcomeAtMs,
+          circuitOpenUntilMs: typeof b.circuitOpenUntilMs === 'number' ? b.circuitOpenUntilMs : null,
+        });
+      }
+    } catch {
+      // Corrupt or unreadable ledger file falls back cleanly to empty state
+    }
+  }
+
+  private persistToDisk(): void {
+    if (!this.storagePath) return;
+    try {
+      const dir = path.dirname(this.storagePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const payload = JSON.stringify({ schemaVersion: 1, updatedAt: new Date(this.nowFn()).toISOString(), buckets: this.snapshotAll() }, null, 2);
+      const tmpPath = `${this.storagePath}.tmp.${process.pid}.${randomUUID().slice(0, 6)}`;
+      fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, this.storagePath);
+    } catch {
+      // Best-effort persistence must never disrupt federation routing
+    }
   }
 
   private key(nodeId: string, roleKey: string): string {
@@ -75,8 +134,10 @@ export class NodeQualityLedger {
         }
       : existing;
 
+    const wasOpen = Boolean(bucket.circuitOpenUntilMs && bucket.circuitOpenUntilMs > now);
     bucket.totalCalls += 1;
     bucket.lastOutcomeAtMs = now;
+    let newlyOpened = false;
     if (ok) {
       bucket.succeededCalls += 1;
       bucket.consecutiveFailures = 0;
@@ -86,6 +147,7 @@ export class NodeQualityLedger {
       bucket.consecutiveFailures += 1;
       if (bucket.consecutiveFailures >= this.failureThreshold) {
         bucket.circuitOpenUntilMs = now + this.cooldownMs;
+        if (!wasOpen) newlyOpened = true;
       }
     }
     if (typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0) {
@@ -94,6 +156,16 @@ export class NodeQualityLedger {
         : Math.round(bucket.emaLatencyMs * 0.7 + latencyMs * 0.3);
     }
     this.buckets.set(k, bucket);
+    if (newlyOpened && roleKey === '*' && bucket.circuitOpenUntilMs) {
+      try {
+        this.onCircuitOpened?.({
+          nodeId,
+          roleKey,
+          consecutiveFailures: bucket.consecutiveFailures,
+          circuitOpenUntilMs: bucket.circuitOpenUntilMs,
+        });
+      } catch { /* ignore listener errors */ }
+    }
   }
 
   public recordOutcome(nodeId: string, ok: boolean, options: { roleId?: string | null; latencyMs?: number } = {}): void {
@@ -103,6 +175,7 @@ export class NodeQualityLedger {
     if (options.roleId && options.roleId.trim()) {
       this.recordIntoBucket(cleanNode, options.roleId.trim(), ok, options.latencyMs);
     }
+    this.persistToDisk();
   }
 
   public getBucket(nodeId: string, roleId?: string | null): NodeQualityBucket | null {
@@ -183,6 +256,7 @@ export class NodeQualityLedger {
         removed += 1;
       }
     }
+    if (removed > 0) this.persistToDisk();
     return removed;
   }
 
