@@ -89,3 +89,32 @@ test('Pro depends only on shared Core/Backends and owns the P14/P15 capability b
     assert.equal(fs.existsSync(path.join(ROOT, legacyPath)), true, legacyPath);
   }
 });
+
+test('P57 workflow submodules stay acyclic and workflow-coordinator stays within Wave 1 size budget', () => {
+  const workflowSubdir = path.join(DISPATCHER, 'core', 'workflow');
+  const coordinatorPath = path.join(DISPATCHER, 'core', 'workflow-coordinator.ts');
+  const subFiles = listTypeScriptFiles(workflowSubdir);
+  assert.ok(subFiles.length >= 3, 'expected extracted workflow submodules under dispatcher/core/workflow/');
+
+  // Submodules under dispatcher/core/workflow/ must never import back into workflow-coordinator.ts
+  const reverseViolations = subFiles.flatMap((filePath) => {
+    const imports = findForbiddenImports(fs.readFileSync(filePath, 'utf8'), filePath, [coordinatorPath]);
+    return imports.map((specifier) => path.relative(ROOT, filePath) + ' -> ' + specifier);
+  });
+  assert.deepEqual(reverseViolations, []);
+
+  // workflow/types.ts must remain a pure leaf with no dependency on catalog-service or fleet-bundle-service
+  const typesPath = path.join(workflowSubdir, 'types.ts');
+  const typesViolations = findForbiddenImports(fs.readFileSync(typesPath, 'utf8'), typesPath, [
+    path.join(workflowSubdir, 'catalog-service.ts'),
+    path.join(workflowSubdir, 'fleet-bundle-service.ts'),
+  ]);
+  assert.deepEqual(typesViolations, []);
+
+  // Enforce Wave 1 line-count ceiling on workflow-coordinator.ts (down from 5,518 LOC)
+  const coordinatorLines = fs.readFileSync(coordinatorPath, 'utf8').split('\n').length;
+  assert.ok(
+    coordinatorLines <= 3600,
+    `expected workflow-coordinator.ts <= 3600 lines after P57 Wave 1, got ${coordinatorLines}`,
+  );
+});

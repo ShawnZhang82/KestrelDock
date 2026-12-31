@@ -177,6 +177,7 @@ For each completed item, record:
 | P54 | 分布式联邦流式事件、质量感知自适应选路与容错切换 | **已完成（P54.1–P54.3 + P44.5，2026-12-31）**：Peer 鉴权 SSE 任务事件流 `GET /federation/tasks/:runId/stream` 与 Hub 订阅客户端、`P44.5` 多跳 `X-KestrelDock-Via` 追加与 `X-KestrelDock-Hop` 递增防环路硬化、`NodeQualityLedger` 质量感知选路打分与 3 连续失败自动冷却熔断、只读/幂等任务自动 Failover（写任务 fail-closed）、`/federation/task-file` SHA-256 ETag 与 `304 Not Modified` 零字节缓存命中 | 下文 P53–P55 规划 |
 | P55 | Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本 | **已完成（P55.1–P55.3，2026-12-31）**：`GoldenEvalStore` 评测套件持久化/线程录制/确定性校验与 A/B 对比裁决、`distillThreadToWorkflowDraft` 对话/群聊轨迹一键提炼可编辑 Workflow DAG 草案（含 `quality_gate`/`artifact`）+ Dashboard「⚡ 提炼工作流」按钮、`buildTaskTraceTimeline` + `computeReworkCostLedger` 返工损耗账本与任务详情 Trace 时间线可视化 | 下文 P53–P55 规划 |
 | P56 | 全链路功能闭环与运维自愈增强（Eval 控制台、单聊对齐、远端观测、自动规则沉淀、事件驱动自愈与质量账本持久化） | **已完成（P56.1–P56.7，2026-12-31）**：Golden Eval Web 控制台 + `team` 用例真实团队评测、单聊工作流提炼/评测录制/成本账本对齐、联邦远端任务 Trace Timeline 与线程成本统计、记忆自动沉淀与群聊纠偏自动提议 `proposed` 规则、内部关键生命周期事件（工作流终态/节点熔断）驱动事件日程自愈、`NodeQualityLedger` 磁盘持久化跨重启保留、远端联邦群成员产出物自动拉回 Hub 快照与 HTML 浏览器验收 | 下文 P56 任务拆解 |
+| P57 | 核心大文件模块化拆分（`BUG-020` 架构债务收敛） | **进行中（Wave 1 已完成，2026-12-31）**：拆分 `dispatcher/core/workflow-coordinator.ts`（`5,518 → 3,450` 行，-37.5%），抽出无环子模块 `workflow/types.ts`、`workflow/catalog-service.ts`（P15.1–P15.2 目录/校验/版本治理）与 `workflow/fleet-bundle-service.ts`（P21/P24 Bundle/舰队就绪矩阵/工具同步），并在 `module-boundaries.test.ts` 锁定无反向依赖与行数天花板；Wave 2 规划继续拆分阶段执行器/审批产物子模块及 `mcp-server.ts` / `task-execution-engine.ts` / `web/src/App.tsx` | 下文 P57 进展 |
 
 ---
 
@@ -441,4 +442,17 @@ For each completed item, record:
 - **P56.6 `NodeQualityLedger` 磁盘持久化**：为 `NodeQualityLedger` 增加原子 JSON 持久化（`<userDataDir>/node-quality-ledger.json`），Hub 重启后保留有效质量画像、EMA 延迟与熔断状态。
 - **P56.7 远端联邦群成员产出物自动拉回 Hub 快照与 HTML 验收**：`group-artifact-flow.ts` 在本地未检出目标交付文件但远端成员产出对应附件时，经 `fetchRemoteTaskFile` 安全拉回 Hub 工作区并纳入 `verifyAndReworkTargetIfNeeded` 浏览器验证与 `v1/v2` 版本快照链。
 - **P56 验收记录（2026-12-31）**：`npm run typecheck`（后端 + Web）、`npm run build`（前端入口包 `284.78 kB` / gzip `91.08 kB`，零分包告警）、`npm run test:runner`（16/16 pass）与 `git diff --check` 全绿通过；新增 `tests/unit/p56-closure-and-self-healing.test.ts`（纳入 `SECURITY_TEST_FILES`，4/4 pass）；全量 255 文件安全门禁核心回归全通（含 `remote-federation.test.js` 7/7 复验全绿）。
+
+---
+
+### P57 核心大文件模块化拆分（`BUG-020` · 2026-12-31 启动）
+- **P57 Wave 1（已完成）**：在不改变任何对外导出签名与行为的前提下，将 `dispatcher/core/workflow-coordinator.ts` 从 **5,518 行压降至 3,450 行（-2,068 行 / -37.5%）**，形成单向无环分层 `workflow/types.ts` ← `workflow/catalog-service.ts` ← `workflow/fleet-bundle-service.ts` ← `workflow-coordinator.ts`：
+  - `dispatcher/core/workflow/types.ts`（329 行）：集中托管对外导出的接口契约与 `applyStageFulfillmentPolicy` 纯策略工具（由 `workflow-coordinator.ts` 原样 `export type` 再导出，100% 向后兼容）。
+  - `dispatcher/core/workflow/catalog-service.ts`（818 行）：承接 P15.1–P15.2 工作流目录、绑定预检、旧版迁移、草稿/校验/发布/废弃/归档/回滚/版本删除及角色绑定/自定义工具提取逻辑。
+  - `dispatcher/core/workflow/fleet-bundle-service.ts`（1,154 行）：承接 P21/P24 可移植 Bundle 导出/检疫/安装/卸载、舰队就绪度矩阵、建议提案执行与联邦自定义工具同步/拉回。
+  - 边界守卫：`tests/unit/module-boundaries.test.ts` 新增断言禁止 `dispatcher/core/workflow/*` 反向依赖 `workflow-coordinator.ts`、约束 `workflow/types.ts` 保持纯叶子模块，并锁定 `workflow-coordinator.ts <= 3,600` 行。
+- **P57 Wave 1 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`（前端入口包 `284.78 kB` / gzip `91.07 kB`）、工作流与边界定向套件（18/18 pass）、`npm run test:runner`（16/16 pass）、260 文件全量安全门禁（**1,514 pass / 0 fail / 5 skipped**）与 `git diff --check` 全绿通过。
+- **后续波次规划**：
+  - **Wave 2**：将 `workflow-coordinator.ts` 中审批/产物血缘（`workflow/approval-artifact-service.ts`）与 `single/compete/team` 阶段执行器（`workflow/stage-executors.ts`）进一步拆出，目标降至 `<= 1,500` 行。
+  - **Wave 3**：按领域拆分 `dispatcher/core/mcp-server.ts` 工具注册、`dispatcher/core/dispatcher/task-execution-engine.ts` 与 `web/src/App.tsx`。
 
