@@ -267,6 +267,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/bug-hardening-120-125.test.js',
   'unit/bug-hardening-126-130.test.js',
   'unit/bug-hardening-131-134.test.js',
+  'unit/bug-hardening-135-137.test.js',
 ]);
 
 /**

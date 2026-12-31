@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 const MAX_ZIP_ENTRIES = 500;
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MiB zip-bomb guard
 const MAX_SINGLE_ENTRY_BYTES = 20 * 1024 * 1024; // 20 MiB per XML entry
+const MAX_OFFICE_INPUT_FILE_BYTES = 50 * 1024 * 1024; // 50 MiB max input file size
 
 // ============================================================================
 // Pure-Node ZIP Reader & Writer (Zero external dependencies, built on node:zlib)
@@ -155,8 +156,8 @@ export function readZipEntries(buf: Buffer): Map<string, Buffer> {
     if (uncompressedSize > MAX_SINGLE_ENTRY_BYTES) {
       throw new Error(`ZIP entry '${name}' exceeds single-entry size limit`);
     }
-    totalUncompressed += uncompressedSize;
-    if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+    const remainingBudget = MAX_TOTAL_UNCOMPRESSED_BYTES - totalUncompressed;
+    if (remainingBudget <= 0 || uncompressedSize > remainingBudget) {
       throw new Error('ZIP archive exceeds total uncompressed size limit');
     }
 
@@ -172,13 +173,30 @@ export function readZipEntries(buf: Buffer): Map<string, Buffer> {
     }
 
     const compressed = buf.subarray(dataStart, dataEnd);
+    const maxEntryBudget = Math.min(MAX_SINGLE_ENTRY_BYTES, remainingBudget);
     let data: Buffer;
     if (method === 0) {
+      if (compressed.byteLength > maxEntryBudget) {
+        throw new Error('ZIP archive exceeds total uncompressed size limit');
+      }
       data = Buffer.from(compressed);
     } else if (method === 8) {
-      data = zlib.inflateRawSync(compressed, { maxOutputLength: MAX_SINGLE_ENTRY_BYTES });
+      // BUG-135: Bound actual inflated bytes against remaining total budget, never trusting forged ZIP headers.
+      try {
+        data = zlib.inflateRawSync(compressed, { maxOutputLength: maxEntryBudget });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/maxOutputLength|Cannot create a Buffer larger/i.test(msg)) {
+          throw new Error('ZIP archive exceeds total uncompressed size limit');
+        }
+        throw err;
+      }
     } else {
       continue; // Skip exotic compression methods gracefully
+    }
+    totalUncompressed += data.byteLength;
+    if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error('ZIP archive exceeds total uncompressed size limit');
     }
     out.set(name, data);
   }
@@ -729,6 +747,14 @@ export async function extractOfficeFile(
   filePath: string,
   options: { maxRowsPerSheet?: number } = {},
 ): Promise<OfficeExtractResult> {
+  // BUG-135: Reject oversized input files before loading them into memory.
+  const st = await fsp.stat(filePath);
+  if (!st.isFile()) {
+    throw new Error(`Not a regular file: ${path.basename(filePath)}`);
+  }
+  if (st.size > MAX_OFFICE_INPUT_FILE_BYTES) {
+    throw new Error(`Office input file exceeds maximum allowed size (${MAX_OFFICE_INPUT_FILE_BYTES} bytes)`);
+  }
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.docx') {
     const buf = await fsp.readFile(filePath);

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { buildSafeSubprocessEnv } from '../core/secret-hygiene.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
   ArtifactEntry,
@@ -25,6 +26,8 @@ const execFileAsync = promisify(execFile);
 const MAX_OUTPUT_CHARS = 32_768;
 const MAX_READ_LINES = 400;
 const MAX_FIND_RESULTS = 200;
+const MAX_TEXT_TOOL_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_WALK_DEPTH = 16;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.next', '.nuxt', 'dist', 'build', 'coverage']);
 
 export const WORKSPACE_TOOL_NAMES = new Set([
@@ -453,6 +456,9 @@ async function runReadTool(
   if (!stat.isFile()) {
     throw new Error(`Path is not a file: ${relativePath}`);
   }
+  if (stat.size > MAX_TEXT_TOOL_FILE_BYTES) {
+    throw new Error(`File exceeds maximum readable size (${MAX_TEXT_TOOL_FILE_BYTES} bytes): ${relativePath}`);
+  }
   const raw = await fsp.readFile(fullPath, 'utf8');
   const lines = raw.split(/\r?\n/);
   const startLine = Math.max(
@@ -504,17 +510,17 @@ async function runFindTool(
   const workdirReal = fs.realpathSync(path.resolve(workdir));
 
   const results: string[] = [];
-  const walk = async (dir: string): Promise<void> => {
-    if (results.length >= MAX_FIND_RESULTS) return;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (results.length >= MAX_FIND_RESULTS || depth > MAX_WALK_DEPTH) return;
     const entries = await fsp.readdir(dir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (results.length >= MAX_FIND_RESULTS) return;
-      if (SKIP_DIRS.has(entry.name)) continue;
+      if (SKIP_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
       const full = path.join(dir, entry.name);
       const relPath = path.relative(workdirReal, full);
       if (entry.isDirectory()) {
-        await walk(full);
+        await walk(full, depth + 1);
       } else if (entry.isFile()) {
         if (!regex || regex.test(relPath) || regex.test(entry.name)) {
           results.push(relPath);
@@ -523,7 +529,7 @@ async function runFindTool(
     }
   };
 
-  await walk(fullPath);
+  await walk(fullPath, 0);
   return capOutput(results.length > 0 ? results.join('\n') : '(no matching files)');
 }
 
@@ -532,13 +538,18 @@ async function runGrepFallbackJs(
   searchRoot: string,
   pattern: string,
 ): Promise<string> {
-  const regex = new RegExp(pattern, 'i');
+  let regex: RegExp;
+  try {
+    regex = new RegExp(pattern, 'i');
+  } catch {
+    throw new Error(`Invalid grep regex pattern: ${pattern.slice(0, 80)}`);
+  }
   const matches: string[] = [];
 
   const scanFile = async (filePath: string): Promise<void> => {
     if (matches.length >= 120) return;
-    const stat = await fsp.stat(filePath);
-    if (!stat.isFile() || stat.size > 1_000_000) return;
+    const lstat = await fsp.lstat(filePath);
+    if (lstat.isSymbolicLink() || !lstat.isFile() || lstat.size > 1_000_000) return;
     const text = await fsp.readFile(filePath, 'utf8');
     if (text.includes('\0')) return;
     const rel = path.relative(workdirReal, filePath);
@@ -555,19 +566,19 @@ async function runGrepFallbackJs(
   if (stat.isFile()) {
     await scanFile(searchRoot);
   } else {
-    const walk = async (dir: string): Promise<void> => {
-      if (matches.length >= 120) return;
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (matches.length >= 120 || depth > MAX_WALK_DEPTH) return;
       const entries = await fsp.readdir(dir, { withFileTypes: true });
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         if (matches.length >= 120) return;
-        if (SKIP_DIRS.has(entry.name)) continue;
+        if (SKIP_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) await walk(full);
+        if (entry.isDirectory()) await walk(full, depth + 1);
         else if (entry.isFile()) await scanFile(full);
       }
     };
-    await walk(searchRoot);
+    await walk(searchRoot, 0);
   }
 
   return capOutput(matches.length > 0 ? matches.join('\n') : '(no matches)');
@@ -590,6 +601,7 @@ async function runGrepTool(
       ['--line-number', '--no-heading', '--max-count', '50', '--', pattern, relativePath],
       {
         cwd: workdirReal,
+        env: buildSafeSubprocessEnv(),
         maxBuffer: 2 * 1024 * 1024,
         signal,
       },
@@ -633,6 +645,13 @@ async function runEditTool(
     throw new Error('edit requires "path", "old_text", and "new_text"');
   }
   const { fullPath, relativePath } = resolveConfinedPath(workdir, rel, { forWrite: true });
+  const stat = await fsp.stat(fullPath);
+  if (!stat.isFile()) {
+    throw new Error(`Path is not a file: ${relativePath}`);
+  }
+  if (stat.size > MAX_TEXT_TOOL_FILE_BYTES) {
+    throw new Error(`File exceeds maximum editable size (${MAX_TEXT_TOOL_FILE_BYTES} bytes): ${relativePath}`);
+  }
   const existing = await fsp.readFile(fullPath, 'utf8');
   const idx = existing.indexOf(oldText);
   if (idx < 0) {
@@ -666,7 +685,9 @@ async function runOfficeReadTool(
     throw new Error(`Path is not a file: ${relativePath}`);
   }
   const maxRowsPerSheet =
-    typeof args['max_rows_per_sheet'] === 'number' ? args['max_rows_per_sheet'] : 200;
+    typeof args['max_rows_per_sheet'] === 'number' && Number.isFinite(args['max_rows_per_sheet'])
+      ? Math.min(5000, Math.max(1, Math.floor(args['max_rows_per_sheet'])))
+      : 200;
   const res = await extractOfficeFile(fullPath, { maxRowsPerSheet });
   const statsSummary = Object.entries(res.stats)
     .map(([k, v]) => `${k}=${v}`)

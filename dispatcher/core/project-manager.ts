@@ -548,11 +548,21 @@ export class ProjectManager {
       options.deleteFiles &&
       rec.mode === 'managed' &&
       this.isLocalProject(rec) &&
-      rec.root_path.startsWith(this.projectsDir + path.sep) &&
+      fs.existsSync(this.projectsDir) &&
       fs.existsSync(rec.root_path)
     ) {
-      await fsp.rm(rec.root_path, { recursive: true, force: true });
-      filesRemoved = true;
+      // BUG-137: Verify managed project directory is a real non-symlink directory strictly inside projectsDir.
+      try {
+        const lstat = fs.lstatSync(rec.root_path);
+        const projectsDirReal = fs.realpathSync(this.projectsDir);
+        const rootReal = fs.realpathSync(rec.root_path);
+        if (!lstat.isSymbolicLink() && lstat.isDirectory() && rootReal.startsWith(projectsDirReal + path.sep)) {
+          await fsp.rm(rootReal, { recursive: true, force: true });
+          filesRemoved = true;
+        }
+      } catch {
+        // Refuse unsafe/dangling delete targets without removing outside files
+      }
     }
 
     this.updateMapSync((fresh) => {
@@ -575,63 +585,101 @@ export class ProjectManager {
       return { outputFiles: [], conversationLog: null };
     }
     try {
-      const outputsDir = path.join(project.root_path, 'outputs');
+      const rootLstat = fs.lstatSync(project.root_path);
+      if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
+        return { outputFiles: [], conversationLog: null };
+      }
+      const projectReal = fs.realpathSync(project.root_path);
+      const outputsDir = path.join(projectReal, 'outputs');
       const convDayDir = path.join(
-        project.root_path,
+        projectReal,
         '.kdk',
         'conversations',
         getDateBucket(task.createdAt),
       );
       fs.mkdirSync(outputsDir, { recursive: true });
       fs.mkdirSync(convDayDir, { recursive: true });
+      const outputsDirReal = fs.realpathSync(outputsDir);
+      const convDayDirReal = fs.realpathSync(convDayDir);
+      if (
+        !outputsDirReal.startsWith(projectReal + path.sep)
+        || !convDayDirReal.startsWith(projectReal + path.sep)
+      ) {
+        return { outputFiles: [], conversationLog: null };
+      }
 
       const artifacts: ArtifactEntry[] = task.artifactsJson
         ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
         : [];
+      const runDir = stateStore.getRunDir(task.runId);
+      const runDirReal = fs.existsSync(runDir) ? fs.realpathSync(runDir) : null;
       const outputFiles: string[] = [];
       for (const art of artifacts) {
-        const src = path.join(stateStore.getRunDir(task.runId), art.relativePath);
-        if (!fs.existsSync(src)) continue;
-        const safeName = path.basename(art.name);
-        const dst = path.join(outputsDir, `${task.runId}_${safeName}`);
-        fs.copyFileSync(src, dst);
+        if (!runDirReal || !art.relativePath || art.relativePath.includes('\0')) continue;
+        const src = path.resolve(runDirReal, art.relativePath);
+        if (!src.startsWith(runDirReal + path.sep)) continue;
+        let srcReal: string;
+        try {
+          const srcLstat = fs.lstatSync(src);
+          if (srcLstat.isSymbolicLink() || !srcLstat.isFile()) continue;
+          srcReal = fs.realpathSync(src);
+          if (!srcReal.startsWith(runDirReal + path.sep)) continue;
+        } catch {
+          continue;
+        }
+        const safeName = path.basename(art.name).replace(/[\0/\\]/g, '_');
+        if (!safeName || safeName === '.' || safeName === '..') continue;
+        const dst = path.join(outputsDirReal, `${task.runId}_${safeName}`);
+        try {
+          if (fs.lstatSync(dst).isSymbolicLink()) continue;
+        } catch { /* destination does not exist yet */ }
+        fs.copyFileSync(srcReal, dst);
         outputFiles.push(dst);
       }
 
       const convSrc = stateStore.getConversationLogPath(task.runId, task.createdAt);
-      const convDst = path.join(convDayDir, `${task.runId}.md`);
-      if (fs.existsSync(convSrc)) {
-        fs.copyFileSync(convSrc, convDst);
-      } else {
-        const fallbackMd = [
-          `# Project Conversation Record (${project.id})`,
-          '',
-          `- Run ID: \`${task.runId}\``,
-          `- Role: \`${task.role}\``,
-          `- Status: \`${task.status}\``,
-          '',
-          `## Task`,
-          task.task,
-          '',
-          `## Summary`,
-          task.summary ?? '(no summary)',
-        ].join('\n');
-        fs.writeFileSync(convDst, `${fallbackMd}\n`, 'utf8');
+      const convDst = path.join(convDayDirReal, `${task.runId}.md`);
+      let convDstSafe = true;
+      try {
+        if (fs.lstatSync(convDst).isSymbolicLink()) convDstSafe = false;
+      } catch { /* destination does not exist yet */ }
+      if (convDstSafe) {
+        if (fs.existsSync(convSrc) && !fs.lstatSync(convSrc).isSymbolicLink()) {
+          fs.copyFileSync(convSrc, convDst);
+        } else {
+          const fallbackMd = [
+            `# Project Conversation Record (${project.id})`,
+            '',
+            `- Run ID: \`${task.runId}\``,
+            `- Role: \`${task.role}\``,
+            `- Status: \`${task.status}\``,
+            '',
+            `## Task`,
+            task.task,
+            '',
+            `## Summary`,
+            task.summary ?? '(no summary)',
+          ].join('\n');
+          fs.writeFileSync(convDst, `${fallbackMd}\n`, 'utf8');
+        }
       }
 
       // Append concise activity line to .kdk/PROJECT.md
-      const ctxPath = path.join(project.root_path, '.kdk', 'PROJECT.md');
-      if (fs.existsSync(ctxPath)) {
-        const shortSummary = (task.summary ?? task.task).replace(/\s+/g, ' ').slice(0, 140);
-        const filesLabel =
-          outputFiles.length > 0
-            ? ` · files: ${outputFiles.map((f) => path.basename(f)).join(', ')}`
-            : '';
-        fs.appendFileSync(
-          ctxPath,
-          `- [${task.createdAt.slice(0, 16)}] \`${task.runId}\` (${task.role}, **${task.status}**): ${shortSummary}${filesLabel}\n`,
-          'utf8',
-        );
+      const ctxPath = path.join(projectReal, '.kdk', 'PROJECT.md');
+      if (fs.existsSync(ctxPath) && !fs.lstatSync(ctxPath).isSymbolicLink()) {
+        const ctxReal = fs.realpathSync(ctxPath);
+        if (ctxReal.startsWith(projectReal + path.sep)) {
+          const shortSummary = (task.summary ?? task.task).replace(/\s+/g, ' ').slice(0, 140);
+          const filesLabel =
+            outputFiles.length > 0
+              ? ` · files: ${outputFiles.map((f) => path.basename(f)).join(', ')}`
+              : '';
+          fs.appendFileSync(
+            ctxReal,
+            `- [${task.createdAt.slice(0, 16)}] \`${task.runId}\` (${task.role}, **${task.status}**): ${shortSummary}${filesLabel}\n`,
+            'utf8',
+          );
+        }
       }
 
       // Touch last_active_at

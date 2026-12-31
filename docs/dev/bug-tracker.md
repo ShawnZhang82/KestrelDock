@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（`v0.14.6` / `2981776` + 全量 Review 修复 `BUG-091`–`BUG-098`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-134 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化已完成）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-137 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化已完成）。
 
 ---
 
@@ -134,6 +134,9 @@
 | **BUG-132** | P0 | 安全 / 跨租户工作流审计泄漏与 `list_tasks` 分页饿死 | `manage_workflow_version(list_versions)` 在租户无权版本时仍返回 `getWorkflowCatalogEvents`；`list_tasks` 先 SQLite `LIMIT` 后按租户过滤导致多租户分页饿死；`create_artifact_download_link` 校验漏传 `auditContext`/`tenantId` | **Fixed** | `dispatcher/core/mcp-server.ts`, `tests/unit/bug-hardening-131-134.test.ts` |
 | **BUG-133** | P0 | 安全与原子性 / `CustomToolRegistry` `entry` 穿越与非原子覆盖 | `custom-tools.ts` 未校验 `manifest.entry` 路径穿越与符号链接逃逸，且更新已有工具时先覆盖脚本再语法校验导致语法错误直接损毁原可用工具 | **Fixed** | `dispatcher/core/custom-tools.ts`, `tests/unit/bug-hardening-131-134.test.ts` |
 | **BUG-134** | P1 | 一致性 / MCP `validate_workflow` 漏传租户与记忆 `rule` 筛选缺失 | `mcp-server.ts` 的 `validate_workflow` 未透传 `tenantId`；`get_agent_memory` 列表过滤不支持 P53.4 的 `kind='rule'` | **Fixed** | `dispatcher/core/mcp-server.ts`, `tests/unit/bug-hardening-131-134.test.ts` |
+| **BUG-135** | P0 | 安全 / OOXML ZIP 炸弹伪造头绕过与无界文件读取 | `office-ooxml.ts` 的 `readZipEntries` 仅累加不可信 ZIP 中央目录头 `uncompressedSize`，伪造为 1 字节可绕过 50 MiB 上限膨胀至数 GB；`extractOfficeFile` 缺输入文件大小上限 | **Fixed** | `dispatcher/adapters/office-ooxml.ts`, `dispatcher/adapters/workspace-tools.ts`, `tests/unit/bug-hardening-135-137.test.ts` |
+| **BUG-136** | P1 | 安全与 DoS / `workspace-tools` 环境变量泄漏与无界读写/递归 | `runGrepTool` 启动 `rg` 继承完整宿主 `process.env`；`runReadTool`/`runEditTool` 缺 10 MiB 文件大小上限；`runFindTool`/`runGrepFallbackJs` 缺目录深度限制且未跳过符号链接 | **Fixed** | `dispatcher/adapters/workspace-tools.ts`, `tests/unit/bug-hardening-135-137.test.ts` |
+| **BUG-137** | P0 | 安全 / `ProjectManager` 删盘与镜像产物符号链接逃逸 | `deleteProject(deleteFiles)` 仅做词法 `startsWith` 校验未防符号链接目录逃逸；`mirrorCompletedTaskToProject` 镜像产物与日志未检验 `lstat`/`realpath` 致符号链接可外泄宿主机文件或越界写入 | **Fixed** | `dispatcher/core/project-manager.ts`, `tests/unit/bug-hardening-135-137.test.ts` |
 
 ---
 
@@ -966,6 +969,21 @@
 - **根因**：`mcp-server.ts` 的 `validate_workflow` 未传入 `tenantId`；`get_agent_memory` 类型白名单遗漏 P53.4 新增的 `rule`。
 - **修复**：透传 `tenantId` 至 `validateWorkflowDefinition` 并在 `get_agent_memory` 放行 `kind='rule'`。
 - **验证**：`tests/unit/bug-hardening-131-134.test.ts`。
+
+### BUG-135：OOXML `readZipEntries` 伪造头 ZIP 炸弹绕过与 `extractOfficeFile` 无界读盘（P0 · Fixed）
+- **根因**：`office-ooxml.ts` `readZipEntries` 仅用不可信的 ZIP 中央目录头 `uncompressedSize` 累加总字节数，攻击者将 500 个条目头伪造为 `1` 字节即可绕过 50 MiB 总上限并实际解压至 10 GB；`extractOfficeFile` 在 `fsp.readFile` 前缺少输入文件大小上限。
+- **修复**：改为按剩余总预算约束每次 `zlib.inflateRawSync({ maxOutputLength })` 与存储条目，并按实际解压字节 `data.byteLength` 累加；`extractOfficeFile` 强制 50 MiB 输入上限；`runOfficeReadTool` 限制 `max_rows_per_sheet` 为 `1..5000`。
+- **验证**：`tests/unit/bug-hardening-135-137.test.ts`。
+
+### BUG-136：`workspace-tools` `rg` 泄漏宿主环境、无界 `read`/`edit` 与无深度限制遍历（P1 · Fixed）
+- **根因**：`runGrepTool` 未传清洗环境导致 `rg` 继承完整 `process.env`；`runReadTool`/`runEditTool` 缺少文件大小上限；`runFindTool`/`runGrepFallbackJs` 无遍历深度上限且不跳过符号链接。
+- **修复**：`rg` 传入 `buildSafeSubprocessEnv()`；`read`/`edit` 强制 10 MiB 文本文件上限；目录遍历加 `MAX_WALK_DEPTH = 16`、跳过符号链接并保护正则编译异常。
+- **验证**：`tests/unit/bug-hardening-135-137.test.ts`。
+
+### BUG-137：`ProjectManager` `deleteProject` 删盘与 `mirrorCompletedTaskToProject` 符号链接逃逸（P0 · Fixed）
+- **根因**：`deleteProject(deleteFiles)` 仅做词法 `startsWith` 判断；`mirrorCompletedTaskToProject` 直接复制 `<runDir>/<relativePath>` 至 `<project>/outputs/` 未校验源和目标的 `lstat`/`realpath`，运行目录内符号链接可把宿主机文件外泄进项目输出目录。
+- **修复**：`deleteProject` 通过 `lstatSync` + `realpathSync` 确认非符号链接目录严格位于 `projectsDir` 内再递归删除；`mirrorCompletedTaskToProject` 对 `project.root_path`、`outputsDir`、`convDayDir`、源产物与目标路径全面执行符号链接拒绝与 `realpathSync` 边界校验。
+- **验证**：`tests/unit/bug-hardening-135-137.test.ts`。
 
 ---
 
