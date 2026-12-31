@@ -817,6 +817,11 @@
 - **修复**：解码增量块时先将 `\r\n` 归一为 `\n` 再按 `\n\n` 切分。
 - **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 实测 CRLF SSE 流正常解析完成。
 
+### BUG-110：`GatewayAuthStore` 粗粒度 `mtimeMs` 缓存致同毫秒改写 `gateway.yaml` 命中过期凭据（P2 · Fixed）
+- **根因**：`remote-server.ts` 的 `GatewayAuthStore.statKey()` 仅用毫秒 `mtimeMs:ctimeMs:size` 判断缓存失效；在 Linux 4ms 粗粒度时钟滴答下，若同长度替换（如撤销/过期时间改写）发生在同一 tick 内，会命中旧内存缓存继续接受已过期/已吊销 Token。
+- **修复**：改用 `fs.statSync(..., { bigint: true })`（`mtimeNs:ctimeNs:size:ino`）并增加 racy-stat 窗口守卫（`mtime` 距今 `< 50ms` 时强制回源重读磁盘）。
+- **验证**：`npm run typecheck && npm run build` + `remote-federation.test.js` 连续 3 轮复测全部 7/7 通过。
+
 ---
 
 ## 3. 验证记录

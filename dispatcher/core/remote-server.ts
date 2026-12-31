@@ -392,14 +392,27 @@ export class GatewayAuthStore {
     };
   }
 
+  private statInfo(): { key: string; recentlyModified: boolean } {
+    const stat = fs.statSync(this.configPath, { throwIfNoEntry: false, bigint: true });
+    if (!stat) return { key: '', recentlyModified: false };
+    const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
+    const ageMs = Date.now() - mtimeMs;
+    // Racy-stat guard: never serve cached gateway.yaml when modified within the coarse OS mtime tick window (<100ms).
+    const recentlyModified = Math.abs(ageMs) < 100;
+    return {
+      key: `${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.ino}`,
+      recentlyModified,
+    };
+  }
+
   private statKey(): string {
-    const stat = fs.statSync(this.configPath, { throwIfNoEntry: false });
-    return stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : '';
+    return this.statInfo().key;
   }
 
   private readDiskData(bypassCache: boolean): { data: GatewayYamlFile | null; statKey: string } {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const keyBefore = this.statKey();
+      const infoBefore = this.statInfo();
+      const keyBefore = infoBefore.key;
       if (!keyBefore) {
         if (bypassCache) {
           this.cachedData = null;
@@ -407,7 +420,7 @@ export class GatewayAuthStore {
         }
         return { data: null, statKey: '' };
       }
-      if (!bypassCache && this.cachedData && keyBefore === this.cachedStatKey) {
+      if (!bypassCache && !infoBefore.recentlyModified && this.cachedData && keyBefore === this.cachedStatKey) {
         return { data: structuredClone(this.cachedData), statKey: keyBefore };
       }
       const raw = fs.readFileSync(this.configPath, 'utf8');
@@ -534,8 +547,8 @@ export class GatewayAuthStore {
     deviceFingerprint?: string;
   }): GatewayYamlFile {
     const hasOverrides = Boolean(overrides && (overrides.nodeId || overrides.publicUrl || overrides.deviceFingerprint));
-    const key = this.statKey();
-    if (!hasOverrides && this.cachedData && key === this.cachedStatKey) {
+    const info = this.statInfo();
+    if (!hasOverrides && !info.recentlyModified && this.cachedData && info.key === this.cachedStatKey) {
       return structuredClone(this.cachedData);
     }
     const loaded = this.readDiskData(true).data;
