@@ -255,6 +255,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p48-prompt-hygiene-and-formal-specs.test.js',
   'unit/p48-dashboard-ui-integration.test.js',
   'unit/p51-security-and-hardening.test.js',
+  'unit/review-v014-p51-hardening.test.js',
 ]);
 
 /**
@@ -321,6 +322,7 @@ export function createFileEnv(safeTmpBase) {
     KESTRELDOCK_MCP_SERVERS_FILE: path.join(root, 'mcp_servers.yaml'),
     KESTRELDOCK_AGENTS_FILE: path.join(root, 'agents.yaml'),
     KESTRELDOCK_BACKENDS_FILE: path.join(root, 'backends.yaml'),
+    KESTRELDOCK_NODES_FILE: path.join(root, 'nodes.yaml'),
   };
   return { root, env };
 }

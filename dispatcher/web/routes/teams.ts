@@ -353,7 +353,8 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
 
   if (method === 'GET' && pathname === '/api/federation/agent-directory') {
     try {
-      const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('force') === '1';
+      const requestedRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('force') === '1';
+      const forceRefresh = requestedRefresh && apiPrincipal?.platformWide !== false;
       const items = await dispatcher.federationAgentDirectoryCache.getAllPeerDirectories({ forceRefresh });
       sendJson(res, 200, {
         checkedAt: new Date().toISOString(),
@@ -420,7 +421,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   }
 
   const groupArtifactFileMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/artifact-file$/);
-  if (method === 'GET' && groupArtifactFileMatch?.[1]) {
+  if ((method === 'GET' || method === 'HEAD') && groupArtifactFileMatch?.[1]) {
     const threadId = safeDecodePathSegment(groupArtifactFileMatch[1]);
     try {
       dispatcher.agentTeams.getGroupConfig(threadId, tenantId);
@@ -435,7 +436,9 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       return true;
     }
     const relPath = url.searchParams.get('path') ?? '';
-    const allowedRel = relPath === art.path || (relPath.startsWith('versions/') && !relPath.includes('..'));
+    const allowedRel = !relPath.includes('\0')
+      && !relPath.includes('\\')
+      && (relPath === art.path || (relPath.startsWith('versions/') && !relPath.includes('..')));
     if (!allowedRel) {
       sendJson(res, 400, { error: { code: 'invalid_artifact_path', message: 'Only canonical or versioned artifact files are downloadable here' } });
       return true;
@@ -451,8 +454,13 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         sendJson(res, 413, { error: { code: 'file_too_large', message: 'Artifact file exceeds 50 MB download limit' } });
         return true;
       }
-      const data = fs.readFileSync(resolved.absPath);
       const headers = getWorkspaceFileResponseHeaders(path.basename(resolved.absPath), url.searchParams.get('inline') === '1');
+      if (method === 'HEAD') {
+        res.writeHead(200, { ...headers, 'Content-Length': String(stat.size) });
+        res.end();
+        return true;
+      }
+      const data = fs.readFileSync(resolved.absPath);
       res.writeHead(200, { ...headers, 'Content-Length': String(data.byteLength) });
       res.end(data);
     } catch {

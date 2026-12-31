@@ -1,7 +1,11 @@
+import { lazy, Suspense } from 'preact/compat';
 import { useEffect, useState } from 'preact/hooks';
 import type { AgentSummary, RoleGroupSummary } from '../../lib/api';
 import { groupMemberColor, groupPolicyLabel, groupTurnStageLabel, type GroupConfigView, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
-import { GroupMembersModal } from './GroupMembersModal';
+
+const GroupMembersModal = lazy(() =>
+  import('./GroupMembersModal').then((m) => ({ default: m.GroupMembersModal })),
+);
 
 interface GroupChatBarProps {
   zh: boolean;
@@ -114,17 +118,19 @@ export function GroupChatBar({
       </div>
 
       {modalOpen && (
-        <GroupMembersModal
-          zh={zh}
-          initialMembers={group.members}
-          initialPolicy={group.policy}
-          initialDiscussionRounds={group.discussionRounds ?? 2}
-          roleGroups={roleGroups}
-          agents={agents}
-          onClose={() => setModalOpen(false)}
-          onSave={onApplyConfig}
-          onNotify={onNotify}
-        />
+        <Suspense fallback={null}>
+          <GroupMembersModal
+            zh={zh}
+            initialMembers={group.members}
+            initialPolicy={group.policy}
+            initialDiscussionRounds={group.discussionRounds ?? 2}
+            roleGroups={roleGroups}
+            agents={agents}
+            onClose={() => setModalOpen(false)}
+            onSave={onApplyConfig}
+            onNotify={onNotify}
+          />
+        </Suspense>
       )}
     </div>
   );

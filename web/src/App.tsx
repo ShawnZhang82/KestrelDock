@@ -4,7 +4,6 @@ import kestreldockIconUrl from '../../assets/kestreldock-icon.svg';
 import { AuthGate } from './components/AuthGate';
 import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
 import { ConversationStage } from './components/ConversationStage';
-import { TaskDetailModal } from './features/work/TaskDetailModal';
 import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
 import { AgentChatTree, type NodeMenuAction } from './features/chat/AgentChatTree';
@@ -26,8 +25,6 @@ import { previewGroupMembersFromTeam } from './features/chat/group-chat-model';
 import { GroupChatBar } from './features/chat/GroupChatBar';
 import { useGroupChatController } from './features/chat/use-group-chat-controller';
 import type { SettingsTab } from './features/settings/SettingsWorkbench';
-import { WorkflowRunDetailModal } from './features/workflows/WorkflowRunDetailModal';
-import { ArenaRunDetailModal } from './components/ArenaRunDetailModal';
 
 const AgentsWorkbench = lazy(() =>
   import('./features/agents/AgentsWorkbench').then((m) => ({ default: m.AgentsWorkbench })),
@@ -49,6 +46,15 @@ const CreateGroupModal = lazy(() =>
 );
 const QuickAgentModal = lazy(() =>
   import('./features/chat/QuickAgentModal').then((m) => ({ default: m.QuickAgentModal })),
+);
+const TaskDetailModal = lazy(() =>
+  import('./features/work/TaskDetailModal').then((m) => ({ default: m.TaskDetailModal })),
+);
+const WorkflowRunDetailModal = lazy(() =>
+  import('./features/workflows/WorkflowRunDetailModal').then((m) => ({ default: m.WorkflowRunDetailModal })),
+);
+const ArenaRunDetailModal = lazy(() =>
+  import('./components/ArenaRunDetailModal').then((m) => ({ default: m.ArenaRunDetailModal })),
 );
 import {
   api,
@@ -2010,32 +2016,38 @@ export function App() {
       </div>
 
       {activeTaskRunDetailId && (
-        <TaskDetailModal
-          zh={lang === 'zh'}
-          runId={activeTaskRunDetailId}
-          onClose={() => setActiveTaskRunDetailId(null)}
-          onSelectRun={(id) => setActiveTaskRunDetailId(id)}
-          onRefreshList={() => void refreshAll()}
-        />
+        <Suspense fallback={null}>
+          <TaskDetailModal
+            zh={lang === 'zh'}
+            runId={activeTaskRunDetailId}
+            onClose={() => setActiveTaskRunDetailId(null)}
+            onSelectRun={(id) => setActiveTaskRunDetailId(id)}
+            onRefreshList={() => void refreshAll()}
+          />
+        </Suspense>
       )}
 
       {activeWorkflowRunDetailId && (
-        <WorkflowRunDetailModal
-          runId={activeWorkflowRunDetailId}
-          zh={lang === 'zh'}
-          onClose={() => setActiveWorkflowRunDetailId(null)}
-          onChanged={() => void refreshAll()}
-          onPreviewArtifact={(art) => { setActiveWorkflowRunDetailId(null); setDrawer({ kind: 'artifact', artifact: art }); }}
-        />
+        <Suspense fallback={null}>
+          <WorkflowRunDetailModal
+            runId={activeWorkflowRunDetailId}
+            zh={lang === 'zh'}
+            onClose={() => setActiveWorkflowRunDetailId(null)}
+            onChanged={() => void refreshAll()}
+            onPreviewArtifact={(art) => { setActiveWorkflowRunDetailId(null); setDrawer({ kind: 'artifact', artifact: art }); }}
+          />
+        </Suspense>
       )}
 
       {activeTeamRunId && (
-        <ArenaRunDetailModal
-          zh={lang === 'zh'}
-          runId={activeTeamRunId}
-          onClose={() => setActiveTeamRunId(null)}
-          onChanged={() => void refreshAll()}
-        />
+        <Suspense fallback={null}>
+          <ArenaRunDetailModal
+            zh={lang === 'zh'}
+            runId={activeTeamRunId}
+            onClose={() => setActiveTeamRunId(null)}
+            onChanged={() => void refreshAll()}
+          />
+        </Suspense>
       )}
 
       {deleteThreadTarget && (

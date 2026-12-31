@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { WorkbenchHeader, WorkbenchScaffold, WorkbenchTabs } from '../../components/WorkbenchLayout';
 import { confirmAction } from '../../components/GlobalFeedbackHost';
 import { statusLabel } from '../../lib/labels';
@@ -97,6 +97,7 @@ export function WorkflowsWorkbench({
   const [systemListOpen, setSystemListOpen] = useState(false);
   const [expandedWfId, setExpandedWfId] = useState<string | null>(null);
   const [versionsState, setVersionsState] = useState<VersionsState>({ wfId: '', data: [], events: [], loading: false });
+  const versionsReqSeqRef = useRef(0);
   const [verStamp, setVerStamp] = useState(0);
   const [allowBreaking, setAllowBreaking] = useState(false);
   const [sanitizeExport, setSanitizeExport] = useState(true);
@@ -142,15 +143,18 @@ export function WorkflowsWorkbench({
   }, [expandedWfId, verStamp, workflows.length]);
 
   async function loadVersions(wfId: string) {
+    const seq = ++versionsReqSeqRef.current;
     setVersionsState((prev) => (
       prev.wfId === wfId ? { ...prev, loading: true } : { wfId, data: [], events: [], loading: true }
     ));
     try {
       const res = await api.getWorkflowVersions(wfId);
+      if (seq !== versionsReqSeqRef.current) return;
       setVersionsState((cur) => (
         cur.wfId === wfId ? { wfId, data: res.versions ?? [], events: res.events ?? [], loading: false } : cur
       ));
     } catch {
+      if (seq !== versionsReqSeqRef.current) return;
       setVersionsState((cur) => (cur.wfId === wfId ? { wfId, data: [], events: [], loading: false } : cur));
     }
   }
@@ -304,7 +308,7 @@ export function WorkflowsWorkbench({
 
   async function publishRow(wfId: string, v: VersionRow) {
     if (!v.version) return;
-    await runVersionAction(`已发布 ${wfId}@${v.version}`, async () => {
+    await runVersionAction(zh ? `已发布 ${wfId}@${v.version}` : `Published ${wfId}@${v.version}`, async () => {
       if (v.state === 'draft') {
         await api.validateWorkflowVersion(wfId, v.version!);
       }
@@ -358,7 +362,7 @@ export function WorkflowsWorkbench({
                 type="button"
                 class="pill-btn"
                 disabled={busy}
-                onClick={() => void runVersionAction(`校验通过 ${v.version}`, () => api.validateWorkflowVersion(wfId, v.version!))}
+                onClick={() => void runVersionAction(zh ? `校验通过 ${v.version}` : `Validated ${v.version}`, () => api.validateWorkflowVersion(wfId, v.version!))}
               >
                 {zh ? '校验' : 'Validate'}
               </button>
@@ -377,7 +381,7 @@ export function WorkflowsWorkbench({
                 type="button"
                 class="pill-btn"
                 disabled={busy}
-                onClick={() => void runVersionAction('已归档版本', () => api.archiveWorkflowVersion(wfId, v.version!))}
+                onClick={() => void runVersionAction(zh ? '已归档版本' : `Archived ${v.version}`, () => api.archiveWorkflowVersion(wfId, v.version!))}
               >
                 {zh ? '归档' : 'Archive'}
               </button>
@@ -396,7 +400,7 @@ export function WorkflowsWorkbench({
                   confirmText: zh ? '删除' : 'Delete',
                   cancelText: zh ? '取消' : 'Cancel',
                 }))) return;
-                void runVersionAction(`已删除版本 ${v.version}`, () => api.deleteWorkflowVersion(wfId, v.version!));
+                void runVersionAction(zh ? `已删除版本 ${v.version}` : `Deleted version ${v.version}`, () => api.deleteWorkflowVersion(wfId, v.version!));
               }}
             >
               {zh ? '删除' : 'Delete'}
@@ -496,7 +500,9 @@ export function WorkflowsWorkbench({
                       const bar = reasonBar;
                       setReasonBar(null);
                       void runVersionAction(
-                        bar.kind === 'rollback' ? '已回滚版本' : '已弃用版本',
+                        bar.kind === 'rollback'
+                          ? (zh ? '已回滚版本' : `Rolled back to ${bar.version}`)
+                          : (zh ? '已弃用版本' : `Deprecated ${bar.version}`),
                         () => bar.kind === 'rollback'
                           ? api.rollbackWorkflowVersion(w.workflowId, bar.version, bar.reason.trim())
                           : api.deprecateWorkflowVersion(w.workflowId, bar.version, bar.reason.trim()),

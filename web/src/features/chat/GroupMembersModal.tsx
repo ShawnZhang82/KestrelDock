@@ -185,8 +185,16 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDi
       };
       if (coord.agentId) body['lead_agent_id'] = coord.agentId;
       else body['lead_role_id'] = coord.roleId;
+      const hasRemoteNodes = members.some((m) => Boolean(m.nodeId || m.remoteAgentId));
       await api.createTeam(body as Parameters<typeof api.createTeam>[0]);
-      onNotify('ok', zh ? `已另存为新团队模板：${templateName.trim()}` : `Saved team template: ${templateName.trim()}`);
+      onNotify(
+        'ok',
+        hasRemoteNodes
+          ? (zh
+              ? `已另存为新团队模板：${templateName.trim()}（跨节点绑定仅对群聊生效，模板按本地角色/Agent 保存）`
+              : `Saved team template: ${templateName.trim()} (cross-node bindings apply to group chat only; template stores local roles/agents)`)
+          : (zh ? `已另存为新团队模板：${templateName.trim()}` : `Saved team template: ${templateName.trim()}`),
+      );
       setTemplateName('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -203,6 +211,7 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDi
       testId="group-members-modal"
       title={zh ? '群成员与调度设置' : 'Group Members & Coordinator'}
       subtitle={zh ? `当前 ${members.length}/8 位成员 · 可同步为本群默认配置或仅对当前话题生效` : `${members.length}/8 members`}
+      error={error}
       onClose={() => { if (!busy) onClose(); }}
       footer={(
         <>
@@ -218,7 +227,6 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDi
       )}
     >
       <div class="field-stack" data-group-members-modal style={{ gap: '12px' }}>
-        {error && <div class="status-chip err" style={{ whiteSpace: 'normal' }}>{error}</div>}
 
         <div class="agent-form-grid">
           <label class="field-group">

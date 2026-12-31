@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { api, type TeamRunSummary } from '../lib/api';
 import { JsonViewer } from './JsonViewer';
 import { ModalDialog } from './ModalDialog';
@@ -18,22 +18,28 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
   const [error, setError] = useState<string | null>(null);
   const [pickNote, setPickNote] = useState('');
   const [busy, setBusy] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
     setError(null);
     try {
       const res = await api.getTeamRun(runId);
+      if (seq !== reqSeqRef.current) return;
       setRun(res.teamRun);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [runId]);
 
   useEffect(() => {
+    setRun(null);
     void load();
+    return () => { reqSeqRef.current += 1; };
   }, [load]);
 
   async function pickWinner(winnerTeamId: string) {
@@ -47,6 +53,7 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
     setError(null);
     try {
       await api.pickArenaWinner(runId, winnerTeamId, pickNote);
+      showToast('ok', zh ? `已选定优胜团队：${winnerTeamId}` : `Selected winner: ${winnerTeamId}`);
       await load();
       onChanged?.();
     } catch (err) {
@@ -58,10 +65,12 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
 
   async function toggleArchive() {
     if (!run) return;
+    const nextArchived = !run.archived;
     setBusy(true);
     setError(null);
     try {
-      await api.updateTeamRunArchived(runId, !run.archived);
+      await api.updateTeamRunArchived(runId, nextArchived);
+      showToast('ok', nextArchived ? (zh ? '已归档运行记录' : 'Run archived') : (zh ? '已取消归档' : 'Run unarchived'));
       await load();
       onChanged?.();
     } catch (err) {
@@ -72,10 +81,17 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
   }
 
   async function removeRun() {
+    if (!(await confirmAction({
+      title: zh ? '删除团队运行记录' : 'Delete team run',
+      message: zh ? '确认删除此条团队运行明细记录？此操作不可恢复。' : 'Delete this team run record permanently? This cannot be undone.',
+      confirmText: zh ? '确认删除' : 'Delete',
+      cancelText: zh ? '取消' : 'Cancel',
+    }))) return;
     setBusy(true);
     setError(null);
     try {
       await api.deleteTeamRun(runId);
+      showToast('ok', zh ? '已删除团队运行记录' : 'Deleted team run');
       onChanged?.();
       onClose();
     } catch (err) {
@@ -92,11 +108,12 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
       size="xl"
       testId="arena-run-detail-modal"
       title={`${zh ? '团队 / 擂台运行详情' : 'Team / Arena Run'} · ${runId}`}
+      error={error}
       onClose={onClose}
       headerRight={(
         <>
           {run && <button type="button" class="pill-btn" disabled={busy} onClick={() => void toggleArchive()}>{run.archived ? (zh ? '取消归档' : 'Unarchive') : (zh ? '归档' : 'Archive')}</button>}
-          {run && <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busy || run.status === 'running'} onClick={() => setConfirmDelete(true)}>{zh ? '删除' : 'Delete'}</button>}
+          {run && <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busy || run.status === 'running'} onClick={() => void removeRun()}>{zh ? '删除' : 'Delete'}</button>}
           {run?.threadId && onOpenThread && <button type="button" class="pill-btn" onClick={() => onOpenThread(run.threadId!)}>{zh ? '查看所属会话' : 'Open thread'}</button>}
           <button type="button" class="pill-btn" onClick={() => void load()}>{zh ? '刷新' : 'Refresh'}</button>
         </>
@@ -104,16 +121,6 @@ export function ArenaRunDetailModal({ zh, runId, onClose, onChanged, onOpenThrea
     >
       <div data-team-run-detail={runId}>
         {loading && <div style={{ marginTop: '10px', color: 'var(--text-muted)' }}>{zh ? '加载中…' : 'Loading…'}</div>}
-        {error && <div class="status-chip" style={{ color: 'var(--err)', margin: '8px 0', whiteSpace: 'normal' }}>{error}</div>}
-        {confirmDelete && (
-          <div class="inline-card warn" style={{ marginTop: '8px' }}>
-            <div style={{ fontSize: '12.5px' }}>{zh ? '确认删除此条团队运行明细记录？此操作不可恢复。' : 'Delete this team run record permanently?'}</div>
-            <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
-              <button type="button" class="pill-btn" disabled={busy} onClick={() => setConfirmDelete(false)}>{zh ? '取消' : 'Cancel'}</button>
-              <button type="button" class="pill-btn primary" disabled={busy} onClick={() => void removeRun()}>{busy ? '…' : (zh ? '确认删除' : 'Confirm delete')}</button>
-            </div>
-          </div>
-        )}
         {run && !loading && (
           <div class="field-stack" style={{ marginTop: '10px' }}>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>

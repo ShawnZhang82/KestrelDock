@@ -2482,10 +2482,7 @@ export class KestrelDockDispatcher {
     return this.getObservabilityService().getTaskEvents(...args);
   }
 
-  private localAgentDirMemo: { at: number; value: LocalFederationAgentDirectoryV1 } | null = null;
-
   public getLocalFederationAgentDirectory(): LocalFederationAgentDirectoryV1 {
-
     const value = buildLocalFederationAgentDirectory({
       nodeId: this.nodeFederation.localNodeId,
       agents: this.agentRegistry.listAgents({ enabledOnly: true }),
@@ -2493,7 +2490,8 @@ export class KestrelDockDispatcher {
       getModelSummary: (agent, role) => {
         const capName = agent.model_backend ? undefined : role?.capability;
         const binding = capName ? this.config.capabilityBindings[capName] : undefined;
-        const backend = binding ? this.backends.get(binding.backend) : undefined;
+        const backendName = agent.model_backend || binding?.backend;
+        const backend = backendName ? this.backends.get(backendName) : undefined;
         const modelId = agent.model_id || binding?.model_id || '';
         return {
           modelId,

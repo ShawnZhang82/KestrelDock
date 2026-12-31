@@ -2,8 +2,8 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **当前跟踪基线**：`main`（`v0.14.2` / `a4fd314` + 全量 Review 修复 `BUG-083`–`BUG-090`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-090 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **当前跟踪基线**：`main`（`v0.14.6` / `2981776` + 全量 Review 修复 `BUG-091`–`BUG-098`）
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-098 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
 
 ---
 
@@ -101,6 +101,14 @@
 | **BUG-088** | P2 | Web 静态服务一致性 | `/v3/*` 静态路由漏传 `dashboardDistDir` 且 `/v3*`/`/favicon.svg` 不支持 `HEAD`；哈希构建产物每次同步 `readFileSync` 阻塞事件循环 | **Fixed** | `dispatcher/web/server.ts`, `dispatcher/web/static-assets.ts` |
 | **BUG-089** | P2 | 安全边界 / API 一致性 | `user-skill-store.ts` 未对根目录及 `SKILL.md` 做 `lstatSync` 符号链接防护；`POST /api/agents` 不接受 `permission_profile: null`（与 `PUT` 语义不一致） | **Fixed** | `dispatcher/core/user-skill-store.ts`, `dispatcher/web/routes/agents.ts` |
 | **BUG-090** | P2 | 前端性能与 UX | Dashboard v3 全部 6 个工作台打进单一 `745.57 kB` JS bundle 触发 Vite 分包告警；`OpsAutonomyPanel.toggleSchedule` 失败静默吞错；`markdown-ast.ts` 冗余死分支 | **Fixed** | `web/src/App.tsx`, `web/src/features/ops/OpsAutonomyPanel.tsx`, `web/src/lib/markdown-ast.ts` |
+| **BUG-091** | P0 | 安全 / 浏览器校验可靠性 | `html-artifact-verifier.ts` 无网络出站拦截致不可信 HTML 可 SSRF 本地服务（`8787`/`8790`/元数据）；深 `TMPDIR` 下 Chrome `SingletonSocket` 超 Linux `AF_UNIX` 108B 上限 `SIGABRT`；CDP 断连挂起、`json/list` 无重试且 Linux 漏扫 Playwright Chromium | **Fixed** | `dispatcher/core/html-artifact-verifier.ts`, `tests/unit/review-v014-p51-hardening.test.ts` |
+| **BUG-092** | P1 | 安全 / 悬空符号链接越界 | `project-verification.ts` 用 `existsSync` 检查后再 `realpathSync`，悬空符号链接（`.kdk` 或 `.kdk/verification.yaml`）逃过校验导致 `saveProjectVerificationSpec` 越界写盘 | **Fixed** | `dispatcher/core/project-verification.ts`, `tests/unit/review-v014-p51-hardening.test.ts` |
+| **BUG-093** | P1 | 安全 / 租户权限与资源边界 | `/api/federation/agent-directory?refresh=1` 允许非平台租户触发全网节点 RPC 扇出；`/api/agent-chat/threads/:id/artifact-file` 漏处理 `HEAD` 且未拦截反斜杠/NUL；`snapshotTargetVersion` 无常规文件与大小上限校验 | **Fixed** | `dispatcher/web/routes/teams.ts`, `dispatcher/core/group-artifact-store.ts`, `tests/unit/review-v014-p51-hardening.test.ts` |
+| **BUG-094** | P1 | 联邦目录元数据失真 | `getLocalFederationAgentDirectory` 在 Agent 显式配置 `model_backend` 时跳过 `backends.get()` 导致 `isLocal` 恒为 `null`，并残留未使用死字段 `localAgentDirMemo` | **Fixed** | `dispatcher/core/dispatcher.ts`, `tests/unit/review-v014-p51-hardening.test.ts` |
+| **BUG-095** | P2 | 前端性能 / 首屏包回归 | `App.tsx` 与 `GroupChatBar.tsx` 同步静态导入 `TaskDetailModal`/`WorkflowRunDetailModal`/`ArenaRunDetailModal`/`GroupMembersModal`，首屏入口包由 `232.91 kB` 回涨至 `329.60 kB`（gzip `104.28 kB`） | **Fixed** | `web/src/App.tsx`, `web/src/features/chat/GroupChatBar.tsx` |
+| **BUG-096** | P2 | 前端异步竞态与过期错误滞留 | `ProjectVerificationSection` 切换 `projectId` 无序号守卫；`ScheduleTaskOutputPanel` 切 `runId` 不清空旧 `error`/`artifact` 且连点产物存在竞态；`WorkflowsWorkbench.loadVersions` 缺请求序号守卫且多处操作提示硬编码中文 | **Fixed** | `web/src/features/work/ProjectVerificationSection.tsx`, `web/src/features/agents/SchedulesPanel.tsx`, `web/src/features/workflows/WorkflowsWorkbench.tsx` |
+| **BUG-097** | P2 | 前端弹窗交互一致性 | `ArenaRunDetailModal` 缺 `runId` 竞态守卫、未接入 `ModalDialog` 顶部固定 `error` 槽且删除用内联确认块并残留未用 `showToast`；`GroupMembersModal` 错误条随滚动丢失且另存跨节点模板时未提示远程绑定范围 | **Fixed** | `web/src/components/ArenaRunDetailModal.tsx`, `web/src/features/chat/GroupMembersModal.tsx` |
+| **BUG-098** | P1 | 测试隔离 / 生产节点误派发 | `scripts/run-tests.mjs` 的 `createFileEnv` 漏隔离 `KESTRELDOCK_NODES_FILE`，`subagent-proposal-contract-inheritance.test.ts` 未覆盖 `nodesFile`，在 Hub 宿主机跑单测会读取真实 `~/.kestreldock/nodes.yaml` 并向线上节点（如 `mac-m5`）真实派发测试任务 | **Fixed** | `scripts/run-tests.mjs`, `scripts/run-tests.test.mjs`, `tests/unit/subagent-proposal-contract-inheritance.test.ts` |
 
 ---
 
@@ -714,12 +722,53 @@
 - **修复**：`App.tsx` 使用 `preact/compat` `lazy` + `Suspense` 按需懒加载 5 个非首屏工作台，首屏主包由 **`745.57 kB`（gzip `203.24 kB`）降至 `232.91 kB`（gzip `74.09 kB`，-68.8%）** 且零 Vite 体积告警；`OpsAutonomyPanel.toggleSchedule` 失败改为写入错误提示；清理 `markdown-ast.ts` 死分支。
 - **验证**：`npm run build:web` 零分包告警、`tests/unit/review-v014-p46-hardening.test.ts` 锁定回归。
 
+### BUG-091：`html-artifact-verifier.ts` 无网络出站拦截（SSRF）、Linux `AF_UNIX` 崩盘与 CDP 稳定性缺陷（P0 · Fixed）
+- **根因**：无头 Chrome 打开不可信模型生成 HTML 时未拦截页面 `http/https/ws/wss` 出站请求，可访问本地 `8787`/`8790` 或云元数据；`TMPDIR` 为深路径时 Chrome `SingletonSocket` 超过 Linux 108B `sun_path` 上限直接 `SIGABRT`；CDP `connectCdp` 缺 `close`/`error` 清理致断连后挂起 15s，`/json/list` 仅查一次无重试，Linux 漏扫 `~/.cache/ms-playwright` Chromium。
+- **修复**：启用 CDP `Fetch.enable` 对 `http://*`、`https://*`、`ws://*`、`wss://*` 一律 `Fetch.failRequest('BlockedByClient')` 并记录 `blockedRequests`；深路径 `TMPDIR` 自动回落 `/tmp` 并加 `--disable-dev-shm-usage`；`connectCdp` 在 `close`/`error` 立即拒绝所有在途请求；`/json/list` 增加 5s 重试轮询；Linux 补齐 Playwright Chromium 缓存自动发现。
+- **验证**：`tests/unit/review-v014-p51-hardening.test.ts` 真实本地 HTTP 探针确认 0 命中且 `blockedRequests >= 1`；`html-artifact-verifier.test.ts` 实机 Chrome 2/2 通过。
+
+### BUG-092：`project-verification.ts` 悬空符号链接逃逸校验（P1 · Fixed）
+- **根因**：`resolveVerificationFilePath` 仅对 `fs.existsSync` 返回 `true` 的路径做 `realpathSync`，悬空符号链接（`.kdk` 或 `.kdk/verification.yaml` 指向项目外不存在目标）被放行导致 `saveProjectVerificationSpec` 越界创建文件。
+- **修复**：新增 `assertNotSymlinkIfPresent` 使用 `fs.lstatSync` 在读写前无条件拒绝 `.kdk` 与 `verification.yaml` 为符号链接（含悬空链接）。
+- **验证**：`tests/unit/review-v014-p51-hardening.test.ts` 验证悬空文件与悬空 `.kdk` 目录链接均抛错且项目外目标未被创建。
+
+### BUG-093：联邦目录租户扇出越权、产物 `HEAD`/路径边界与快照文件无上限（P1 · Fixed）
+- **根因**：`GET /api/federation/agent-directory` 允许非平台租户通过 `?refresh=1` 强制全网节点 RPC 扇出；`/api/agent-chat/threads/:id/artifact-file` 仅匹配 `GET`（与 `isTenantScopedApiPath` 允许 `HEAD` 不一致）且未拒 `\`/`\0`；`snapshotTargetVersion` 直接 `readFileSync` 未校验常规文件与大小上限。
+- **修复**：`forceRefresh` 仅在 `apiPrincipal?.platformWide !== false` 时生效；`artifact-file` 支持 `HEAD` 返回零字节响应体 + `Content-Length` 并拦截 `\`/`\0`；`snapshotTargetVersion` 校验 `st.isFile()` 与 `MAX_ARTIFACT_SNAPSHOT_BYTES`（25 MiB）。
+- **验证**：`tests/unit/review-v014-p51-hardening.test.ts` 逐项验证租户忽略 `forceRefresh`、`HEAD` 200 空体、反斜杠 400、目录与超 25 MiB 文件被拒。
+
+### BUG-094：联邦本地 Agent 目录丢失显式模型后端 `isLocal` 与死字段残留（P1 · Fixed）
+- **根因**：`dispatcher.ts` `getLocalFederationAgentDirectory` 在 `agent.model_backend` 非空时置 `capName = undefined`，导致未查询 `this.backends.get(agent.model_backend)` 使 `isLocal` 恒为 `null`；同时残留未使用的 `localAgentDirMemo`。
+- **修复**：通过 `const backendName = agent.model_backend || binding?.backend` 统一解析后端并移除死字段。
+- **验证**：`tests/unit/review-v014-p51-hardening.test.ts` 回归锁定。
+
+### BUG-095：Web Dashboard 首屏入口包因同步导入重弹窗回涨至 `329.60 kB`（P2 · Fixed）
+- **根因**：`App.tsx` 同步静态导入 `TaskDetailModal`、`WorkflowRunDetailModal`、`ArenaRunDetailModal`，`GroupChatBar.tsx` 同步导入 `GroupMembersModal`，使首屏入口包相对 `BUG-090` 回涨 41.5%。
+- **修复**：全部 4 个重弹窗改为 `preact/compat` `lazy()` + `<Suspense fallback={null}>` 按需懒加载，入口包由 **`329.60 kB`（gzip `104.28 kB`）降至 `275.63 kB`（gzip `88.62 kB`，-16.4% / -53.97 kB）**。
+- **验证**：`npm run build:web` 实测分包体积与 `tests/unit/review-v014-p51-hardening.test.ts` 断言通过。
+
+### BUG-096：Dashboard 三个工作台面板的异步状态竞态与过期错误滞留（P2 · Fixed）
+- **根因**：`ProjectVerificationSection` 切换 `projectId` 无序号守卫；`ScheduleTaskOutputPanel` 在 `runId` 变化时未重置旧 `error`/`task`/`activeArtifact`，前一次错误会永久遮挡新任务输出，且连点不同产物存在竞态；`WorkflowsWorkbench.loadVersions` 无序号守卫且部分操作提示硬编码中文。
+- **修复**：为三处异步拉取补齐单调请求序号守卫，`ScheduleTaskOutputPanel` 在 `runId` 变化时完整重置状态，`WorkflowsWorkbench` 补齐中英双语提示。
+- **验证**：`npm run typecheck:web` + `tests/unit/review-v014-p51-hardening.test.ts` 通过。
+
+### BUG-097：`ArenaRunDetailModal` 与 `GroupMembersModal` 弹窗错误展示与交互一致性缺陷（P2 · Fixed）
+- **根因**：`ArenaRunDetailModal` 缺 `runId` 竞态守卫、未接入 `ModalDialog` 顶部固定 `error` 槽、删除使用内联确认卡片而非统一 `confirmAction`，且存在未使用导入 `showToast`；`GroupMembersModal` 错误条位于滚动区内导致底部操作时不可见，另存含跨节点成员的模板时未提示节点绑定不进入模板。
+- **修复**：两弹窗统一接入 `ModalDialog` `error={error}` 固定错误槽；`ArenaRunDetailModal` 补齐 `reqSeqRef`、统一使用 `confirmAction` 与 `showToast` 反馈；`GroupMembersModal` 另存含跨节点成员的模板时在通知中明确说明范围。
+- **验证**：`tests/unit/team-chat-navigation-model.test.ts`、`tests/unit/review-v014-p51-hardening.test.ts` 通过。
+
+### BUG-098：测试运行器与 `subagent-proposal-contract-inheritance` 漏隔离 `nodes.yaml` 致向生产节点误派发（P1 · Fixed）
+- **根因**：`scripts/run-tests.mjs` 的 `createFileEnv` 隔离了 roles/skills/mcp/agents/backends 但遗漏 `KESTRELDOCK_NODES_FILE`，`subagent-proposal-contract-inheritance.test.ts` 也未覆盖 `config.paths.nodesFile`，导致在配置了线上集群的 Hub 宿主机跑测试时会加载 `~/.kestreldock/nodes.yaml` 并向真实远端节点（`mac-m5`）派发测试任务。
+- **修复**：`createFileEnv` 增加 `KESTRELDOCK_NODES_FILE: path.join(root, 'nodes.yaml')` 并纳入 `scripts/run-tests.test.mjs` `ISOLATED_KEYS`；`subagent-proposal-contract-inheritance.test.ts` 显式覆盖 `nodesFile`。
+- **验证**：`npm run test:runner` 16/16 通过，`subagent-proposal-contract-inheritance.test.js` 在 Hub 宿主机 1.2s 内全绿（3/3 pass）且零外网派发。
+
 ---
 
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2026-12-31 | `main` 本地工作树（基线 `v0.14.6` / `2981776`，`BUG-091`–`BUG-098` 全量 Review 与 Dashboard 优化修复，待提交） | `npm run typecheck`、`npm run build`、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `BUG-091`–`BUG-098` 共 8 项（1 P0 + 4 P1 + 3 P2）全部 **Fixed**。新增 `tests/unit/review-v014-p51-hardening.test.ts`（5 例，纳入 `SECURITY_TEST_FILES`），含真实 Playwright Chromium 本地 HTTP 探针 SSRF 拦截实测（0 命中、`blockedRequests >= 1`）、悬空符号链接防越界写入、租户 `?refresh=1` 限权、`HEAD` 零体与目录/25 MiB 截断、`model_backend` 本地性解析与前端分包/竞态守卫。`npm run build:web` 首屏入口包由 **`329.60 kB`（gzip `104.28 kB`）降至 `275.63 kB`（gzip `88.62 kB`，-16.4% / -53.97 kB）**；`npm run typecheck` 退出码 0；`npm run test:runner` **16/16 pass**；全量安全门禁（248 文件）**1,465 pass / 0 fail / 5 skipped**（退出码 0），`git diff --check` 通过。 |
 | 2026-12-29 | `main` 本地工作树（基线 `a4fd314`，`BUG-083`–`BUG-090` 全量 Review 修复，待提交） | `npm run typecheck`、`npm run build`、`npm run test:security`、`git diff --check` | `BUG-083`–`BUG-090` 共 8 项全部 **Fixed**。新增 `tests/unit/review-v014-p46-hardening.test.ts`（10 例，纳入 `SECURITY_TEST_FILES`），覆盖跨源 Hub Token 防外泄与 SSRF 拦截、`auto_all` 高危红线与子代理 `permission_profile` 包络、群聊与会话免问授权多租户隔离、群聊取消中断子任务/删会话清表/2 轮复审返工、Hub 历史包副本裁剪、`/v3` `HEAD` 与自定义目录、`user-skill-store` 符号链接防护及前端按需分包。`npm run typecheck` 退出码 0；`npm run build:web` 首屏入口包由 `745.57 kB` 降至 `232.91 kB`（gzip `74.09 kB`，-68.8%，零 Vite 分包告警）；安全门禁 `npm run test:security`（222 文件 + runner 自测 16/16）**1326 pass / 0 fail / 5 skipped**（退出码 0），`git diff --check` 通过。 |
 | 2026-12-29 | `main`（`ef7c41b` 全量升级优化 + `042223a` 标签细节，均已推送 GitHub 并部署到本机与 Hub） | TDD RED→GREEN；`npm run typecheck`、`npm test`、`npm run test:security`、`npm run deploy:test`；本机服务重启与 CU 浏览器实机核查；Hub 干净 worktree `deploy:build`/`deploy:verify` 后原子替换部署、实机任务持久化与 `kdk-web` 重启恢复核查 | BUG-080 **Fixed**。全量 `npm test` **1541 pass / 0 fail**（退出码 0）、`test:security` **1278 pass / 0 fail**（退出码 0）、`deploy:test` **71/71 pass**。本机 `mac-m5`：`/health` 为 `0.14.2` 且 `is_hub_node=false`；`scope=hub` 与空节点 `scope=all` 均被 HTTP 400 预拒绝且不触碰本机 git 仓库；CU 刷新用户原卡住标签页后，“有升级任务正在运行…”锁死解除，正确显示非 Hub 提示、`仅 Hub 控制节点` 禁用、中文状态“空闲”与分页升级记录面板。Hub（保留 `/home/ubuntu/codeworks` 开发工作区与 `WorkingDirectory` 对齐运行包目录）：运行 `0.14.2` commit `042223a`，Tailscale `8790` 与 Web `8787` 均健康，`is_hub_node=true`；实跑无副作用 `scope=hub` 任务 `upg_my85vi7g_67642746`（`succeeded`/`hub_result skipped`）并写入 `~/.kestreldock/upgrade-jobs/` 后，**手动重启 `kdk-web.service` 再查 `/status` 仍返回该 `job_id` 与 `succeeded`**（修复前重启即清空为 `idle`），历史列表与 `?job_id=` 精确查询均正常。 |
 | 2026-12-29 | `main`（`b514d29` BUG-079 修复提交，已推送 GitHub） | TDD RED→GREEN；`npm run typecheck`、`npm test`、`npm run test:security`；干净 worktree `deploy:build`+`deploy:verify`；Hub 缓存预热、Hub `/api/system/upgrade` `scope=nodes` 托管升级 4 台 VPS；`installArchiveIntoPackageRoot` 实机替换 Hub 非 git 运行目录并重启；Hub MCP `ops_hub_cache_audit` 与全网 dry-run 复查 | BUG-079 **Fixed**（全量 **1523 pass / 0 fail**，安全门禁 **1260 pass / 0 fail**）。用户在本机 Dashboard 误发的 `upg_my84fik6_4ba64816` 0.26s 失败（未触碰任何线上节点或本机 git HEAD）。修复后：Hub 缓存预热 `v0.14.2`（sha256 校验一致、边车齐）；Hub 托管任务 `upg_my84vw0p_c9c9b806` **succeeded**（`gcp-us`/`nanjing-vps`/`shanghai-vps`/`tokyo-vps` 全部经 `hub_cache` 内网升级至 `v0.14.2` commit `14868b9`，各约 8–11s，`mac-m5` 保护跳过、`allen-laptop` 离线跳过）；Hub 自身经 `installArchiveIntoPackageRoot` 原子替换 `~/.local/lib/node_modules/kestreldock`（保留回滚目录 `kestreldock.prev-1108075-1798514264830`）并对齐 systemd `WorkingDirectory`，重启后 `/health` 返回 **`version=0.14.2`、`git_commit=b514d29...`**，Web 200，`ops_hub_cache_audit` **`cache_healthy: true`、`invalid_archives: []`**，对 `v0.14.2` 再预检全部 `already_up_to_date` / `hub_update_needed=false`。 |

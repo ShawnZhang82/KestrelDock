@@ -205,6 +205,8 @@ export function writeSpecVersion(
   return { relPath, snapshotRelPath, sizeBytes };
 }
 
+export const MAX_ARTIFACT_SNAPSHOT_BYTES = 25 * 1024 * 1024;
+
 export function snapshotTargetVersion(
   workspaceDir: string,
   canonicalRelPath: string,
@@ -214,6 +216,12 @@ export function snapshotTargetVersion(
   const clean = assertSafeRelativePath(canonicalRelPath);
   if (clean.startsWith('versions/')) throw new Error('Canonical target path must not be inside versions/');
   const real = resolveWorkspaceFileSafe(workspaceDir, clean);
+  const st = fs.statSync(real);
+  if (!st.isFile()) throw new Error(`Target artifact path is not a regular file: ${clean}`);
+  if (st.size === 0) throw new Error(`Target artifact file is empty: ${clean}`);
+  if (st.size > MAX_ARTIFACT_SNAPSHOT_BYTES) {
+    throw new Error(`Target artifact file exceeds ${Math.round(MAX_ARTIFACT_SNAPSHOT_BYTES / (1024 * 1024))} MB snapshot limit: ${clean}`);
+  }
   const buf = fs.readFileSync(real);
   if (buf.byteLength === 0) throw new Error(`Target artifact file is empty: ${clean}`);
   const base = path.basename(clean);

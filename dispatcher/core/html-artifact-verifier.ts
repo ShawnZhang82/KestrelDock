@@ -12,8 +12,28 @@ export interface HtmlArtifactVerification {
   motionDetected?: boolean;
   runningAnimations?: number;
   canvasChanged?: boolean;
+  blockedRequests?: number;
   pageErrors?: string[];
   details?: string;
+}
+
+function discoverPlaywrightLinuxChromeCandidates(): string[] {
+  const out: string[] = [];
+  const cacheBase = process.env['PLAYWRIGHT_BROWSERS_PATH']?.trim()
+    || path.join(os.homedir(), '.cache', 'ms-playwright');
+  try {
+    if (!fs.existsSync(cacheBase)) return out;
+    const dirs = fs.readdirSync(cacheBase)
+      .filter((name) => /^chromium-\d+$/.test(name))
+      .sort((a, b) => Number(b.slice('chromium-'.length)) - Number(a.slice('chromium-'.length)));
+    for (const dir of dirs) {
+      out.push(
+        path.join(cacheBase, dir, 'chrome-linux64', 'chrome'),
+        path.join(cacheBase, dir, 'chrome-linux', 'chrome'),
+      );
+    }
+  } catch { /* ignore */ }
+  return out;
 }
 
 export function resolveChromeExecutable(explicitPath?: string): string | null {
@@ -39,6 +59,7 @@ export function resolveChromeExecutable(explicitPath?: string): string | null {
         if (found) candidates.unshift(found);
       } catch { /* ignore */ }
     }
+    candidates.push(...discoverPlaywrightLinuxChromeCandidates());
   }
   for (const c of candidates) {
     try { if (c && fs.existsSync(c)) return c; } catch { /* ignore */ }
@@ -52,7 +73,10 @@ type CdpClient = {
   exceptions: string[];
 };
 
-async function connectCdp(wsUrl: string): Promise<CdpClient> {
+async function connectCdp(
+  wsUrl: string,
+  onEvent?: (method: string, params: Record<string, unknown>) => void,
+): Promise<CdpClient> {
   const ws = new WebSocket(wsUrl);
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('CDP WebSocket connect timeout')), 10_000);
@@ -60,8 +84,18 @@ async function connectCdp(wsUrl: string): Promise<CdpClient> {
     ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('CDP WebSocket connect failed')); }, { once: true });
   });
   let nextId = 1;
+  let closed = false;
   const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
   const exceptions: string[] = [];
+  const failAllPending = (err: Error) => {
+    closed = true;
+    for (const [id, entry] of pending) {
+      pending.delete(id);
+      entry.reject(err);
+    }
+  };
+  ws.addEventListener('close', () => failAllPending(new Error('CDP WebSocket closed')));
+  ws.addEventListener('error', () => failAllPending(new Error('CDP WebSocket error')));
   ws.addEventListener('message', (ev) => {
     try {
       const data = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data)) as Record<string, unknown>;
@@ -73,18 +107,25 @@ async function connectCdp(wsUrl: string): Promise<CdpClient> {
           if (errObj) entry.reject(new Error(errObj.message || 'CDP error'));
           else entry.resolve((data['result'] as Record<string, unknown>) ?? {});
         }
-      } else if (data['method'] === 'Runtime.exceptionThrown') {
-        const p = data['params'] as Record<string, unknown> | undefined;
-        const det = p?.['exceptionDetails'] as Record<string, unknown> | undefined;
-        const exc = det?.['exception'] as Record<string, unknown> | undefined;
-        const text = String(exc?.['description'] ?? det?.['text'] ?? 'Unknown exception');
-        exceptions.push(text.split('\n')[0]!.slice(0, 300));
+      } else if (typeof data['method'] === 'string') {
+        const params = (data['params'] as Record<string, unknown> | undefined) ?? {};
+        if (data['method'] === 'Runtime.exceptionThrown') {
+          const det = params['exceptionDetails'] as Record<string, unknown> | undefined;
+          const exc = det?.['exception'] as Record<string, unknown> | undefined;
+          const text = String(exc?.['description'] ?? det?.['text'] ?? 'Unknown exception');
+          exceptions.push(text.split('\n')[0]!.slice(0, 300));
+        }
+        onEvent?.(data['method'], params);
       }
     } catch { /* ignore malformed frame */ }
   });
   return {
     send: (method, params = {}) =>
       new Promise<Record<string, unknown>>((resolve, reject) => {
+        if (closed || ws.readyState !== WebSocket.OPEN) {
+          reject(new Error(`CDP WebSocket unavailable for ${method}`));
+          return;
+        }
         const id = nextId++;
         const timer = setTimeout(() => {
           pending.delete(id);
@@ -94,9 +135,18 @@ async function connectCdp(wsUrl: string): Promise<CdpClient> {
           resolve: (v) => { clearTimeout(timer); resolve(v); },
           reject: (e) => { clearTimeout(timer); reject(e); },
         });
-        ws.send(JSON.stringify({ id, method, params }));
+        try {
+          ws.send(JSON.stringify({ id, method, params }));
+        } catch (err) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
       }),
-    close: () => { try { ws.close(); } catch { /* ignore */ } },
+    close: () => {
+      failAllPending(new Error('CDP client closed'));
+      try { ws.close(); } catch { /* ignore */ }
+    },
     exceptions,
   };
 }
@@ -107,6 +157,16 @@ function killTree(proc: ChildProcess | null): void {
     if (process.platform !== 'win32' && proc.pid) process.kill(-proc.pid, 'SIGKILL');
   } catch { /* ignore */ }
   try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+}
+
+function resolveChromeTempBase(): string {
+  const sysTmp = os.tmpdir();
+  // Chrome creates <TMPDIR>/org.chromium.Chromium.XXXXXX/SingletonSocket (~46 bytes) and hits
+  // the 108-byte AF_UNIX sun_path limit when TMPDIR is a deep workspace/sandbox path.
+  if (process.platform !== 'win32' && Buffer.byteLength(sysTmp, 'utf8') > 55 && fs.existsSync('/tmp')) {
+    return '/tmp';
+  }
+  return sysTmp;
 }
 
 export async function verifyHtmlArtifactInBrowser(
@@ -121,7 +181,8 @@ export async function verifyHtmlArtifactInBrowser(
     return { ok: false, details: `HTML artifact file not found: ${filePath}` };
   }
 
-  const profileDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'kdk-html-verify-profile-'));
+  const chromeTmpBase = resolveChromeTempBase();
+  const profileDir = await fsp.mkdtemp(path.join(chromeTmpBase, 'kdk-hv-'));
   let chrome: ChildProcess | null = null;
   let cdp: CdpClient | null = null;
   const expectMotion = options.expectMotion !== false;
@@ -133,7 +194,7 @@ export async function verifyHtmlArtifactInBrowser(
       chromePath,
       [
         '--headless=new',
-        ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+        ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
         '--disable-gpu',
         '--no-first-run',
         '--no-default-browser-check',
@@ -145,7 +206,16 @@ export async function verifyHtmlArtifactInBrowser(
         '--window-size=1280,800',
         'about:blank',
       ],
-      { stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' },
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+        env: {
+          ...process.env,
+          TMPDIR: chromeTmpBase,
+          TMP: chromeTmpBase,
+          TEMP: chromeTmpBase,
+        },
+      },
     );
 
     const port = await new Promise<number>((resolve, reject) => {
@@ -165,14 +235,43 @@ export async function verifyHtmlArtifactInBrowser(
       });
     });
 
-    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
-    const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    let pageTarget: { type?: string; webSocketDebuggerUrl?: string } | undefined;
+    const targetDeadline = Date.now() + 5_000;
+    while (Date.now() < targetDeadline) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/json/list`);
+        if (res.ok) {
+          const targets = (await res.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+          if (pageTarget?.webSocketDebuggerUrl) break;
+        }
+      } catch { /* Chrome DevTools HTTP endpoint may still be initializing */ }
+      await new Promise((r) => setTimeout(r, 150));
+    }
     if (!pageTarget?.webSocketDebuggerUrl) throw new Error('Chrome page target not found');
-    cdp = await connectCdp(pageTarget.webSocketDebuggerUrl);
+    let blockedRequests = 0;
+    cdp = await connectCdp(pageTarget.webSocketDebuggerUrl, (method, params) => {
+      if (method === 'Fetch.requestPaused') {
+        const requestId = typeof params['requestId'] === 'string' ? params['requestId'] : '';
+        if (requestId) {
+          blockedRequests += 1;
+          void cdp?.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {});
+        }
+      }
+    });
     const client = cdp;
 
     await client.send('Page.enable');
     await client.send('Runtime.enable');
+    // Block all outbound HTTP/HTTPS/WS egress from untrusted HTML artifacts (prevents localhost/metadata SSRF).
+    await client.send('Fetch.enable', {
+      patterns: [
+        { urlPattern: 'http://*' },
+        { urlPattern: 'https://*' },
+        { urlPattern: 'ws://*' },
+        { urlPattern: 'wss://*' },
+      ],
+    });
     await client.send('Page.addScriptToEvaluateOnNewDocument', {
       source: `window.__kdkPageErrors = [];
         window.addEventListener('error', (e) => { window.__kdkPageErrors.push(String(e.message || e)); });
@@ -234,6 +333,7 @@ export async function verifyHtmlArtifactInBrowser(
       motionDetected,
       runningAnimations,
       canvasChanged,
+      ...(blockedRequests > 0 ? { blockedRequests } : {}),
       pageErrors,
       ...(expectMotion && !motionDetected ? { details: '页面在观察窗口内未检测到画布变化或运行中的动画' } : {}),
     };

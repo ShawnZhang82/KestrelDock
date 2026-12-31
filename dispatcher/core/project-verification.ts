@@ -168,6 +168,18 @@ export function validateVerificationSpec(
   };
 }
 
+function assertNotSymlinkIfPresent(targetPath: string, message: string): void {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) {
+      throw new PolicyViolationError('invalid_verification_path', message);
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+    throw err;
+  }
+}
+
 function resolveVerificationFilePath(projectRoot: string): string {
   const resolvedRoot = path.resolve(projectRoot);
   const kdkDir = path.join(resolvedRoot, '.kdk');
@@ -178,6 +190,8 @@ function resolveVerificationFilePath(projectRoot: string): string {
       'Verification spec path escapes project root',
     );
   }
+  assertNotSymlinkIfPresent(kdkDir, '.kdk directory symlink is not allowed');
+  assertNotSymlinkIfPresent(filePath, 'verification.yaml symlink is not allowed');
   if (fs.existsSync(resolvedRoot)) {
     const realRoot = fs.realpathSync(resolvedRoot);
     if (fs.existsSync(kdkDir)) {

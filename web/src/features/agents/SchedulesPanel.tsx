@@ -743,31 +743,43 @@ function ScheduleTaskOutputPanel({ runId, zh }: { runId: string; zh: boolean }) 
   const [activeArtifact, setActiveArtifact] = useState<string | null>(null);
   const [artifactText, setArtifactText] = useState('');
   const [artifactLoading, setArtifactLoading] = useState(false);
+  const artifactReqSeqRef = useRef(0);
 
   useEffect(() => {
     let alive = true;
+    artifactReqSeqRef.current += 1;
+    setTask(null);
+    setError(null);
+    setActiveArtifact(null);
+    setArtifactText('');
+    setArtifactLoading(false);
     setLoading(true);
     api.getTaskDetail(runId)
       .then((res) => { if (alive) { setTask(res.task ?? null); setLoading(false); } })
       .catch((err) => { if (alive) { setError(err instanceof Error ? err.message : String(err)); setLoading(false); } });
-    return () => { alive = false; };
+    return () => { alive = false; artifactReqSeqRef.current += 1; };
   }, [runId]);
 
   async function loadArtifact(name: string) {
     if (activeArtifact === name) {
+      artifactReqSeqRef.current += 1;
       setActiveArtifact(null);
+      setArtifactLoading(false);
       return;
     }
+    const seq = ++artifactReqSeqRef.current;
     setActiveArtifact(name);
     setArtifactLoading(true);
     setArtifactText('');
     try {
       const res = await api.getTaskArtifactText(runId, name);
+      if (seq !== artifactReqSeqRef.current) return;
       setArtifactText(res.content ?? res.text ?? '');
     } catch (err) {
+      if (seq !== artifactReqSeqRef.current) return;
       setArtifactText(err instanceof Error ? err.message : String(err));
     } finally {
-      setArtifactLoading(false);
+      if (seq === artifactReqSeqRef.current) setArtifactLoading(false);
     }
   }
 

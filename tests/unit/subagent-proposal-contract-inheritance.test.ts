@@ -32,6 +32,7 @@ async function setupProDispatcher() {
           projectsDir: path.join(tmpDir, 'projects'),
           outputsDir: path.join(tmpDir, 'outputs'),
           sqliteDb: path.join(tmpDir, 'state.sqlite'),
+          nodesFile: path.join(tmpDir, 'nodes.yaml'),
         },
         security: { ...baseCfg.security, lightweightToolRunner: false },
       },

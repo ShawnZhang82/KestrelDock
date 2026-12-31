@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   api,
   type ProjectVerificationSpecView,
@@ -18,12 +18,15 @@ export function ProjectVerificationSection({ zh, projectId }: ProjectVerificatio
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const reqSeqRef = useRef(0);
 
-  async function load() {
+  async function load(targetProjectId = projectId) {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setFeedback(null);
     try {
-      const res = await api.getProjectVerification(projectId);
+      const res = await api.getProjectVerification(targetProjectId);
+      if (seq !== reqSeqRef.current) return;
       setSpec(res.verification);
       setAudit(res.audit);
       if (res.verification) {
@@ -32,15 +35,20 @@ export function ProjectVerificationSection({ zh, projectId }: ProjectVerificatio
         setJsonDraft('');
       }
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setFeedback({ tone: 'err', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     setEditing(false);
-    void load();
+    setSpec(null);
+    setAudit(null);
+    setJsonDraft('');
+    void load(projectId);
+    return () => { reqSeqRef.current += 1; };
   }, [projectId]);
 
   async function handleScaffold(persist: boolean) {
