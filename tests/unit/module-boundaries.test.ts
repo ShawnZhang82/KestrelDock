@@ -122,3 +122,46 @@ test('P57 workflow submodules stay acyclic and workflow-coordinator stays within
     `expected workflow-coordinator.ts <= 1600 lines after P57 Wave 2, got ${coordinatorLines}`,
   );
 });
+
+test('P57 MCP submodules stay acyclic with symmetric definitions/handlers and thin mcp-server facade', () => {
+  const mcpSubdir = path.join(DISPATCHER, 'core', 'mcp');
+  const mcpServerPath = path.join(DISPATCHER, 'core', 'mcp-server.ts');
+  const subFiles = listTypeScriptFiles(mcpSubdir);
+  assert.ok(subFiles.length >= 11, 'expected context + definitions/* + handlers/* under dispatcher/core/mcp/');
+
+  // Submodules under dispatcher/core/mcp/ must never import back into mcp-server.ts
+  const reverseViolations = subFiles.flatMap((filePath) => {
+    const imports = findForbiddenImports(fs.readFileSync(filePath, 'utf8'), filePath, [mcpServerPath]);
+    return imports.map((specifier) => path.relative(ROOT, filePath) + ' -> ' + specifier);
+  });
+  assert.deepEqual(reverseViolations, []);
+
+  // mcp/context.ts must remain a leaf with no imports from definitions/ or handlers/
+  const contextPath = path.join(mcpSubdir, 'context.ts');
+  const defsDir = path.join(mcpSubdir, 'definitions');
+  const handlersDir = path.join(mcpSubdir, 'handlers');
+  assert.deepEqual(
+    findForbiddenImports(fs.readFileSync(contextPath, 'utf8'), contextPath, [defsDir, handlersDir]),
+    [],
+  );
+
+  // definitions/ and handlers/ must remain decoupled from each other
+  const defFiles = listTypeScriptFiles(defsDir);
+  const handlerFiles = listTypeScriptFiles(handlersDir);
+  const defToHandler = defFiles.flatMap((f) => findForbiddenImports(fs.readFileSync(f, 'utf8'), f, [handlersDir]));
+  const handlerToDef = handlerFiles.flatMap((f) => findForbiddenImports(fs.readFileSync(f, 'utf8'), f, [defsDir]));
+  assert.deepEqual(defToHandler, []);
+  assert.deepEqual(handlerToDef, []);
+
+  // Enforce symmetric domain filenames across definitions/ and handlers/
+  const defNames = defFiles.map((f) => path.basename(f)).sort();
+  const handlerNames = handlerFiles.map((f) => path.basename(f)).sort();
+  assert.deepEqual(defNames, handlerNames);
+
+  // Enforce Wave 3a line-count ceiling on mcp-server.ts (down from 3,618 LOC)
+  const mcpServerLines = fs.readFileSync(mcpServerPath, 'utf8').split('\n').length;
+  assert.ok(
+    mcpServerLines <= 200,
+    `expected mcp-server.ts <= 200 lines after P57 Wave 3a, got ${mcpServerLines}`,
+  );
+});
