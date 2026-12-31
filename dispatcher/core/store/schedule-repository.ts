@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { redactSensitiveText } from '../secret-hygiene.js';
 import { normalizeLimit } from './sqlite-helpers.js';
@@ -553,7 +553,7 @@ export class ScheduleRepository {
 
   public listSchedules(
     filter: {
-      tenantId?: string;
+      tenantId?: string | null;
       enabled?: boolean;
       targetKind?: ScheduleTargetKind;
       triggerKind?: ScheduleTriggerKind;
@@ -563,7 +563,9 @@ export class ScheduleRepository {
   ): AgentScheduleRecord[] {
     const conditions: string[] = [];
     const params: Array<string | number> = [];
-    if (filter.tenantId !== undefined) {
+    if (filter.tenantId === null) {
+      conditions.push('tenant_id IS NULL');
+    } else if (filter.tenantId !== undefined) {
       conditions.push('tenant_id = ?');
       params.push(filter.tenantId);
     }
@@ -1133,16 +1135,23 @@ export class ScheduleRepository {
   }): AgentMemoryEntryRecord {
     const ruleText = redactSensitiveText((input.ruleText ?? '').trim()).slice(0, 1200);
     if (!ruleText) throw new Error('Rule text must be non-empty');
-    const entryKey = input.entryKey?.trim() || `rule:${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
+    // BUG-119: Use deterministic content-hash key when entryKey is omitted so repeated
+    // steering/consolidator proposals deduplicate idempotently and never downgrade active rules.
+    const normalizedForHash = ruleText.toLowerCase().replace(/\s+/g, ' ');
+    const entryKey = input.entryKey?.trim()
+      || `rule:h_${createHash('sha256').update(normalizedForHash).digest('hex').slice(0, 12)}`;
+    const existing = this.getAgentMemoryEntry(input.namespace, entryKey, input.tenantId ?? undefined);
+    const keepActive = existing?.kind === 'rule' && existing.status === 'active';
+    const nextStatus = input.autoConfirm || keepActive ? 'active' : 'proposed';
     return this.putAgentMemoryEntry({
       namespace: input.namespace,
       entryKey,
       kind: 'rule',
-      status: input.autoConfirm ? 'active' : 'proposed',
+      status: nextStatus,
       value: {
         rule: ruleText,
         source: input.source?.trim() || 'user_correction',
-        confirmed: Boolean(input.autoConfirm),
+        confirmed: nextStatus === 'active',
       },
       summary: ruleText.slice(0, 240),
       tenantId: input.tenantId ?? null,

@@ -748,7 +748,17 @@ async function verifyAndReworkTargetIfNeeded(
       deliverableReport: { ...rep1, reworked: true, ...(escalatedMode ? { escalatedReasoningMode: escalatedMode } : {}) },
     };
   }
-  const nextTargetRel = pickTargetRelFile(ctx, ws, targetRel) ?? targetRel;
+  // BUG-114: When rework ran on a federated peer node, refresh Hub's local workspace copy before re-verifying.
+  let pulledReworkRel: string | null = null;
+  if (reworkRes.taskRunId && parseFederatedRunId(reworkRes.taskRunId) && reworkRes.files && reworkRes.files.length > 0) {
+    pulledReworkRel = await pullRemoteTargetIntoWorkspaceIfNeeded(
+      ctx,
+      ws,
+      targetRel,
+      new Map([[fallbackWriter.memberKey, { taskRunId: reworkRes.taskRunId, files: reworkRes.files }]]),
+    );
+  }
+  const nextTargetRel = pulledReworkRel ?? pickTargetRelFile(ctx, ws, targetRel) ?? targetRel;
   const v2 = await runHtmlVerify(nextTargetRel);
   const rep2 = runDeliverableVerification({
     workspaceDir: ws,
@@ -1197,9 +1207,20 @@ export async function runArtifactAllDiscussTurn(ctx: ArtifactFlowContext): Promi
       deliveryExecution: true,
     }, editRes);
 
-    // P51.3: Never snapshot or bump artifact version when the incremental edit failed.
+    // P51.3 + BUG-114: Never snapshot or bump artifact version when the incremental edit failed;
+    // when a federated peer executed the incremental edit, pull the updated file back to Hub first.
     const editSucceeded = editRes.status === 'succeeded';
-    const snap = editSucceeded ? trySnapshotLocalTarget(ctx, ws, active.path, nextVer, editStartedAtMs) : null;
+    let crudTargetRel = active.path;
+    if (editSucceeded && !pickTargetRelFile(ctx, ws, active.path, editStartedAtMs) && editRes.taskRunId && parseFederatedRunId(editRes.taskRunId)) {
+      const pulled = await pullRemoteTargetIntoWorkspaceIfNeeded(
+        ctx,
+        ws,
+        active.path,
+        new Map([[writer.memberKey, { taskRunId: editRes.taskRunId, files: editRes.files }]]),
+      );
+      if (pulled) crudTargetRel = pulled;
+    }
+    const snap = editSucceeded ? trySnapshotLocalTarget(ctx, ws, crudTargetRel, nextVer, editStartedAtMs) : null;
     const cards: ChatFileAttachment[] = [];
     if (snap) cards.push(snap.card);
     addUniqueFiles(cards, editRes.files ?? []);

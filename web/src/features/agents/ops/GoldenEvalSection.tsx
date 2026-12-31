@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../../../lib/api';
 
 interface EvalCaseItem {
@@ -64,6 +64,7 @@ export function GoldenEvalSection({ zh }: { zh: boolean }) {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const runsReqIdRef = useRef(0);
 
   async function loadSuites() {
     setLoading(true);
@@ -72,9 +73,11 @@ export function GoldenEvalSection({ zh }: { zh: boolean }) {
       const res = await api.listEvalSuites();
       const list = (res.suites ?? []) as unknown as EvalSuiteItem[];
       setSuites(list);
-      if (list.length > 0 && (!selectedSuiteId || !list.some((s) => s.suiteId === selectedSuiteId))) {
-        setSelectedSuiteId(list[0]!.suiteId);
-      }
+      setSelectedSuiteId((prev) => {
+        if (list.length === 0) return '';
+        if (prev && list.some((s) => s.suiteId === prev)) return prev;
+        return list[0]!.suiteId;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -83,15 +86,19 @@ export function GoldenEvalSection({ zh }: { zh: boolean }) {
   }
 
   async function loadRuns(suiteId: string) {
+    const reqId = ++runsReqIdRef.current;
     if (!suiteId) {
       setRuns([]);
       return;
     }
     try {
       const res = await api.listEvalSuiteRuns(suiteId);
+      if (reqId !== runsReqIdRef.current) return;
       setRuns((res.runs ?? []) as unknown as EvalRunReportItem[]);
-    } catch {
+    } catch (err) {
+      if (reqId !== runsReqIdRef.current) return;
       setRuns([]);
+      setError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -102,17 +109,19 @@ export function GoldenEvalSection({ zh }: { zh: boolean }) {
   useEffect(() => {
     setComparison(null);
     if (selectedSuiteId) void loadRuns(selectedSuiteId);
+    else setRuns([]);
   }, [selectedSuiteId]);
 
   const activeSuite = suites.find((s) => s.suiteId === selectedSuiteId) ?? null;
 
   async function handleRunSuite() {
     if (!activeSuite || running) return;
+    const targetSuiteId = activeSuite.suiteId;
     setRunning(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await api.runEvalSuite(activeSuite.suiteId, {
+      const res = await api.runEvalSuite(targetSuiteId, {
         label: runLabel.trim() || 'candidate',
       });
       const report = res.report as unknown as EvalRunReportItem | undefined;
@@ -125,7 +134,7 @@ export function GoldenEvalSection({ zh }: { zh: boolean }) {
             : `Eval completed: ${report.passedCases}/${report.totalCases} passed (avg score ${report.avgScore}, ${report.avgLatencyMs}ms)`,
         );
       }
-      await loadRuns(activeSuite.suiteId);
+      await loadRuns(targetSuiteId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -163,6 +172,7 @@ export function GoldenEvalSection({ zh }: { zh: boolean }) {
               class="field-select"
               data-eval-suite-select
               style={{ width: 'auto', minWidth: '220px' }}
+              disabled={running}
               value={selectedSuiteId}
               onChange={(e) => setSelectedSuiteId((e.currentTarget as HTMLSelectElement).value)}
             >

@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（`v0.14.6` / `2981776` + 全量 Review 修复 `BUG-091`–`BUG-098`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-098 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化作为独立路线图跟进项）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-125 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化已完成）。
 
 ---
 
@@ -109,6 +109,22 @@
 | **BUG-096** | P2 | 前端异步竞态与过期错误滞留 | `ProjectVerificationSection` 切换 `projectId` 无序号守卫；`ScheduleTaskOutputPanel` 切 `runId` 不清空旧 `error`/`artifact` 且连点产物存在竞态；`WorkflowsWorkbench.loadVersions` 缺请求序号守卫且多处操作提示硬编码中文 | **Fixed** | `web/src/features/work/ProjectVerificationSection.tsx`, `web/src/features/agents/SchedulesPanel.tsx`, `web/src/features/workflows/WorkflowsWorkbench.tsx` |
 | **BUG-097** | P2 | 前端弹窗交互一致性 | `ArenaRunDetailModal` 缺 `runId` 竞态守卫、未接入 `ModalDialog` 顶部固定 `error` 槽且删除用内联确认块并残留未用 `showToast`；`GroupMembersModal` 错误条随滚动丢失且另存跨节点模板时未提示远程绑定范围 | **Fixed** | `web/src/components/ArenaRunDetailModal.tsx`, `web/src/features/chat/GroupMembersModal.tsx` |
 | **BUG-098** | P1 | 测试隔离 / 生产节点误派发 | `scripts/run-tests.mjs` 的 `createFileEnv` 漏隔离 `KESTRELDOCK_NODES_FILE`，`subagent-proposal-contract-inheritance.test.ts` 未覆盖 `nodesFile`，在 Hub 宿主机跑单测会读取真实 `~/.kestreldock/nodes.yaml` 并向线上节点（如 `mac-m5`）真实派发测试任务 | **Fixed** | `scripts/run-tests.mjs`, `scripts/run-tests.test.mjs`, `tests/unit/subagent-proposal-contract-inheritance.test.ts` |
+| **BUG-099..110** | P0–P3 | P52–P55 硬化与网关缓存 | 多租户 Eval 隔离、`distill` 校验通过率、重复失败记账、`decodeURIComponent` 容错、SSE 超时/心跳/CRLF、FTS5 同步、跨轮 Token 汇总、Steer 目标、local failover、时间线排序与 `GatewayAuthStore` 纳秒级 stat 防竞态 | **Fixed** | `dispatcher/core/*`, `dispatcher/web/routes/p55-eval-distill.ts`, `tests/unit/review-v014-p55-hardening.test.ts` |
+| **BUG-111** | P1 | 安全 / 纵深鉴权与联邦任务接口一致 | `/api/tasks/:runId/review|approve|reject` 路由层未做 `auth.getAuthorizedTask` 纵深校验；`/api/tasks/:runId` 与 `/events` 仅查本地任务不支持联邦远程运行 | **Fixed** | `dispatcher/web/routes/tasks-traces.ts`, `tests/unit/bug-hardening-111-119.test.ts` |
+| **BUG-112** | P0 | 安全 / 工作区白名单绕过与磁盘探测 | `POST /api/evals/suites` 与 `/run` 将未校验的 `workspaceFixture` 直接传入 `runDeliverableVerification`（`catch` 仍透传）致跨目录文件存在性/密钥探测；`workflow-coordinator` 的 `deliverable_deterministic_check` 漏校验 `inputs.workspace` 白名单 | **Fixed** | `dispatcher/web/routes/p55-eval-distill.ts`, `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/dispatcher.ts`, `tests/unit/bug-hardening-111-119.test.ts` |
+| **BUG-113** | P1 | API 容错与多租户边界 | `POST /api/evals/suites/:id/run` 非法 `suiteId` 未捕获抛出 500；`/api/tasks/:id/timeline` 漏透传 `auditContext` 且未拦截缺 `tenantId` 的非平台主体；部分 GET 路由漏支持 `HEAD` | **Fixed** | `dispatcher/web/routes/p55-eval-distill.ts`, `tests/unit/bug-hardening-111-119.test.ts` |
+| **BUG-114** | P1 | 联邦群聊返工与增量修改同步 | 远端节点返工（`rework`）及交付后增量修改（`artifact_crud`）完成后未回拉远端更新文件，导致 Hub 复验与快照仍读取返工前旧副本 | **Fixed** | `dispatcher/core/group-artifact-flow.ts`, `tests/unit/bug-hardening-111-119.test.ts` |
+| **BUG-115** | P1 | 团队评测 Token 统计失真 | `POST /api/evals/suites/:id/run` 执行 `targetKind='team'` 用例硬编码 `tokensUsed: 0`，导致 `maxTokens` 断言失效与 A/B 成本对比恒为 0 | **Fixed** | `dispatcher/web/routes/p55-eval-distill.ts`, `tests/unit/bug-hardening-111-119.test.ts` |
+| **BUG-116** | P2 | 单聊工作流提炼丢失 Agent 绑定 | `distillThreadToWorkflowDraft` 单聊分支硬编码 `roleId: 'general/researcher'`，丢失实际会话的 `agentId`（如 `ops-agent`/自定义助手） | **Fixed** | `dispatcher/core/agent-workflow-distiller.ts`, `tests/unit/bug-hardening-111-119.test.ts` |
+| **BUG-117** | P2 | 节点质量账本角色熔断漏报与临时文件 | `NodeQualityLedger` 仅在通配 `*` 熔断时触发 `onCircuitOpened` 漏报单角色熔断事件；`persistToDisk` 重命名失败时残留 `.tmp.*` 文件 | **Fixed** | `dispatcher/core/federation-quality-routing.ts`, `tests/unit/bug-hardening-111-119.test.ts` |
+| **BUG-118** | P2 | 前端 Eval 与 MemoryPanel 竞态与陈旧状态 | `GoldenEvalSection` 切套件缺请求序号守卫、运行中未禁用下拉框、清空列表不重置选中且吞掉 `loadRuns` 错误；`MemoryPanel` 删除条目未同步移除 `searchHits` 且切类型筛选丢失检索命中 | **Fixed** | `web/src/features/agents/ops/GoldenEvalSection.tsx`, `web/src/features/agents/MemoryPanel.tsx` |
+| **BUG-119** | P2 | 规则建议重复刷屏与降级风险 | `proposeAgentRuleMemory` 省略 `entryKey` 时每次生成随机键导致相同纠偏/提炼规则重复堆积，且可能将已确认 `active` 规则覆盖回 `proposed` | **Fixed** | `dispatcher/core/store/schedule-repository.ts`, `tests/unit/bug-hardening-111-119.test.ts` |
+| **BUG-120** | P0 | 安全 / 事件调度跨租户广播越权 | `AgentScheduler.emitEvent` 在平台事件（`tenantId` 为 `null`/`undefined`）下调用 `listSchedules` 未限定 `tenant_id IS NULL`，导致平台级 `workflow.*` 与 `node.circuit_opened` 事件误触发所有租户的事件调度并泄漏平台元数据 | **Fixed** | `dispatcher/core/store/schedule-repository.ts`, `dispatcher/core/agent-scheduler.ts`, `dispatcher/core/dispatcher.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
+| **BUG-121** | P1 | 安全 / 联邦 SSE 无界缓冲 DoS 与帧截断 | `subscribeRemoteTaskStream` 未设缓冲区上限易被恶意/异常节点 OOM 撑爆，且 `\r\n` 跨 TCP 分片拆裂无法归一、EOF 末尾残帧丢弃、未对齐 `max_seconds` | **Fixed** | `dispatcher/core/node-federation.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
+| **BUG-122** | P1 | 稳定性 / 联邦文件阻塞读与终态事件截断 | `/federation/task-file` 使用同步 `fs.readFileSync` 整块读入最高 50MB 阻塞事件循环；`/federation/tasks/:runId/stream` 缺 SSE 背压上限，且已终态任务超过 200 条事件时只推前 200 条即关闭截断 | **Fixed** | `dispatcher/core/remote-server.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
+| **BUG-123** | P0 | 安全 / 联邦客户端重定向 SSRF 与凭据泄漏 | `node-federation.ts` 中 `openRemoteArtifactStream`、`restartNode`、`probeNode` 的 `fetch` 调用缺少 `redirect: 'manual'`，恶意/异常节点可借 302 重定向诱导 SSRF 或泄漏凭据；`probeNode` 异常体读取无上限 | **Fixed** | `dispatcher/core/node-federation.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
+| **BUG-124** | P1 | 高可用 / 自动故障转移单跳即弃 | `task-execution-engine.ts` 的 P54.3 故障转移仅尝试 1 个备选节点即抛错，在多节点集群同时宕机 2 个节点时无法继续切往健康节点或本地节点 | **Fixed** | `dispatcher/core/dispatcher/task-execution-engine.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
+| **BUG-125** | P2 | 可靠性 / 事件调度串行异常中断 | `AgentScheduler.emitEvent` 遍历触发监听同一事件的多个调度时未对单个调度做异常隔离，首个调度抛出异常会直接中止后续同事件调度 | **Fixed** | `dispatcher/core/agent-scheduler.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
 
 ---
 
@@ -819,8 +835,83 @@
 
 ### BUG-110：`GatewayAuthStore` 粗粒度 `mtimeMs` 缓存致同毫秒改写 `gateway.yaml` 命中过期凭据（P2 · Fixed）
 - **根因**：`remote-server.ts` 的 `GatewayAuthStore.statKey()` 仅用毫秒 `mtimeMs:ctimeMs:size` 判断缓存失效；在 Linux 4ms 粗粒度时钟滴答下，若同长度替换（如撤销/过期时间改写）发生在同一 tick 内，会命中旧内存缓存继续接受已过期/已吊销 Token。
-- **修复**：改用 `fs.statSync(..., { bigint: true })`（`mtimeNs:ctimeNs:size:ino`）并增加 racy-stat 窗口守卫（`mtime` 距今 `< 50ms` 时强制回源重读磁盘）。
-- **验证**：`npm run typecheck && npm run build` + `remote-federation.test.js` 连续 3 轮复测全部 7/7 通过。
+- **修复**：改用 `fs.statSync(..., { bigint: true })`（`mtimeNs:ctimeNs:size:ino`）并增加 racy-stat 窗口守卫（`mtime` 距今 `< 100ms` 时强制回源重读磁盘，同时覆盖 `readDiskData` 与 `ensureInitialized`）。
+- **验证**：`npm run typecheck && npm run build` + `remote-federation.test.js` 连续 5 轮复测全部 7/7 通过。
+
+### BUG-111：`/review|approve|reject` 缺路由层纵深鉴权与联邦 `/tasks/:id(/events)` 不一致（P1 · Fixed）
+- **根因**：`tasks-traces.ts` 的 `POST /api/tasks/:runId/review|approve|reject` 未调用 `auth.getAuthorizedTask` 做租户归属纵深检查；且 `GET /api/tasks/:runId` 与 `/events` 仅查询本地任务，与已支持联邦任务的 `/stream`、`/timeline` 不一致。
+- **修复**：为三处变更端点补齐 `auth.getAuthorizedTask` 门禁（未授权返回 404）；为 `GET /api/tasks/:runId` 与 `/events` 补齐联邦任务解析与严格租户隔离（并透传 `auditContext`）。
+- **验证**：`tests/unit/bug-hardening-111-119.test.ts`。
+
+### BUG-112：Golden Eval `workspaceFixture` 与 Workflow `deliverable_deterministic_check` 绕过 `allowedWorkspaces` 白名单（P0 · Fixed）
+- **根因**：`POST /api/evals/suites` 与 `/run` 未对 `evalCase.workspaceFixture` 调用 `assertWorkspaceAllowed`，且 `catch` 分支仍将未校验的 `workspaceFixture` 传给 `evaluateGoldenCase → runDeliverableVerification`（会读取/探测本地文件），在启用 `allowed_workspaces` 时构成磁盘探测越权；`workflow-coordinator.ts` 的 `deliverable_deterministic_check` 桥接同样未校验 `run.inputs.workspace`。
+- **修复**：在 `p55-eval-distill.ts` 保存与运行两端强制 `assertWorkspaceAllowed` 校验（失败时 `workspaceDir: null`，绝不向验证器传入越权路径）；向 `WorkflowPlatformCoordinator` 注入有效 `allowedWorkspaces` 并在 `deliverable_deterministic_check` 中拦截越权 `workspace`。
+- **验证**：`tests/unit/bug-hardening-111-119.test.ts`。
+
+### BUG-113：Eval `suiteId` 异常 500 与 `/timeline` 租户主体边界收紧（P1 · Fixed）
+- **根因**：`POST /api/evals/suites/:suiteId/run` 中 `evalStore.getSuite(suiteId)` 在 `try/catch` 外部调用，非法 ID 抛出 500；`/api/tasks/:runId/timeline` 未拦截 `apiPrincipal && !platformWide && !tenantId` 的空租户主体且漏透传 `auditContext` 至 `getTaskEvents`。
+- **修复**：包裹 `getSuite` 返回 400 `invalid_eval_suite_id`；收紧 `/timeline` 租户主体判断并透传 `auditContext`；补齐 `HEAD` 支持。
+- **验证**：`tests/unit/bug-hardening-111-119.test.ts`。
+
+### BUG-114：联邦群聊返工（`rework`）与增量修改（`artifact_crud`）未回拉更新后的远端文件（P1 · Fixed）
+- **根因**：`group-artifact-flow.ts` 仅在首次交付后调用 `pullRemoteTargetIntoWorkspaceIfNeeded`，当远端成员执行 `rework` 或交付后增量 CRUD 修改后，Hub 本地工作区仍保留返工前的旧文件，导致 `v2` 验收与版本快照始终使用旧副本。
+- **修复**：在 `verifyAndReworkTargetIfNeeded` 的 `reworkRes` 完成后及 `artifact_crud` 增量修改分支中检测联邦 `taskRunId`，先回拉远端更新后的文件再执行复验与快照。
+- **验证**：`tests/unit/bug-hardening-111-119.test.ts`。
+
+### BUG-115：团队回归评测（`targetKind='team'`）硬编码 `tokensUsed: 0`（P1 · Fixed）
+- **根因**：`p55-eval-distill.ts` 运行团队用例时未聚合 `outcome.memberResults[*].runId` 关联任务的 Token 指标，导致 `maxTokens` 断言失效与 A/B 成本对比失真。
+- **修复**：遍历去重后的成员 `runId` 汇总本地及联邦任务 Token 指标写入 `tokensUsed`。
+- **验证**：`tests/unit/bug-hardening-111-119.test.ts`。
+
+### BUG-116：单聊工作流提炼丢失实际 Agent 绑定（P2 · Fixed）
+- **根因**：`agent-workflow-distiller.ts` 的 `single_agent` 回退分支硬编码 `roleId: 'general/researcher'`，未保留线程中实际对话的 `targetId`（如 `ops-agent` 或自定义助手）。
+- **修复**：提取并校验合法 `agentId` 写入提炼节点（保持 `agentId` 与 `roleId` 互斥），无合法 `agentId` 时再回退 `general/researcher`。
+- **验证**：`tests/unit/bug-hardening-111-119.test.ts`（含 `ProWorkflowPlatformEngine.validateDefinition` 校验）。
+
+### BUG-117：`NodeQualityLedger` 角色级熔断漏发事件与落盘临时文件清理（P2 · Fixed）
+- **根因**：当同一节点其他角色穿插成功重置 `*` 连续失败计数时，某单一角色达到阈值熔断后不会触发 `onCircuitOpened`；`persistToDisk` 重命名失败时遗留 `.tmp.*` 文件。
+- **修复**：若本次调用中 `*` 未触发熔断而角色桶新开启熔断，则补发角色级 `onCircuitOpened`（避免重复触发）；`persistToDisk` 失败路径清理临时文件。
+- **验证**：`tests/unit/bug-hardening-111-119.test.ts`。
+
+### BUG-118：Dashboard `GoldenEvalSection` 与 `MemoryPanel` 异步竞态与陈旧状态（P2 · Fixed）
+- **根因**：`GoldenEvalSection` 快速切换套件无请求序号守卫、评测运行期间下拉框未禁用、套件清空不重置选中且吞掉 `loadRuns` 错误；`MemoryPanel` 删除条目未同步更新 `searchHits`，且服务端按当前 `kindFilter` 检索导致切换类型 Tab 时命中丢失。
+- **修复**：引入单调递增 `runsReqIdRef` 守卫、运行期禁用 `<select>`、显式展示 `loadRuns` 错误并重置空选中；`MemoryPanel` 改为检索全类型由前端按 `kindFilter` 过滤并在删除时同步清理 `searchHits`。
+- **验证**：`npm run typecheck && npm run build`。
+
+### BUG-119：`proposeAgentRuleMemory` 重复规则刷屏与覆盖已确认规则风险（P2 · Fixed）
+- **根因**：群聊中途纠偏与记忆沉淀多次提议相同规则时，省略 `entryKey` 每次生成随机键造成大量重复 `proposed` 规则。
+- **修复**：缺省 `entryKey` 改为基于归一化文本 SHA-256 的确定性键 `rule:h_<hash12>` 实现幂等去重，且若同键规则已为 `active` 状态则绝不降级回 `proposed`。
+- **验证**：`tests/unit/bug-hardening-111-119.test.ts`。
+
+### BUG-120：`AgentScheduler.emitEvent` 平台事件跨租户广播越权与信息泄漏（P0 · Fixed）
+- **根因**：`ScheduleRepository.listSchedules` 不支持区分 `tenantId === null`（平台级）与 `undefined`（全量）；当平台工作流结束或节点熔断触发 `emitEvent(type, payload, undefined)` 时，会查询并触发所有租户的事件调度，将平台 `runId`/`workflowId`/`nodeId` 注入租户调度上下文。
+- **修复**：`listSchedules` 支持 `tenantId: null`（`WHERE tenant_id IS NULL`）；`emitEvent` 默认与平台调用强制收口到 `tenantId ?? null`，仅匹配对应租户或平台自有调度。
+- **验证**：`tests/unit/bug-hardening-120-125.test.ts`。
+
+### BUG-121：`subscribeRemoteTaskStream` 无界 SSE 缓冲 DoS、跨分片 CRLF 失配与 EOF 残帧丢失（P1 · Fixed）
+- **根因**：`node-federation.ts` 读取远端 SSE 流时未对 `buffer` 设上限；先 `replace(/\r\n/g, '\n')` 再拼接 `buffer` 导致 `\r` 与 `\n` 跨 TCP 分片时无法识别分隔符；流结束时丢弃 `decoder.decode()` 残帧。
+- **修复**：强制 2 MiB 缓冲上限超限立即取消流并报错；拼接后统一归一 `\r\n`；EOF 冲刷解析末帧；透传与 `timeoutMs` 对齐的 `max_seconds` 并在异常路径取消 `reader`。
+- **验证**：`tests/unit/bug-hardening-120-125.test.ts`。
+
+### BUG-122：`/federation/task-file` 同步整块读阻塞与 `/federation/tasks/:runId/stream` 终态截断/缺背压（P1 · Fixed）
+- **根因**：`remote-server.ts` `/federation/task-file` 用 `fs.readFileSync` 同步读入最高 50 MiB 文件阻塞事件循环；`/federation/tasks/:runId/stream` 对已终态任务仅拉取前 200 条事件即发 `done` 关闭，且轮询推送未检 `res.writableLength` 背压。
+- **修复**：`/federation/task-file` 改用 `pipeline(fs.createReadStream(...), res)` 流式传输；peer SSE 补齐 2 MiB/16 MiB 软硬背压守卫并在终态关闭前分批排空历史事件（上限 5,000 条）。
+- **验证**：`tests/unit/bug-hardening-120-125.test.ts`。
+
+### BUG-123：`node-federation.ts` 联邦 `fetch` 漏配 `redirect: 'manual'` 致 SSRF 与凭据泄漏（P0 · Fixed）
+- **根因**：`openRemoteArtifactStream`、`restartNode`、`probeNode` 携带认证头发起 `fetch` 时未设置 `redirect: 'manual'`，恶意或异常节点可通过 302 重定向诱导 SSRF 或泄漏凭据；`probeNode` 错误分支 `res.text()` 无大小上限。
+- **修复**：三处全部强制 `redirect: 'manual'`，且 `probeNode` 改用 `readBoundedResponseText(res, 16 * 1024)`。
+- **验证**：`tests/unit/bug-hardening-120-125.test.ts`。
+
+### BUG-124：P54.3 自动故障转移仅单跳即放弃（P1 · Fixed）
+- **根因**：`task-execution-engine.ts` `dispatchRemotePlannedItem` 在主节点失败后仅尝试 1 个备选节点，当集群同时有 2 个不可用节点时无法继续切到第 3 个健康节点或本地节点。
+- **修复**：改为最多 2 跳的累积 `excludedNodes` 故障转移循环（策略错误立即终止，不静默转移；支持回落 `local`）。
+- **验证**：`tests/unit/bug-hardening-120-125.test.ts`。
+
+### BUG-125：`AgentScheduler.emitEvent` 单个异常调度阻断同事件其余调度（P2 · Fixed）
+- **根因**：`emitEvent` 循环 `await this.executeSchedule(...)` 未包裹异常隔离，首个监听者抛错会中止后续监听同一事件的调度。
+- **修复**：为每个监听调度增加独立 `try/catch` 故障隔离。
+- **验证**：`tests/unit/bug-hardening-120-125.test.ts`。
 
 ---
 

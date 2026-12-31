@@ -42,7 +42,7 @@ import {
   CustomToolRegistry,
   type CustomToolRuntime,
 } from './custom-tools.js';
-import { PolicyViolationError } from './policy.js';
+import { assertWorkspaceAllowed, PolicyViolationError } from './policy.js';
 import { renderWorkflowPromptTemplate } from './workflow-template.js';
 import type { RoleRegistry } from './registry.js';
 import { redactSensitiveText } from './secret-hygiene.js';
@@ -188,6 +188,7 @@ export interface WorkflowCoordinatorDeps {
     tenantId?: string | null;
   }) => void;
   capabilityBindings: Record<string, CapabilityBinding>;
+  allowedWorkspaces?: string[];
   workflowPlatform?: WorkflowPlatformHook;
   collectPlacementCandidates: () => Promise<{
     candidates: NodeCapabilityMatchCandidateV1[];
@@ -2866,9 +2867,19 @@ export class WorkflowPlatformCoordinator {
           if (text) upstreamTexts.push(text);
         }
         const combinedText = upstreamTexts.join('\n\n').trim();
-        const wsInput = typeof run.inputs?.['workspace'] === 'string' && run.inputs['workspace'].trim()
+        const rawWsInput = typeof run.inputs?.['workspace'] === 'string' && run.inputs['workspace'].trim()
           ? run.inputs['workspace'].trim()
           : null;
+        let wsInput: string | null = rawWsInput;
+        let workspaceViolation: string | null = null;
+        if (rawWsInput && this.deps.allowedWorkspaces && this.deps.allowedWorkspaces.length > 0) {
+          try {
+            assertWorkspaceAllowed(rawWsInput, this.deps.allowedWorkspaces);
+          } catch (err) {
+            wsInput = null;
+            workspaceViolation = err instanceof Error ? err.message : String(err);
+          }
+        }
         const detReport = runDeliverableVerification({
           workspaceDir: wsInput,
           reportText: combinedText,
@@ -2876,10 +2887,11 @@ export class WorkflowPlatformCoordinator {
         });
         const blockingFindings = detReport.findings.filter((f) => f.severity === 'critical' || f.severity === 'high');
         const failedChecks = [
+          ...(workspaceViolation ? [`workspace_not_allowed:${workspaceViolation}`] : []),
           ...(combinedText ? [] : ['empty_upstream_output']),
           ...blockingFindings.map((f) => `${f.id}:${f.location}`),
         ];
-        const accepted = detReport.ok && combinedText.length > 0;
+        const accepted = !workspaceViolation && detReport.ok && combinedText.length > 0;
         const decisionHash = crypto
           .createHash('sha256')
           .update(JSON.stringify({ runId: run.runId, stageId: node.id, accepted, failedChecks }))

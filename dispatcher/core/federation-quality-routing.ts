@@ -99,14 +99,19 @@ export class NodeQualityLedger {
 
   private persistToDisk(): void {
     if (!this.storagePath) return;
+    let tmpPath: string | null = null;
     try {
       const dir = path.dirname(this.storagePath);
       fs.mkdirSync(dir, { recursive: true });
       const payload = JSON.stringify({ schemaVersion: 1, updatedAt: new Date(this.nowFn()).toISOString(), buckets: this.snapshotAll() }, null, 2);
-      const tmpPath = `${this.storagePath}.tmp.${process.pid}.${randomUUID().slice(0, 6)}`;
+      tmpPath = `${this.storagePath}.tmp.${process.pid}.${randomUUID().slice(0, 6)}`;
       fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmpPath, this.storagePath);
+      tmpPath = null;
     } catch {
+      if (tmpPath) {
+        try { fs.unlinkSync(tmpPath); } catch { /* ignore cleanup errors */ }
+      }
       // Best-effort persistence must never disrupt federation routing
     }
   }
@@ -115,7 +120,13 @@ export class NodeQualityLedger {
     return `${nodeId}::${roleKey}`;
   }
 
-  private recordIntoBucket(nodeId: string, roleKey: string, ok: boolean, latencyMs?: number): void {
+  private recordIntoBucket(
+    nodeId: string,
+    roleKey: string,
+    ok: boolean,
+    latencyMs?: number,
+    suppressCircuitCallback = false,
+  ): boolean {
     const now = this.nowFn();
     const k = this.key(nodeId, roleKey);
     const existing = this.buckets.get(k);
@@ -156,7 +167,7 @@ export class NodeQualityLedger {
         : Math.round(bucket.emaLatencyMs * 0.7 + latencyMs * 0.3);
     }
     this.buckets.set(k, bucket);
-    if (newlyOpened && roleKey === '*' && bucket.circuitOpenUntilMs) {
+    if (newlyOpened && !suppressCircuitCallback && bucket.circuitOpenUntilMs) {
       try {
         this.onCircuitOpened?.({
           nodeId,
@@ -166,14 +177,16 @@ export class NodeQualityLedger {
         });
       } catch { /* ignore listener errors */ }
     }
+    return newlyOpened;
   }
 
   public recordOutcome(nodeId: string, ok: boolean, options: { roleId?: string | null; latencyMs?: number } = {}): void {
     const cleanNode = nodeId.trim();
     if (!cleanNode) return;
-    this.recordIntoBucket(cleanNode, '*', ok, options.latencyMs);
+    const nodeOpened = this.recordIntoBucket(cleanNode, '*', ok, options.latencyMs, false);
     if (options.roleId && options.roleId.trim()) {
-      this.recordIntoBucket(cleanNode, options.roleId.trim(), ok, options.latencyMs);
+      // BUG-117: Emit role-specific circuit open when '*' did not already fire in this same call.
+      this.recordIntoBucket(cleanNode, options.roleId.trim(), ok, options.latencyMs, nodeOpened);
     }
     this.persistToDisk();
   }

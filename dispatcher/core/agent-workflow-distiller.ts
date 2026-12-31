@@ -59,6 +59,7 @@ function sanitizeId(raw: string, fallback: string): string {
 
 const SAFE_WORKFLOW_ID_RE = /^[a-z][a-z0-9._:-]{0,63}$/;
 const SAFE_ROLE_ID_RE = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){0,2}$/;
+const SAFE_AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 
 function sanitizeWorkflowId(raw: string): string {
   const cleaned = raw
@@ -214,14 +215,18 @@ export function distillThreadToWorkflowDraft(input: {
         });
       });
     } else {
-      // 3. Single-agent thread fallback
+      // 3. Single-agent thread fallback (BUG-116: preserve the actual thread agentId instead of hardcoding roleId)
       const nodeId = allocateUniqueNodeId('step_1_execute', usedNodeIds);
+      const agentTargetMsg = (firstUser?.targetKind === 'agent' && firstUser.targetId ? firstUser : null)
+        ?? messages.find((m) => m.targetKind === 'agent' && typeof m.targetId === 'string' && m.targetId.trim());
+      const rawAgentId = agentTargetMsg?.targetId?.trim() ?? '';
+      const validAgentId = rawAgentId && SAFE_AGENT_ID_RE.test(rawAgentId) ? rawAgentId : '';
       nodes.push({
         id: nodeId,
         kind: 'agent',
         dependsOn: [],
         description: `从对话 ${input.threadId} 提炼`,
-        roleId: 'general/researcher',
+        ...(validAgentId ? { agentId: validAgentId } : { roleId: 'general/researcher' }),
         taskPrompt: `任务模板参考：${redactSensitiveText((firstUser?.content ?? goalTitle).slice(0, 600))}\n\n用户输入：{{inputs.request}}`,
         timeoutSeconds: 300,
       });

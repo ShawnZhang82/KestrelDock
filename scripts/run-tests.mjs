@@ -263,6 +263,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/review-v014-p55-hardening.test.js',
   'unit/functional-closure-p52-p55.test.js',
   'unit/p56-closure-and-self-healing.test.js',
+  'unit/bug-hardening-111-119.test.js',
+  'unit/bug-hardening-120-125.test.js',
 ]);
 
 /**

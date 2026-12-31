@@ -1,4 +1,4 @@
-import { PolicyViolationError } from '../../core/policy.js';
+import { assertWorkspaceAllowed, PolicyViolationError } from '../../core/policy.js';
 import { parseFederatedRunId } from '../../core/node-federation.js';
 import { distillThreadToWorkflowDraft } from '../../core/agent-workflow-distiller.js';
 import {
@@ -33,14 +33,24 @@ function extractTokensFromMetricsJson(raw: string | null | undefined): number {
   }
 }
 
+function getEffectiveAllowedWorkspaces(dispatcher: WebRouteContext['dispatcher']): string[] {
+  const rawAllowed = dispatcher.config?.security?.allowedWorkspaces ?? [];
+  if (rawAllowed.length === 0) return [];
+  const paths = dispatcher.config?.paths;
+  return paths
+    ? Array.from(new Set([...rawAllowed, paths.workspacesDir, paths.projectsDir, paths.outputsDir]))
+    : rawAllowed;
+}
+
 export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, pathname, apiPrincipal, dispatcher } = ctx;
   const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
   const evalStore = new GoldenEvalStore(dispatcher.config.paths.userDataDir, tenantId);
+  const allowedWorkspaces = getEffectiveAllowedWorkspaces(dispatcher);
 
   // ---- P55.1: Golden Eval Suites & A/B Comparison ----
 
-  if (method === 'GET' && pathname === '/api/evals/suites') {
+  if ((method === 'GET' || method === 'HEAD') && pathname === '/api/evals/suites') {
     sendJson(res, 200, { suites: evalStore.listSuites() });
     return true;
   }
@@ -48,10 +58,20 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
   if (method === 'POST' && pathname === '/api/evals/suites') {
     const body = (await readJsonBody(req)) as Record<string, unknown>;
     try {
+      const rawCases = Array.isArray(body['cases']) ? (body['cases'] as Array<Record<string, unknown>>) : [];
+      for (const c of rawCases) {
+        if (typeof c?.['workspaceFixture'] === 'string' && c['workspaceFixture'].trim()) {
+          assertWorkspaceAllowed(c['workspaceFixture'].trim(), allowedWorkspaces);
+        }
+      }
       const suite = evalStore.saveSuite(body);
       sendJson(res, 200, { suite });
     } catch (err) {
-      sendJson(res, 400, { error: { code: 'invalid_eval_suite', message: err instanceof Error ? err.message : String(err) } });
+      if (err instanceof PolicyViolationError) {
+        sendJson(res, 403, { error: { code: err.code, message: err.message } });
+      } else {
+        sendJson(res, 400, { error: { code: 'invalid_eval_suite', message: err instanceof Error ? err.message : String(err) } });
+      }
     }
     return true;
   }
@@ -107,7 +127,13 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
   const runSuiteMatch = pathname.match(/^\/api\/evals\/suites\/([^/]+)\/run$/);
   if (method === 'POST' && runSuiteMatch?.[1]) {
     const suiteId = safeDecodePathSegment(runSuiteMatch[1]);
-    const suite = evalStore.getSuite(suiteId);
+    let suite;
+    try {
+      suite = evalStore.getSuite(suiteId);
+    } catch (err) {
+      sendJson(res, 400, { error: { code: 'invalid_eval_suite_id', message: err instanceof Error ? err.message : String(err) } });
+      return true;
+    }
     if (!suite) {
       sendJson(res, 404, { error: { code: 'eval_suite_not_found', message: `Eval suite not found: ${suiteId}` } });
       return true;
@@ -133,21 +159,52 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
         slicedSuite,
         async (evalCase) => {
           const startedAt = Date.now();
+          let validatedWorkspace: string | null = null;
+          if (evalCase.workspaceFixture && evalCase.workspaceFixture.trim()) {
+            try {
+              assertWorkspaceAllowed(evalCase.workspaceFixture.trim(), allowedWorkspaces);
+              validatedWorkspace = evalCase.workspaceFixture.trim();
+            } catch (err) {
+              return {
+                outputText: err instanceof Error ? err.message : String(err),
+                durationMs: Date.now() - startedAt,
+                tokensUsed: 0,
+                workspaceDir: null,
+                status: 'failed',
+              };
+            }
+          }
           if (evalCase.targetKind === 'team') {
             try {
               const teamRun = await dispatcher.agentTeams.runTeamTask(evalCase.targetId, {
                 prompt: evalCase.prompt,
-                ...(evalCase.workspaceFixture ? { workspace: evalCase.workspaceFixture } : {}),
+                ...(validatedWorkspace ? { workspace: validatedWorkspace } : {}),
                 ...(targetNode ? { targetNode } : {}),
                 ...(tenantId ? { tenantId } : {}),
               });
               const outcome = teamRun.results?.[evalCase.targetId] ?? Object.values(teamRun.results ?? {})[0];
+              let teamTokens = 0;
+              const seenRunIds = new Set<string>();
+              for (const mr of outcome?.memberResults ?? []) {
+                const rid = typeof mr.taskRunId === 'string' ? mr.taskRunId.trim() : '';
+                if (!rid || seenRunIds.has(rid)) continue;
+                seenRunIds.add(rid);
+                const row = dispatcher.stateStore.getTask(rid);
+                if (row) {
+                  teamTokens += extractTokensFromMetricsJson(row.metricsJson);
+                } else if (parseFederatedRunId(rid)) {
+                  const remoteTask = await dispatcher.getTaskAsync(rid, tenantId ? { tenantId } : undefined).catch(() => null);
+                  if (remoteTask?.metrics) {
+                    teamTokens += extractTokensFromMetricsJson(JSON.stringify(remoteTask.metrics));
+                  }
+                }
+              }
               const status = teamRun.status === 'succeeded' ? 'succeeded' : 'failed';
               return {
                 outputText: outcome?.finalSummary || '',
                 durationMs: Date.now() - startedAt,
-                tokensUsed: 0,
-                workspaceDir: evalCase.workspaceFixture ?? null,
+                tokensUsed: teamTokens,
+                workspaceDir: validatedWorkspace,
                 status,
               };
             } catch (err) {
@@ -155,7 +212,7 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
                 outputText: err instanceof Error ? err.message : String(err),
                 durationMs: Date.now() - startedAt,
                 tokensUsed: 0,
-                workspaceDir: evalCase.workspaceFixture ?? null,
+                workspaceDir: null,
                 status: 'failed',
               };
             }
@@ -165,7 +222,7 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
             wait_seconds: waitSeconds,
             agent_id: evalCase.targetId,
             ...(targetNode ? { target_node: targetNode } : {}),
-            ...(evalCase.workspaceFixture ? { inputs: { workspace: evalCase.workspaceFixture } } : {}),
+            ...(validatedWorkspace ? { inputs: { workspace: validatedWorkspace } } : {}),
           };
           try {
             const view = await dispatcher.dispatchTask(dispatchReq, {
@@ -187,7 +244,7 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
               outputText: summaryText,
               durationMs: Date.now() - startedAt,
               tokensUsed,
-              workspaceDir: evalCase.workspaceFixture ?? null,
+              workspaceDir: validatedWorkspace,
               status: view.status,
             };
           } catch (err) {
@@ -195,7 +252,7 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
               outputText: err instanceof Error ? err.message : String(err),
               durationMs: Date.now() - startedAt,
               tokensUsed: 0,
-              workspaceDir: evalCase.workspaceFixture ?? null,
+              workspaceDir: null,
               status: 'failed',
             };
           }
@@ -288,7 +345,7 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
   // ---- P55.3: Thread Rework Cost Analytics & Task Trace Timeline ----
 
   const analyticsMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/analytics$/);
-  if (method === 'GET' && analyticsMatch?.[1]) {
+  if ((method === 'GET' || method === 'HEAD') && analyticsMatch?.[1]) {
     const threadId = safeDecodePathSegment(analyticsMatch[1]);
     try {
       const messages = dispatcher.agentTeams.listChatMessages(threadId, tenantId, 200);
@@ -330,15 +387,18 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
   }
 
   const timelineMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/timeline$/);
-  if (method === 'GET' && timelineMatch?.[1]) {
+  if ((method === 'GET' || method === 'HEAD') && timelineMatch?.[1]) {
     const runId = safeDecodePathSegment(timelineMatch[1]);
     const task = await dispatcher.getTaskAsync(runId, tenantId ? { tenantId } : undefined).catch(() => null);
     const taskTenant = task?.audit_context?.tenantId ?? null;
-    if (!task || (tenantId !== undefined && taskTenant !== tenantId)) {
+    if (
+      !task
+      || (apiPrincipal && !apiPrincipal.platformWide && (!apiPrincipal.tenantId || taskTenant !== apiPrincipal.tenantId))
+    ) {
       sendJson(res, 404, { error: { code: 'task_not_found', message: `Task not found: ${runId}` } });
       return true;
     }
-    const eventPage = await dispatcher.getTaskEvents(runId, 500, 0).catch(() => null);
+    const eventPage = await dispatcher.getTaskEvents(runId, 500, 0, tenantId ? { tenantId } : undefined).catch(() => null);
     const events = eventPage?.events ?? dispatcher.stateStore.getEvents(runId, 500, 0);
     const timeline = buildTaskTraceTimeline({
       runId,

@@ -61,10 +61,10 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
     setSearching(true);
     setError(null);
     try {
+      // Query across all kinds and filter client-side via kindFilter so toggling filter tabs never drops hits.
       const res = await api.searchAgentMemory(ns, q, {
-        ...(kindFilter !== 'all' ? { kind: kindFilter } : {}),
         includeProposed: true,
-        limit: 30,
+        limit: 50,
       });
       setSearchHits(res.hits ?? []);
     } catch (err) {
@@ -115,6 +115,7 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
     try {
       await api.deleteAgentMemory(ns, key);
       setEntries((prev) => prev.filter((m) => m.entryKey !== key));
+      setSearchHits((prev) => (prev ? prev.filter((h) => h.entry.entryKey !== key) : null));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }

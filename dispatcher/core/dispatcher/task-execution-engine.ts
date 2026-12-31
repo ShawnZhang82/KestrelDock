@@ -1073,58 +1073,72 @@ export class TaskExecutionEngine {
         plan.activeProject,
       );
     } catch (err) {
-      // P54.3: Fail over read-only/idempotent auto-routed tasks on transient transport/node errors.
-      // Policy violations and mutating non-idempotent tasks NEVER silently fail over.
+      // P54.3 + BUG-124: Fail over read-only/idempotent auto-routed tasks across up to 2 backup candidates
+      // (including 'local') on transient transport/node errors. Policy violations NEVER silently fail over.
       const fo = plan.failover;
       if (!fo?.canFailover || err instanceof PolicyViolationError) {
         throw err;
       }
-      const fallback = await this.nodeFederation.selectBestNodeForRole({
-        role: fo.role,
-        workerPreference: fo.workerPreference,
-        requiredAvailableBytes: fo.requiredAvailableBytes,
-        resourceRequirements: fo.resourceRequirements,
-        localStats: fo.localStats,
-        excludeNodeIds: [plan.targetNodeId],
-      });
-      if (!fallback.target) {
-        throw err;
-      }
-      if (fallback.target === 'local') {
-        if (!fo.localFallbackPlan) {
-          throw err;
-        }
-        return this.executeLocalPlannedDispatch({
-          ...fo.localFallbackPlan,
-          ...(fallback.selectedWorker ? { plannedWorker: fallback.selectedWorker } : {}),
-          routeRequirements: fallback.requirements,
-          routeCandidates: fallback.candidates,
+      const excludedNodes: string[] = [plan.targetNodeId];
+      let lastErr: unknown = err;
+      const MAX_FAILOVER_HOPS = 2;
+      for (let hop = 0; hop < MAX_FAILOVER_HOPS; hop += 1) {
+        const fallback = await this.nodeFederation.selectBestNodeForRole({
+          role: fo.role,
+          workerPreference: fo.workerPreference,
+          requiredAvailableBytes: fo.requiredAvailableBytes,
+          resourceRequirements: fo.resourceRequirements,
+          localStats: fo.localStats,
+          excludeNodeIds: excludedNodes,
         });
+        if (!fallback.target) {
+          break;
+        }
+        if (fallback.target === 'local') {
+          if (!fo.localFallbackPlan) {
+            break;
+          }
+          return this.executeLocalPlannedDispatch({
+            ...fo.localFallbackPlan,
+            ...(fallback.selectedWorker ? { plannedWorker: fallback.selectedWorker } : {}),
+            routeRequirements: fallback.requirements,
+            routeCandidates: fallback.candidates,
+          });
+        }
+        excludedNodes.push(fallback.target);
+        try {
+          const { remotePayload: backupPayload } = this.prepareRemoteDispatch(
+            fallback.target,
+            fo.rawRecord,
+            fo.role,
+            fo.dispatchOpts,
+            fallback.selectedWorker,
+            fo.selectedRouteAgent ?? undefined,
+            plan.auditContext,
+          );
+          const backupView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
+            fallback.target,
+            'dispatch_task',
+            { ...backupPayload, verbose: true },
+            {
+              auditContext: plan.auditContext,
+              inheritedCapabilityRequirements: plan.inheritedCapabilityRequirements,
+            },
+          );
+          return this.decorateRemoteTaskView(
+            fallback.target,
+            backupView,
+            plan.agentRouting,
+            plan.activeProject,
+          );
+        } catch (hopErr) {
+          lastErr = hopErr;
+          if (hopErr instanceof PolicyViolationError) {
+            throw hopErr;
+          }
+        }
       }
-      const { remotePayload: backupPayload } = this.prepareRemoteDispatch(
-        fallback.target,
-        fo.rawRecord,
-        fo.role,
-        fo.dispatchOpts,
-        fallback.selectedWorker,
-        fo.selectedRouteAgent ?? undefined,
-        plan.auditContext,
-      );
-      const backupView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
-        fallback.target,
-        'dispatch_task',
-        { ...backupPayload, verbose: true },
-        {
-          auditContext: plan.auditContext,
-          inheritedCapabilityRequirements: plan.inheritedCapabilityRequirements,
-        },
-      );
-      return this.decorateRemoteTaskView(
-        fallback.target,
-        backupView,
-        plan.agentRouting,
-        plan.activeProject,
-      );
+      throw lastErr;
     }
   }
 

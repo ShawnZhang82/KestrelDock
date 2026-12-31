@@ -71,17 +71,28 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
     return true;
   }
 
-  // /api/tasks/:runId/events (append-only, cursor-paginated audit trail)
+  // /api/tasks/:runId/events (append-only, cursor-paginated audit trail; supports federated runs)
   const auditEventsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/events$/);
   if (method === 'GET' && auditEventsMatch?.[1]) {
     const runId = safeDecodePathSegment(auditEventsMatch[1]);
-    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+    const fedEv = parseFederatedRunId(runId);
+    const reqTenantId = apiPrincipal && !apiPrincipal.platformWide ? apiPrincipal.tenantId : undefined;
+    if (fedEv) {
+      const remoteTask = await dispatcher.getTaskAsync(runId, reqTenantId ? { tenantId: reqTenantId } : undefined).catch(() => null);
+      if (
+        !remoteTask
+        || (apiPrincipal && !apiPrincipal.platformWide && (!apiPrincipal.tenantId || remoteTask.audit_context?.tenantId !== apiPrincipal.tenantId))
+      ) {
+        sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+        return true;
+      }
+    } else if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
     }
     const limit = Number(url.searchParams.get('limit') ?? '100');
     const afterId = Number(url.searchParams.get('after_id') ?? '0');
-    const page = await dispatcher.getTaskEvents(runId, limit, afterId);
+    const page = await dispatcher.getTaskEvents(runId, limit, afterId, reqTenantId ? { tenantId: reqTenantId } : undefined);
     if (!page) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
@@ -130,6 +141,10 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   const reviewMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/review$/);
   if (method === 'POST' && reviewMatch?.[1]) {
     const runId = safeDecodePathSegment(reviewMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
     try {
       const reviewTask = await dispatcher.requestReviewForWriter(runId);
       sendJson(res, 200, { review_task: reviewTask });
@@ -148,6 +163,10 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   const approveMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/approve$/);
   if (method === 'POST' && approveMatch?.[1]) {
     const runId = safeDecodePathSegment(approveMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
     const body = await readJsonBody(req);
     const note = typeof body['note'] === 'string' ? body['note'] : undefined;
     try {
@@ -169,6 +188,10 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   const rejectMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/reject$/);
   if (method === 'POST' && rejectMatch?.[1]) {
     const runId = safeDecodePathSegment(rejectMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
     const body = await readJsonBody(req);
     const note = typeof body['note'] === 'string' ? body['note'] : undefined;
     try {
@@ -360,10 +383,25 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
     return true;
   }
 
-  // /api/tasks/:runId
+  // /api/tasks/:runId (supports both local and federated remote runs)
   const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
   if (method === 'GET' && taskMatch?.[1]) {
     const runId = safeDecodePathSegment(taskMatch[1]);
+    const fedTask = parseFederatedRunId(runId);
+    if (fedTask) {
+      const reqTenantId = apiPrincipal && !apiPrincipal.platformWide ? apiPrincipal.tenantId : undefined;
+      const remoteTask = await dispatcher.getTaskAsync(runId, reqTenantId ? { tenantId: reqTenantId } : undefined).catch(() => null);
+      if (
+        !remoteTask
+        || (apiPrincipal && !apiPrincipal.platformWide && (!apiPrincipal.tenantId || remoteTask.audit_context?.tenantId !== apiPrincipal.tenantId))
+      ) {
+        sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+        return true;
+      }
+      const eventPage = await dispatcher.getTaskEvents(runId, 200, 0, reqTenantId ? { tenantId: reqTenantId } : undefined).catch(() => null);
+      sendJson(res, 200, { task: remoteTask, events: eventPage?.events ?? [] });
+      return true;
+    }
     const task = auth.getAuthorizedTask(runId, apiPrincipal);
     if (!task) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });

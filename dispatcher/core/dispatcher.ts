@@ -634,14 +634,18 @@ export class KestrelDockDispatcher {
     this.nodeFederation.setOperationsEventSink((event) => {
       try { this.stateStore.recordOperationsEvent(event); } catch { /* observability must not alter federation behavior */ }
     });
-    // P56.5: Emit event-driven schedule notifications when a federated node opens its quality circuit.
+    // P56.5 + BUG-120: Emit platform-scoped event-driven schedule notifications (tenantId=null).
     this.nodeFederation.qualityLedger.setOnCircuitOpened((info) => {
-      void this.emitScheduleEvent('node.circuit_opened', {
-        nodeId: info.nodeId,
-        roleKey: info.roleKey,
-        consecutiveFailures: info.consecutiveFailures,
-        circuitOpenUntil: new Date(info.circuitOpenUntilMs).toISOString(),
-      }).catch(() => {});
+      void this.emitScheduleEvent(
+        'node.circuit_opened',
+        {
+          nodeId: info.nodeId,
+          roleKey: info.roleKey,
+          consecutiveFailures: info.consecutiveFailures,
+          circuitOpenUntil: new Date(info.circuitOpenUntilMs).toISOString(),
+        },
+        null,
+      ).catch(() => {});
     });
     this.platform = overrides.platform ?? createPlatformProvider(this.config);
     this.toolReadinessProber =
@@ -701,10 +705,19 @@ export class KestrelDockDispatcher {
             status: info.status,
             errorCode: info.errorCode ?? null,
           },
-          info.tenantId ?? undefined,
+          info.tenantId ?? null,
         ).catch(() => {});
       },
       capabilityBindings: this.config.capabilityBindings,
+      allowedWorkspaces:
+        (this.config.security.allowedWorkspaces?.length ?? 0) > 0
+          ? Array.from(new Set([
+              ...this.config.security.allowedWorkspaces,
+              this.config.paths.workspacesDir,
+              this.config.paths.projectsDir,
+              this.config.paths.outputsDir,
+            ]))
+          : undefined,
       workflowPlatform: overrides.workflowPlatform,
       customToolsDir: this.config.paths.customToolsDir,
       collectPlacementCandidates: async () => {
@@ -1739,7 +1752,7 @@ export class KestrelDockDispatcher {
     return this.agentScheduler.triggerNow(scheduleId, options);
   }
 
-  public emitScheduleEvent(eventType: string, payload?: Record<string, unknown>, tenantId?: string) {
+  public emitScheduleEvent(eventType: string, payload?: Record<string, unknown>, tenantId?: string | null) {
     return this.agentScheduler.emitEvent(eventType, payload, tenantId);
   }
 

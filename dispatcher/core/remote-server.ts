@@ -2287,16 +2287,25 @@ export class KestrelDockRemoteServer {
           lastWriteAt = Date.now();
           res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
         };
+        const SSE_SOFT_BUFFER_BYTES = 2 * 1024 * 1024;
+        const SSE_HARD_BUFFER_BYTES = 16 * 1024 * 1024;
         const TERMINAL = new Set(['succeeded', 'failed', 'cancelled', 'timed_out']);
         writeSse('snapshot', {
           run_id: taskView.run_id,
           status: taskView.status,
           summary: taskView.summary ?? null,
         });
-        const initialEvents = this.dispatcher.stateStore.getEvents(runId, 200, lastEventId);
-        for (const ev of initialEvents) {
-          lastEventId = Math.max(lastEventId, ev.id);
-          writeSse('task_event', ev);
+        // BUG-122: Drain all initial events (up to 5,000 cap) before closing an already-terminal task.
+        let initialEmitted = 0;
+        while (initialEmitted < 5000 && !res.writableEnded && !res.destroyed) {
+          const batch = this.dispatcher.stateStore.getEvents(runId, 200, lastEventId);
+          if (batch.length === 0) break;
+          for (const ev of batch) {
+            lastEventId = Math.max(lastEventId, ev.id);
+            writeSse('task_event', ev);
+            initialEmitted += 1;
+          }
+          if (batch.length < 200) break;
         }
         if (TERMINAL.has(taskView.status)) {
           writeSse('done', { run_id: taskView.run_id, status: taskView.status, summary: taskView.summary ?? null });
@@ -2317,6 +2326,15 @@ export class KestrelDockRemoteServer {
         timer = setInterval(() => {
           if (closed || res.writableEnded || res.destroyed) {
             cleanup();
+            return;
+          }
+          const bufferedBytes = res.writableLength ?? 0;
+          if (bufferedBytes > SSE_HARD_BUFFER_BYTES) {
+            cleanup();
+            res.destroy();
+            return;
+          }
+          if (bufferedBytes > SSE_SOFT_BUFFER_BYTES) {
             return;
           }
           const nowMs = Date.now();
@@ -2463,7 +2481,11 @@ export class KestrelDockRemoteServer {
             res.end();
             return;
           }
-          res.end(fs.readFileSync(targetReal));
+          try {
+            await pipeline(fs.createReadStream(targetReal), res);
+          } catch {
+            if (!res.writableEnded) res.destroy();
+          }
           return;
         }
         const rawPath = q.get('path') || '';
@@ -2506,7 +2528,11 @@ export class KestrelDockRemoteServer {
           res.end();
           return;
         }
-        res.end(fs.readFileSync(resolved.absPath));
+        try {
+          await pipeline(fs.createReadStream(resolved.absPath), res);
+        } catch {
+          if (!res.writableEnded) res.destroy();
+        }
         return;
       }
 

@@ -759,24 +759,32 @@ export class AgentScheduleService {
   public async emitEvent(
     eventType: string,
     payload: Record<string, unknown> = {},
-    tenantId?: string,
+    tenantId?: string | null,
   ): Promise<AgentScheduleRunRecord[]> {
     const cleanEvent = eventType.trim();
     if (!cleanEvent) return [];
+    // BUG-120: Strictly isolate event delivery by tenant scope. Platform events (tenantId == null)
+    // match ONLY platform-owned schedules (tenant_id IS NULL) and never fire or leak to tenant schedules.
+    const effectiveTenantScope: string | null =
+      typeof tenantId === 'string' && tenantId.trim() ? tenantId.trim() : null;
     const matching = this.deps.stateStore.listSchedules({
       enabled: true,
       triggerKind: 'event',
       eventType: cleanEvent,
-      ...(tenantId !== undefined ? { tenantId } : {}),
+      tenantId: effectiveTenantScope,
     });
     const runs: AgentScheduleRunRecord[] = [];
     for (const schedule of matching) {
       if (schedule.circuitState === 'open') continue;
-      const run = await this.executeSchedule(schedule, {
-        reason: 'event',
-        eventPayload: { eventType: cleanEvent, ...payload },
-      });
-      runs.push(run);
+      try {
+        const run = await this.executeSchedule(schedule, {
+          reason: 'event',
+          eventPayload: { eventType: cleanEvent, ...payload },
+        });
+        runs.push(run);
+      } catch {
+        // BUG-125: Isolate per-schedule failures so one broken listener never starves sibling schedules.
+      }
     }
     return runs;
   }

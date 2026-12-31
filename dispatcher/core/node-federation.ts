@@ -1372,6 +1372,7 @@ export class NodeFederationManager {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
+        redirect: 'manual',
         signal: controller.signal,
       });
       const text = await readBoundedResponseText(res, 32 * 1024).catch(() => '');
@@ -1631,7 +1632,10 @@ export class NodeFederationManager {
     if (typeof params.afterId === 'number' && params.afterId > 0) {
       url.searchParams.set('after_id', String(Math.floor(params.afterId)));
     }
-    const timeoutSignal = AbortSignal.timeout(Math.max(2_000, params.timeoutMs ?? 60_000));
+    const MAX_SSE_BUFFER_CHARS = 2 * 1024 * 1024;
+    const effectiveTimeoutMs = Math.max(2_000, params.timeoutMs ?? 60_000);
+    url.searchParams.set('max_seconds', String(Math.min(1800, Math.max(5, Math.ceil(effectiveTimeoutMs / 1000)))));
+    const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
     const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
     const response = await fetch(url, {
       method: 'GET',
@@ -1651,37 +1655,54 @@ export class NodeFederationManager {
     let buffer = '';
     let completed = false;
     let finalStatus: string | undefined;
+    const dispatchRawBlock = (rawBlock: string) => {
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const line of rawBlock.split(/\r?\n/)) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join('\n');
+      let parsed: unknown = rawData;
+      try { parsed = JSON.parse(rawData); } catch { /* keep raw */ }
+      params.onFrame({ event: eventName, data: parsed });
+      if (eventName === 'done') {
+        completed = true;
+        if (parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>)['status'] === 'string') {
+          finalStatus = String((parsed as Record<string, unknown>)['status']);
+        }
+      }
+    };
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         if (!value) continue;
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        // BUG-121: Normalize CRLF after appending so '\r' at end of chunk N + '\n' at start of chunk N+1 stays intact.
+        buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
+        if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+          await reader.cancel().catch(() => {});
+          throw new Error('Remote task stream exceeded maximum frame buffer size (2 MiB)');
+        }
         let sepIdx = buffer.indexOf('\n\n');
         while (sepIdx >= 0) {
           const rawBlock = buffer.slice(0, sepIdx);
           buffer = buffer.slice(sepIdx + 2);
-          let eventName = 'message';
-          const dataLines: string[] = [];
-          for (const line of rawBlock.split(/\r?\n/)) {
-            if (line.startsWith('event:')) eventName = line.slice(6).trim();
-            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-          }
-          if (dataLines.length > 0) {
-            const rawData = dataLines.join('\n');
-            let parsed: unknown = rawData;
-            try { parsed = JSON.parse(rawData); } catch { /* keep raw */ }
-            params.onFrame({ event: eventName, data: parsed });
-            if (eventName === 'done') {
-              completed = true;
-              if (parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>)['status'] === 'string') {
-                finalStatus = String((parsed as Record<string, unknown>)['status']);
-              }
-            }
-          }
+          dispatchRawBlock(rawBlock);
           sepIdx = buffer.indexOf('\n\n');
         }
       }
+      // Flush trailing UTF-8 bytes and process any final non-empty frame on EOF.
+      const tail = (buffer + decoder.decode()).replace(/\r\n/g, '\n').trim();
+      if (tail) {
+        for (const rawBlock of tail.split('\n\n')) {
+          if (rawBlock.trim()) dispatchRawBlock(rawBlock);
+        }
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      throw err;
     } finally {
       reader.releaseLock();
     }
@@ -1727,6 +1748,7 @@ export class NodeFederationManager {
           ...this.resolveAuthHeaders(node, 1),
           'X-KestrelDock-Artifact-Token': requestToken,
         },
+        redirect: 'manual',
         signal: controller.signal,
       });
     } catch (error) {
@@ -1850,11 +1872,12 @@ export class NodeFederationManager {
         const res = await fetch(url, {
           method: 'GET',
           headers,
+          redirect: 'manual',
           signal: controller.signal,
         });
         const latencyMs = Date.now() - start;
         if (!res.ok) {
-          const text = await res.text().catch(() => '');
+          const text = await readBoundedResponseText(res, 16 * 1024).catch(() => '');
           const errText = `HTTP ${res.status}: ${text.slice(0, 200)}`;
           const circuit = this.recordNodeFailure(id, errText);
           const result: NodeProbeResult = {
