@@ -380,8 +380,8 @@ test('BUG-101, BUG-107, BUG-108 & BUG-100 UI: source regression guards', () => {
   const rawErrBlock = fedSrc.slice(fedSrc.indexOf('if (raw.isError)'), fedSrc.indexOf('if (trackQuality) {', fedSrc.indexOf('if (raw.isError)')));
   assert.ok(!rawErrBlock.includes('qualityLedger.recordOutcome'), 'BUG-101: raw.isError block must not double-record quality failure');
 
-  const engineSrc = fs.readFileSync(path.join(root, 'dispatcher/core/dispatcher/task-execution-engine.ts'), 'utf8');
-  assert.ok(engineSrc.includes("if (fallback.target === 'local')") && engineSrc.includes('executeLocalPlannedDispatch'), 'BUG-107: failover must support local fallback');
+  const plannerSrc = fs.readFileSync(path.join(root, 'dispatcher/core/dispatcher/execution/dispatch-planner.ts'), 'utf8');
+  assert.ok(plannerSrc.includes("if (fallback.target === 'local')") && plannerSrc.includes('executeLocalPlannedDispatch'), 'BUG-107: failover must support local fallback');
 
   const modalSrc = fs.readFileSync(path.join(root, 'web/src/features/work/TaskDetailModal.tsx'), 'utf8');
   assert.ok(modalSrc.includes('.sort((a, b) => a.tsMs - b.tsMs)'), 'BUG-108: TaskDetailModal timeline points must be sorted');

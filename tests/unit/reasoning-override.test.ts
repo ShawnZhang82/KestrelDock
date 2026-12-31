@@ -43,7 +43,7 @@ test('applyReasoningModeOverride keeps base unchanged when unset or off, and res
 });
 
 test('task execution engine wires applyReasoningModeOverride into execCtx capability', () => {
-  const src = fs.readFileSync(path.resolve(process.cwd(), 'dispatcher/core/dispatcher/task-execution-engine.ts'), 'utf8');
+  const src = fs.readFileSync(path.resolve(process.cwd(), 'dispatcher/core/dispatcher/execution/task-lifecycle-runner.ts'), 'utf8');
   assert.match(src, /applyReasoningModeOverride\(capability,\s*request\.reasoning_mode\)/);
   assert.match(src, /capability:\s*effectiveExecCapability/);
 });

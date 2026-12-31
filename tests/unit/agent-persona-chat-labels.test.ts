@@ -6,7 +6,7 @@ import test from 'node:test';
 import { AgentTeamService } from '../../dispatcher/core/agent-team-service.js';
 import { GroupChatOrchestrator } from '../../dispatcher/core/group-chat-orchestrator.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
-import { TaskExecutionEngine } from '../../dispatcher/core/dispatcher/task-execution-engine.js';
+import { TaskDispatchPlanner } from '../../dispatcher/core/dispatcher/execution/dispatch-planner.js';
 import type { AgentDefinition } from '../../dispatcher/core/agent-registry.js';
 
 function withTmp(fn: (tmp: string) => Promise<void> | void): Promise<void> {
@@ -79,11 +79,15 @@ test('group writeBubble attaches member agentId to message metadata when resolva
 });
 
 test('remote dispatch payload injects custom Agent Soul before profile overlay and skips when blank', () => {
-  const engine = Object.create(TaskExecutionEngine.prototype) as TaskExecutionEngine;
-  (engine as unknown as Record<string, unknown>)['nodeFederation'] = {
-    getNode: () => ({ id: 'node_2', enabled: true, default_workspace: '' }),
-    assertRoleAllowedOnNode: () => {},
-  };
+  const planner = new TaskDispatchPlanner(
+    {
+      nodeFederation: {
+        getNode: () => ({ id: 'node_2', enabled: true, default_workspace: '' }),
+        assertRoleAllowedOnNode: () => {},
+      },
+    } as never,
+    { executeLocalPlannedDispatch: () => Promise.reject(new Error('unused')) },
+  );
   const baseAgent = {
     id: 'remote_helper',
     version: '1.0.0',
@@ -96,9 +100,7 @@ test('remote dispatch payload injects custom Agent Soul before profile overlay a
   } as unknown as AgentDefinition;
 
   const run = (agent: AgentDefinition) =>
-    (engine as unknown as {
-      prepareRemoteDispatch: (...args: unknown[]) => { remotePayload: Record<string, unknown> };
-    }).prepareRemoteDispatch('node_2', { task: '用户问题' }, undefined, undefined, undefined, agent, undefined).remotePayload;
+    planner.prepareRemoteDispatch('node_2', { task: '用户问题' }, undefined, undefined, undefined, agent, undefined).remotePayload;
 
   const withSoul = run({ ...baseAgent, soul: '你是星际飞船大副，称呼自己为大副。' }).task as string;
   assert.ok(withSoul.includes('## Agent Soul'), 'custom soul section present');

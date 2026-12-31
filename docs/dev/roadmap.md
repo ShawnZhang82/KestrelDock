@@ -177,7 +177,7 @@ For each completed item, record:
 | P54 | 分布式联邦流式事件、质量感知自适应选路与容错切换 | **已完成（P54.1–P54.3 + P44.5，2026-12-31）**：Peer 鉴权 SSE 任务事件流 `GET /federation/tasks/:runId/stream` 与 Hub 订阅客户端、`P44.5` 多跳 `X-KestrelDock-Via` 追加与 `X-KestrelDock-Hop` 递增防环路硬化、`NodeQualityLedger` 质量感知选路打分与 3 连续失败自动冷却熔断、只读/幂等任务自动 Failover（写任务 fail-closed）、`/federation/task-file` SHA-256 ETag 与 `304 Not Modified` 零字节缓存命中 | 下文 P53–P55 规划 |
 | P55 | Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本 | **已完成（P55.1–P55.3，2026-12-31）**：`GoldenEvalStore` 评测套件持久化/线程录制/确定性校验与 A/B 对比裁决、`distillThreadToWorkflowDraft` 对话/群聊轨迹一键提炼可编辑 Workflow DAG 草案（含 `quality_gate`/`artifact`）+ Dashboard「⚡ 提炼工作流」按钮、`buildTaskTraceTimeline` + `computeReworkCostLedger` 返工损耗账本与任务详情 Trace 时间线可视化 | 下文 P53–P55 规划 |
 | P56 | 全链路功能闭环与运维自愈增强（Eval 控制台、单聊对齐、远端观测、自动规则沉淀、事件驱动自愈与质量账本持久化） | **已完成（P56.1–P56.7，2026-12-31）**：Golden Eval Web 控制台 + `team` 用例真实团队评测、单聊工作流提炼/评测录制/成本账本对齐、联邦远端任务 Trace Timeline 与线程成本统计、记忆自动沉淀与群聊纠偏自动提议 `proposed` 规则、内部关键生命周期事件（工作流终态/节点熔断）驱动事件日程自愈、`NodeQualityLedger` 磁盘持久化跨重启保留、远端联邦群成员产出物自动拉回 Hub 快照与 HTML 浏览器验收 | 下文 P56 任务拆解 |
-| P57 | 核心大文件模块化拆分（`BUG-020` 架构债务收敛） | **进行中（Wave 1 + Wave 2 + Wave 3a 已完成，2026-12-31）**：① `workflow-coordinator.ts` 由 **5,518 → 1,466 行（-73.4%）** 拆为 `dispatcher/core/workflow/` 5 个无环子模块；② `mcp-server.ts` 由 **3,618 → 128 行（-96.5%）** 拆为 `dispatcher/core/mcp/`（`context.ts` + `definitions/` 与 `handlers/` 1:1 四域对称目录）；均已在 `module-boundaries.test.ts` 锁定无环/对称性与行数天花板；Wave 3b/3c 推进 `task-execution-engine.ts` 与 `web/src/App.tsx` | 下文 P57 进展 |
+| P57 | 核心大文件模块化拆分（`BUG-020` 架构债务收敛） | **进行中（Wave 1 + Wave 2 + Wave 3a + Wave 3b 已完成，2026-12-31）**：三大后端超大文件全部完成无环拆解：① `workflow-coordinator.ts`（`5,518 → 1,466` 行，-73.4%）→ `dispatcher/core/workflow/` 5 模块；② `mcp-server.ts`（`3,618 → 128` 行，-96.5%）→ `dispatcher/core/mcp/` 四域 1:1 对称目录；③ `task-execution-engine.ts`（`3,716 → 1,042` 行，-72.0%）→ `dispatcher/core/dispatcher/execution/` 3 模块；全部在 `module-boundaries.test.ts` 锁定无环与行数天花板；仅剩 Wave 3c（`web/src/App.tsx` 2,328 行）即可闭环 `BUG-020` | 下文 P57 进展 |
 
 ---
 
@@ -462,8 +462,13 @@ For each completed item, record:
   - `dispatcher/core/mcp/definitions/{index,core-tasks,agents-schedules,workflows,ops-telemetry}.ts`：4 个领域 JSON Schema 定义模块（每文件 281–445 行）+ `index.ts`（50 行，负责聚合、分组校验与租户可见性过滤）。
   - `dispatcher/core/mcp/handlers/{index,core-tasks,agents-schedules,workflows,ops-telemetry}.ts`：与 `definitions/` 文件名 1:1 对称的 4 个领域处理器模块（每文件 412–677 行）+ `index.ts`（30 行分发器）。
   - 边界守卫：`tests/unit/module-boundaries.test.ts` 新增断言锁定 `dispatcher/core/mcp/` 无反向依赖、`context.ts` 纯叶子、`definitions/` 与 `handlers/` 双向解耦且文件名 1:1 对称、`mcp-server.ts <= 200` 行。
-- **P57 Wave 3a 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`、MCP 与边界定向套件（41/41 pass）、`npm run test:runner`（16/16 pass）、260 文件全量安全门禁（**1,515 pass / 0 fail / 5 skipped**）与 `git diff --check` 全绿通过。
-- **后续波次规划**：
-  - **Wave 3b**：拆分 `dispatcher/core/dispatcher/task-execution-engine.ts`（3,716 行）。
-  - **Wave 3c**：拆分 `web/src/App.tsx`（2,328 行）。
+- **P57 Wave 3a 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`、MCP 与边界定向套件（41/41 pass）、`npm run test:runner`（16/16 pass）、260 文件全量安全门禁（**1,515 pass / 0 fail / 5 skipped**）与 `git diff --check` 全绿通过（已提交 `b9c8cfa`）。
+- **P57 Wave 3b（已完成，2026-12-31）**：将 `dispatcher/core/dispatcher/task-execution-engine.ts` 由 **3,716 行压降至 1,042 行（-2,674 行 / -72.0%）**，在 `dispatcher/core/dispatcher/execution/` 下形成清晰的 3 模块无环结构（100% 保持对外导出兼容）：
+  - `dispatcher/core/dispatcher/execution/types-and-helpers.ts`（505 行）：纯叶子契约、审计归一化、资源/存储预算解析、并发控制与子代理提案辅助函数。
+  - `dispatcher/core/dispatcher/execution/dispatch-planner.ts`（800 行）：`TaskDispatchPlanner`，承接派单路由规划、Agent/Worker 选路、远端联邦 payload 组装与多跳自动 Failover。
+  - `dispatcher/core/dispatcher/execution/task-lifecycle-runner.ts`（1,424 行）：`TaskLifecycleRunner`，承接本地任务执行生命周期、校验/后处理流水线、子代理委派钩子与有界退避重试。
+  - 边界守卫与测试清理：`tests/unit/module-boundaries.test.ts` 锁定 `dispatcher/core/dispatcher/execution/` 无反向依赖、`types-and-helpers.ts` 纯叶子、`dispatch-planner.ts` 与 `task-lifecycle-runner.ts` 双向解耦及 `task-execution-engine.ts <= 1,150` 行；同步消除 3 个白盒单测的 `TaskExecutionEngine.prototype` 反射调用，改为直接调用公开模块化类方法。
+- **P57 Wave 3b 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`、任务执行/故障切换/边界定向套件（53/53 pass）、`npm run test:runner`（16/16 pass）、260 文件全量安全门禁（**1,516 pass / 0 fail / 5 skipped**）与 `git diff --check` 全绿通过。
+- **后续收尾规划**：
+  - **Wave 3c**：拆分 `web/src/App.tsx`（2,328 行）为顶层状态/SSE Hooks（`web/src/hooks/`）与全局弹窗/壳层宿主组件，完成 `BUG-020` 全量收官。
 

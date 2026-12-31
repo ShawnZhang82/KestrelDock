@@ -2,8 +2,8 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **当前跟踪基线**：`main`（`v0.14.6` + `BUG-091`–`BUG-137` 全量安全与功能硬化 + `P57` Wave 1–3a 模块化拆分）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，In Progress · 已完成 `workflow-coordinator.ts` 5,518→1,466 行与 `mcp-server.ts` 3,618→128 行）；其余 BUG-001–BUG-019、BUG-021–BUG-137 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化已完成）。
+> - **当前跟踪基线**：`main`（`v0.14.6` + `BUG-091`–`BUG-137` 全量安全与功能硬化 + `P57` Wave 1–3b 后端三大核心模块拆分收官）
+> - **开放跟踪项**：BUG-020（大文件架构拆分，In Progress · 后端三大核心文件 `workflow-coordinator.ts`、`mcp-server.ts`、`task-execution-engine.ts` 全部完成，仅剩前端 `web/src/App.tsx`）；其余 BUG-001–BUG-019、BUG-021–BUG-137 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化已完成）。
 
 ---
 
@@ -30,7 +30,7 @@
 | **BUG-017** | P1 | 前端正确性 | Command Center 内联审批与刷新按钮直接 `fetch()` 未校验 `res.ok`，失败时 UI 仍乐观置绿 | **Fixed** | `dispatcher/web/ui/views/command-center.ts`, `tests/unit/p40-review-bugfixes.test.ts` |
 | **BUG-018** | P2 | 运维存储 | P35/P38 新增 SQLite 表（`agent_schedule_runs`、`agent_team_runs`、`agent_memory_entries` 过期行）缺少周期性自动清理 | **Fixed** | `dispatcher/core/store/schedule-repository.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/state-store.ts`, `dispatcher/core/agent-scheduler.ts` |
 | **BUG-019** | P2 | 发布校验 | Workflow `kind: 'team'` 仅在运行时校验 Team 存在性与权限上限，发布期（`publishWorkflowVersion`）未提前阻断 | **Fixed** | `dispatcher/core/workflow-coordinator.ts`, `tests/unit/p40-agent-workflow-synergy.test.ts` |
-| **BUG-020** | P2 | 架构债务 | 核心模块单文件复杂度回升（`workflow-coordinator.ts` 5,518→1,466 行、`mcp-server.ts` 3,618→128 行已完成；剩余 `task-execution-engine.ts`、`web/src/App.tsx`），按波次独立拆分 | **In Progress** | `dispatcher/core/workflow/*`, `dispatcher/core/mcp/*`, `dispatcher/core/dispatcher/task-execution-engine.ts`, `web/src/App.tsx` |
+| **BUG-020** | P2 | 架构债务 | 核心模块单文件复杂度回升（后端三大文件 `workflow-coordinator.ts` 5,518→1,466、`mcp-server.ts` 3,618→128、`task-execution-engine.ts` 3,716→1,042 全部完成；剩余 `web/src/App.tsx`），按波次独立拆分 | **In Progress** | `dispatcher/core/workflow/*`, `dispatcher/core/mcp/*`, `dispatcher/core/dispatcher/execution/*`, `web/src/App.tsx` |
 | **BUG-021** | P1 | 构建 / 安装 | 锁文件固定 113 个不可解析的腾讯云镜像 URL，标准 `npm ci` 全新安装失败 | **Fixed** | `fix/install-security-extraction` · `package-lock.json` |
 | **BUG-022** | P1 | 依赖安全 | Zod、Hono 与 Dashboard 构建链存在 8 个 npm audit 受影响包（3 高危、4 中危、1 低危） | **Fixed** | `fix/install-security-extraction` · `package.json`, `package-lock.json`, Zod Schema 迁移 |
 | **BUG-023** | P2 | 结果正确性 | 中文 Worker 报告经二次结构化提取可能变为英文，Schema 修复重试丢失原报告上下文 | **Fixed** | `fix/install-security-extraction` · `dispatcher/core/schema-validator.ts` |
@@ -363,10 +363,11 @@
 ### BUG-020：超大核心文件复杂度债务（P2 · In Progress）
 
 - **发现位置**：`dispatcher/core/workflow-coordinator.ts`（曾达 5,518 行）、`dispatcher/core/mcp-server.ts`（3,336+ 行）、`dispatcher/core/dispatcher/task-execution-engine.ts`（3,332+ 行）
-- **进展（P57 Wave 1–3a · 2026-12-31）**：
+- **进展（P57 Wave 1–3b · 2026-12-31）**：
   - `workflow-coordinator.ts`：由 **5,518 → 1,466 行（-73.4%）**，拆为 `dispatcher/core/workflow/` 5 个单向无环子模块，`module-boundaries.test.ts` 锁定 `<= 1,600` 行上限。
   - `mcp-server.ts`：由 **3,618 → 128 行（-96.5%）**，拆为 `dispatcher/core/mcp/`（`context.ts` + `definitions/` 与 `handlers/` 1:1 四域对称目录），`module-boundaries.test.ts` 锁定无环、对称与 `<= 200` 行上限。
-- **后续规划**：Wave 3b 拆分 `task-execution-engine.ts`（3,716 行）；Wave 3c 拆分 `web/src/App.tsx`（2,328 行）。
+  - `task-execution-engine.ts`：由 **3,716 → 1,042 行（-72.0%）**，拆为 `dispatcher/core/dispatcher/execution/` 3 个无环子模块（`types-and-helpers.ts`、`dispatch-planner.ts`、`task-lifecycle-runner.ts`），`module-boundaries.test.ts` 锁定无环、解耦与 `<= 1,150` 行上限。
+- **后续规划**：Wave 3c 拆分 `web/src/App.tsx`（2,328 行）后关闭 `BUG-020`。
 
 ---
 
@@ -994,7 +995,8 @@
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
-| 2026-12-31 | `main` 本地工作树（基线 `30dbcc9`，`P57` Wave 3a / `BUG-020` `mcp-server.ts` 四域对称目录拆分，待提交） | `npm run typecheck`、`npm run build`、MCP 与边界定向套件（41 例）、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `mcp-server.ts` 由 **3,618 行压降至 128 行（-96.5%）**，拆为 `dispatcher/core/mcp/`（`context.ts` + `definitions/` 与 `handlers/` 1:1 四域对称文件）；`module-boundaries.test.ts` 新增无环、对称与 `<= 200` 行守卫。`typecheck`/`build` 退出码 0；MCP 定向 **41/41 pass**；`test:runner` **16/16 pass**；260 文件全量安全门禁 **1,515 pass / 0 fail / 5 skipped**，`git diff --check` 通过。 |
+| 2026-12-31 | `main` 本地工作树（基线 `b9c8cfa`，`P57` Wave 3b / `BUG-020` `task-execution-engine.ts` 模块化拆分，待提交） | `npm run typecheck`、`npm run build`、任务执行/故障切换/边界定向套件（53 例）、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `task-execution-engine.ts` 由 **3,716 行压降至 1,042 行（-72.0%）**，拆为 `dispatcher/core/dispatcher/execution/`（`types-and-helpers.ts`、`dispatch-planner.ts`、`task-lifecycle-runner.ts`），并消除 3 个白盒单测的 `prototype` 反射调用；`module-boundaries.test.ts` 新增无环、解耦与 `<= 1,150` 行守卫。`typecheck`/`build` 退出码 0；定向 **53/53 pass**；`test:runner` **16/16 pass**；260 文件全量安全门禁 **1,516 pass / 0 fail / 5 skipped**，`git diff --check` 通过。 |
+| 2026-12-31 | `main`（`b9c8cfa`，`P57` Wave 3a / `BUG-020` `mcp-server.ts` 四域对称目录拆分，已推送） | `npm run typecheck`、`npm run build`、MCP 与边界定向套件（41 例）、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `mcp-server.ts` 由 **3,618 行压降至 128 行（-96.5%）**，拆为 `dispatcher/core/mcp/`（`context.ts` + `definitions/` 与 `handlers/` 1:1 四域对称文件）；`module-boundaries.test.ts` 新增无环、对称与 `<= 200` 行守卫。`typecheck`/`build` 退出码 0；MCP 定向 **41/41 pass**；`test:runner` **16/16 pass**；260 文件全量安全门禁 **1,515 pass / 0 fail / 5 skipped**，`git diff --check` 通过。 |
 | 2026-12-31 | `main`（`30dbcc9`，`P57` Wave 2 / `BUG-020` `workflow-coordinator.ts` 深度收官拆分，已推送） | `npm run typecheck`、`npm run build`、定向工作流与边界测试（23 例）、P15/P16/ops-workflows 全链路套件（33 例）、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `workflow-coordinator.ts` 由 3,450 行进一步压降至 **1,466 行（累计 -73.4%）**，抽出互不耦合的 `workflow/approval-artifact-service.ts`（473 行）与 `workflow/stage-executors.ts`（1,681 行）；`module-boundaries.test.ts` 升级为 5 模块无环 + `<= 1,600` 行天花板。`typecheck`/`build` 退出码 0；定向 **23/23 pass**；P15/P16/ops-workflows **33/33 pass**；`test:runner` **16/16 pass**；260 文件全量安全门禁 **1,514 pass / 0 fail / 5 skipped**，`git diff --check` 通过。 |
 | 2026-12-31 | `main`（`b6cf747`，`P57` Wave 1 / `BUG-020` `workflow-coordinator.ts` 首轮模块化拆分，已推送） | `npm run typecheck`、`npm run build`、定向工作流与边界测试（18 例）、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `workflow-coordinator.ts` 由 **5,518 行降至 3,450 行（-37.5%）**，抽出无环子模块 `workflow/types.ts`、`workflow/catalog-service.ts`、`workflow/fleet-bundle-service.ts`；`tests/unit/module-boundaries.test.ts` 新增无环与行数天花板守卫。`npm run typecheck` 与 `npm run build` 退出码 0；定向测试 **18/18 pass**；`npm run test:runner` **16/16 pass**；260 文件全量安全门禁 **1,514 pass / 0 fail / 5 skipped**（退出码 0），`git diff --check` 通过。 |
 | 2026-12-31 | `main` 本地工作树（基线 `v0.14.6` / `2981776`，`BUG-091`–`BUG-098` 全量 Review 与 Dashboard 优化修复，待提交） | `npm run typecheck`、`npm run build`、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `BUG-091`–`BUG-098` 共 8 项（1 P0 + 4 P1 + 3 P2）全部 **Fixed**。新增 `tests/unit/review-v014-p51-hardening.test.ts`（5 例，纳入 `SECURITY_TEST_FILES`），含真实 Playwright Chromium 本地 HTTP 探针 SSRF 拦截实测（0 命中、`blockedRequests >= 1`）、悬空符号链接防越界写入、租户 `?refresh=1` 限权、`HEAD` 零体与目录/25 MiB 截断、`model_backend` 本地性解析与前端分包/竞态守卫。`npm run build:web` 首屏入口包由 **`329.60 kB`（gzip `104.28 kB`）降至 `275.63 kB`（gzip `88.62 kB`，-16.4% / -53.97 kB）**；`npm run typecheck` 退出码 0；`npm run test:runner` **16/16 pass**；全量安全门禁（248 文件）**1,465 pass / 0 fail / 5 skipped**（退出码 0），`git diff --check` 通过。 |

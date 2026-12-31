@@ -165,3 +165,34 @@ test('P57 MCP submodules stay acyclic with symmetric definitions/handlers and th
     `expected mcp-server.ts <= 200 lines after P57 Wave 3a, got ${mcpServerLines}`,
   );
 });
+
+test('P57 task execution submodules stay acyclic and task-execution-engine stays within Wave 3b size budget', () => {
+  const execSubdir = path.join(DISPATCHER, 'core', 'dispatcher', 'execution');
+  const enginePath = path.join(DISPATCHER, 'core', 'dispatcher', 'task-execution-engine.ts');
+  const subFiles = listTypeScriptFiles(execSubdir);
+  assert.ok(subFiles.length >= 3, 'expected 3 extracted execution submodules under dispatcher/core/dispatcher/execution/');
+
+  // Submodules must never import back into task-execution-engine.ts
+  const reverseViolations = subFiles.flatMap((filePath) => {
+    const imports = findForbiddenImports(fs.readFileSync(filePath, 'utf8'), filePath, [enginePath]);
+    return imports.map((specifier) => path.relative(ROOT, filePath) + ' -> ' + specifier);
+  });
+  assert.deepEqual(reverseViolations, []);
+
+  // types-and-helpers.ts must remain a pure leaf
+  const typesPath = path.join(execSubdir, 'types-and-helpers.ts');
+  const plannerPath = path.join(execSubdir, 'dispatch-planner.ts');
+  const lifecyclePath = path.join(execSubdir, 'task-lifecycle-runner.ts');
+  assert.deepEqual(findForbiddenImports(fs.readFileSync(typesPath, 'utf8'), typesPath, [plannerPath, lifecyclePath]), []);
+
+  // dispatch-planner.ts and task-lifecycle-runner.ts must remain decoupled from each other
+  assert.deepEqual(findForbiddenImports(fs.readFileSync(plannerPath, 'utf8'), plannerPath, [lifecyclePath]), []);
+  assert.deepEqual(findForbiddenImports(fs.readFileSync(lifecyclePath, 'utf8'), lifecyclePath, [plannerPath]), []);
+
+  // Enforce Wave 3b line-count ceiling on task-execution-engine.ts (down from 3,716 LOC)
+  const engineLines = fs.readFileSync(enginePath, 'utf8').split('\n').length;
+  assert.ok(
+    engineLines <= 1150,
+    `expected task-execution-engine.ts <= 1150 lines after P57 Wave 3b, got ${engineLines}`,
+  );
+});

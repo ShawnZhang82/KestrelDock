@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { isTaskRetryIdempotent } from '../../dispatcher/core/task-recovery.js';
-import { TaskExecutionEngine } from '../../dispatcher/core/dispatcher/task-execution-engine.js';
+import { TaskLifecycleRunner } from '../../dispatcher/core/dispatcher/execution/task-lifecycle-runner.js';
 import {
   remediateMcpTimeoutMs,
   HUB_RESTART_REMEDIATE_TIMEOUT_MS,
@@ -42,13 +42,16 @@ test('A1: ops_remediate and ops_execute_action are never treated as retry-idempo
       config: { dispatcher: { retryBaseDelayMs: 1000 } },
       scheduler: { enqueue: () => Promise.resolve() },
     };
-    const ok = (TaskExecutionEngine.prototype as unknown as {
-      tryScheduleRetry: (this: unknown, params: Record<string, unknown>) => boolean;
-    }).tryScheduleRetry.call(fake, {
+    const runner = new TaskLifecycleRunner(fake as never, {
+      formatTaskView: () => ({} as never),
+      dispatchTask: () => Promise.reject(new Error('unused')),
+      cancelTask: () => Promise.resolve(null),
+    });
+    const ok = runner.tryScheduleRetry({
       runId: `run_${tool}`,
-      role: { id: 'general/tool_runner', name: 'tool_runner', idempotent: true },
-      adapter: { id: 'tool', kind: 'tool' },
-      request: { inputs: { tool } },
+      role: { id: 'general/tool_runner', name: 'tool_runner', idempotent: true } as never,
+      adapter: { id: 'tool', kind: 'tool' } as never,
+      request: { inputs: { tool } } as never,
       workspacePath: process.cwd(),
       timeoutMs: 1000,
       attempt: 1,

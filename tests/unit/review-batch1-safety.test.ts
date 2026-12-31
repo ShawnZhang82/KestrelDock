@@ -9,7 +9,7 @@ import { parse as parseYaml } from 'yaml';
 import { runBoundedSubprocess } from '../../dispatcher/core/custom-tools.js';
 import { GatewayAuthStore } from '../../dispatcher/core/remote-server.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
-import { TaskExecutionEngine } from '../../dispatcher/core/dispatcher/task-execution-engine.js';
+import { TaskLifecycleRunner } from '../../dispatcher/core/dispatcher/execution/task-lifecycle-runner.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -237,14 +237,16 @@ test('BUG-067: retry backoff timer is unref-ed so CLI processes can exit', () =>
     config: { dispatcher: { retryBaseDelayMs: 1000 } },
     scheduler: { enqueue: () => Promise.resolve() },
   };
-  const engineProto = TaskExecutionEngine.prototype as unknown as {
-    tryScheduleRetry: (this: unknown, params: Record<string, unknown>) => boolean;
-  };
-  const ok = engineProto.tryScheduleRetry.call(fake, {
+  const runner = new TaskLifecycleRunner(fake as never, {
+    formatTaskView: () => ({} as never),
+    dispatchTask: () => Promise.reject(new Error('unused')),
+    cancelTask: () => Promise.resolve(null),
+  });
+  const ok = runner.tryScheduleRetry({
     runId: 'run_retry_unref',
-    role: { id: 'r', name: 'r', idempotent: true, max_concurrent_tasks: 1 },
-    adapter: { id: 'a', kind: 'model' },
-    request: { inputs: {} },
+    role: { id: 'r', name: 'r', idempotent: true, max_concurrent_tasks: 1 } as never,
+    adapter: { id: 'a', kind: 'model' } as never,
+    request: { inputs: {} } as never,
     workspacePath: process.cwd(),
     timeoutMs: 1000,
     attempt: 1,

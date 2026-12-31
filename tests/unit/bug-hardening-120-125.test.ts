@@ -302,9 +302,9 @@ test('BUG-122 & BUG-124: Peer SSE drains >200 events before terminal done, strea
     assert.equal(fileRes.body.toString('utf8'), streamPayload);
     assert.ok(fileRes.sha256 && /^[a-f0-9]{64}$/.test(fileRes.sha256));
 
-    // BUG-124: Verify multi-hop failover loop exists in task-execution-engine.ts
-    const engineSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'dispatcher/core/dispatcher/task-execution-engine.ts'), 'utf8');
-    assert.ok(engineSrc.includes('MAX_FAILOVER_HOPS = 2') && engineSrc.includes('excludedNodes.push(fallback.target)'));
+    // BUG-124: Verify multi-hop failover loop exists in dispatch-planner.ts
+    const plannerSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'dispatcher/core/dispatcher/execution/dispatch-planner.ts'), 'utf8');
+    assert.ok(plannerSrc.includes('MAX_FAILOVER_HOPS = 2') && plannerSrc.includes('excludedNodes.push(fallback.target)'));
   } finally {
     await peerServer?.close();
     peerDispatcher.shutdown();
