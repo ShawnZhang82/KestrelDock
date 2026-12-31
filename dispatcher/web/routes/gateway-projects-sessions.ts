@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectDeviceInfo } from '../../core/device-identity.js';
-import { PolicyViolationError } from '../../core/policy.js';
+import { assertWorkspaceAllowed, PolicyViolationError } from '../../core/policy.js';
 import { GatewayAuthStore } from '../../core/remote-server.js';
 import { SessionDeletionError } from '../../core/session-deletion-service.js';
 import { redactSensitiveText } from '../../core/secret-hygiene.js';
@@ -108,16 +108,21 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
         const allowed = dispatcher.config.security.allowedWorkspaces;
         const rawPath = typeof body['path'] === 'string' ? body['path'].trim() : '';
         const nodeId = typeof body['node_id'] === 'string' && body['node_id'].trim() ? body['node_id'].trim() : undefined;
+        const isLocalTarget = !nodeId || nodeId === 'local' || nodeId === dispatcher.nodeFederation.localNodeId;
         const expandedLocalPath =
           rawPath
             ? rawPath.startsWith('~/')
               ? path.join(process.env['HOME'] ?? '', rawPath.slice(2))
               : path.resolve(rawPath)
             : '';
+        // BUG-127: Enforce workspace allowlist BEFORE probing fs.existsSync/statSync to prevent existence oracle.
+        if (isLocalTarget && expandedLocalPath && allowed.length > 0) {
+          assertWorkspaceAllowed(expandedLocalPath, allowed);
+        }
         const shouldAttach =
           action === 'attach' ||
           (action === 'add' &&
-            (!nodeId || nodeId === 'local' || nodeId === dispatcher.nodeFederation.localNodeId) &&
+            isLocalTarget &&
             Boolean(expandedLocalPath) &&
             fs.existsSync(expandedLocalPath) &&
             fs.statSync(expandedLocalPath).isDirectory());
@@ -345,11 +350,28 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
   if (method === 'POST' && pathname === '/api/sessions') {
     const body = await readJsonBody(req);
     try {
+      const requestedProjectId = typeof body['project_id'] === 'string' && body['project_id'].trim()
+        ? body['project_id'].trim()
+        : null;
+      const callerTenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+      // BUG-126: Verify tenant owns the referenced project before binding it to a session.
+      if (requestedProjectId && apiPrincipal && !apiPrincipal.platformWide) {
+        let ownedProject: unknown = null;
+        try {
+          ownedProject = dispatcher.projectManager.getProject(requestedProjectId, { tenantId: callerTenantId });
+        } catch {
+          ownedProject = null;
+        }
+        if (!ownedProject) {
+          sendJson(res, 404, { error: { code: 'project_not_found', message: `Project not found: ${requestedProjectId}` } });
+          return true;
+        }
+      }
       const session = dispatcher.createSession({
         sessionId: typeof body['session_id'] === 'string' ? body['session_id'] : undefined,
         title: String(body['title'] ?? ''),
         workMode: body['work_mode'] === 'project' ? 'project' : 'session',
-        projectId: typeof body['project_id'] === 'string' ? body['project_id'] : null,
+        projectId: requestedProjectId,
         clientId: typeof body['client_id'] === 'string' ? body['client_id'] : (apiPrincipal?.clientId ?? 'web'),
         tenantId: apiPrincipal?.platformWide ? (typeof body['tenant_id'] === 'string' ? body['tenant_id'] : null) : (apiPrincipal?.tenantId ?? null),
         defaultNodeId: typeof body['default_node_id'] === 'string' && body['default_node_id'].trim()
@@ -458,12 +480,28 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
     if (method === 'PATCH') {
       const body = await readJsonBody(req);
       try {
+        const patchProjectId = body['project_id'] === null
+          ? null
+          : (typeof body['project_id'] === 'string' ? body['project_id'].trim() : undefined);
+        // BUG-126: Verify tenant owns the referenced project before re-binding a session.
+        if (typeof patchProjectId === 'string' && patchProjectId && apiPrincipal && !apiPrincipal.platformWide) {
+          let ownedProject: unknown = null;
+          try {
+            ownedProject = dispatcher.projectManager.getProject(patchProjectId, { tenantId });
+          } catch {
+            ownedProject = null;
+          }
+          if (!ownedProject) {
+            sendJson(res, 404, { error: { code: 'project_not_found', message: `Project not found: ${patchProjectId}` } });
+            return true;
+          }
+        }
         const updated = dispatcher.updateSession(
           sessionId,
           {
             title: typeof body['title'] === 'string' ? body['title'] : undefined,
             workMode: body['work_mode'] === 'project' ? 'project' : body['work_mode'] === 'session' ? 'session' : undefined,
-            projectId: body['project_id'] === null ? null : typeof body['project_id'] === 'string' ? body['project_id'] : undefined,
+            projectId: patchProjectId,
             defaultNodeId: body['default_node_id'] === null ? null : typeof body['default_node_id'] === 'string' ? body['default_node_id'] : undefined,
             tags: Array.isArray(body['tags']) ? body['tags'].map((x) => String(x)) : undefined,
             summary: body['summary'] === null ? null : typeof body['summary'] === 'string' ? body['summary'] : undefined,

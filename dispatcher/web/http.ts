@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import type { ScalingRecommendationManager } from '../core/scaling-recommendations.js';
 import type { DashboardAuthManager, WebApiPrincipal } from './auth.js';
@@ -26,6 +28,28 @@ export function sendJson(res: ServerResponse, statusCode: number, payload: unkno
     'Cache-Control': 'no-store',
   });
   res.end(body);
+}
+
+/**
+ * Streams a local file to an HTTP ServerResponse without blocking the event loop,
+ * falling back cleanly for minimal non-stream mock response objects in unit tests.
+ */
+export async function streamFileToResponse(filePath: string, res: ServerResponse): Promise<void> {
+  const isWritableStream =
+    typeof (res as unknown as { on?: unknown }).on === 'function'
+    && typeof (res as unknown as { write?: unknown }).write === 'function';
+  if (!isWritableStream) {
+    const data = await fs.promises.readFile(filePath);
+    res.end(data);
+    return;
+  }
+  try {
+    await pipeline(fs.createReadStream(filePath), res);
+  } catch {
+    if (!res.writableEnded && typeof res.destroy === 'function') {
+      res.destroy();
+    }
+  }
 }
 
 export const MAX_WORKFLOW_BUNDLE_REQUEST_BYTES = 10 * 1024 * 1024 + 256 * 1024;

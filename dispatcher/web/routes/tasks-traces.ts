@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { TaskStatus } from '../../core/types.js';
-import { HttpRequestError, readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
+import { HttpRequestError, readJsonBody, safeDecodePathSegment, sendJson, streamFileToResponse, type WebRouteContext } from '../http.js';
 import { getWorkspaceFileResponseHeaders, resolveSafeWorkspaceFileForDelivery } from '../../core/chat-file-attachments.js';
 import { parseFederatedRunId } from '../../core/node-federation.js';
 
@@ -273,10 +273,9 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
       return true;
     }
     const inline = url.searchParams.get('inline') === '1';
-    const data = fs.readFileSync(resolved.absPath);
     const headers = getWorkspaceFileResponseHeaders(path.basename(resolved.absPath), inline);
-    res.writeHead(200, { ...headers, 'Content-Length': String(data.byteLength) });
-    res.end(data);
+    res.writeHead(200, { ...headers, 'Content-Length': String(stat.size) });
+    await streamFileToResponse(resolved.absPath, res);
     return true;
   }
 
@@ -314,11 +313,40 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
     }
-    const name = path.basename(safeDecodePathSegment(artDlMatch[2]));
+    const rawName = safeDecodePathSegment(artDlMatch[2]);
+    const name = path.basename(rawName);
+    if (!name || name !== rawName || name === '.' || name === '..' || name.includes('\\') || name.includes('\0')) {
+      sendJson(res, 400, { error: { code: 'invalid_artifact_name', message: `Invalid artifact name: ${rawName}` } });
+      return true;
+    }
     const runDir = path.resolve(dispatcher.stateStore.getRunDir(runId));
-    const target = path.resolve(runDir, 'artifacts', name);
-    if (!target.startsWith(runDir + path.sep) || !fs.existsSync(target)) {
+    const artifactsDir = path.resolve(runDir, 'artifacts');
+    const candidatePath = path.resolve(artifactsDir, name);
+    let targetReal: string;
+    let stat: fs.Stats;
+    try {
+      const lstat = fs.lstatSync(candidatePath);
+      if (lstat.isSymbolicLink() || !lstat.isFile()) {
+        sendJson(res, 404, { error: { code: 'artifact_not_found', message: `Artifact not found: ${name}` } });
+        return true;
+      }
+      const artifactsDirReal = fs.realpathSync(artifactsDir);
+      targetReal = fs.realpathSync(candidatePath);
+      if (!targetReal.startsWith(artifactsDirReal + path.sep)) {
+        sendJson(res, 403, { error: { code: 'artifact_path_outside_run', message: 'Artifact path escapes run directory' } });
+        return true;
+      }
+      stat = fs.statSync(targetReal);
+      if (!stat.isFile()) {
+        sendJson(res, 404, { error: { code: 'artifact_not_found', message: `Artifact not found: ${name}` } });
+        return true;
+      }
+    } catch {
       sendJson(res, 404, { error: { code: 'artifact_not_found', message: `Artifact not found: ${name}` } });
+      return true;
+    }
+    if (stat.size > 50 * 1024 * 1024) {
+      sendJson(res, 413, { error: { code: 'file_too_large', message: 'Artifact exceeds 50 MB download limit' } });
       return true;
     }
     const ext = path.extname(name).toLowerCase();
@@ -345,16 +373,17 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
     const isInline =
       url.searchParams.get('inline') === '1' &&
       (mime.startsWith('image/') || mime.startsWith('video/'));
-    const data = fs.readFileSync(target);
     res.writeHead(200, {
       'Content-Type': mime,
-      'Content-Length': String(data.byteLength),
+      'Content-Length': String(stat.size),
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': 'sandbox',
       ...(isInline
         ? {}
         : { 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"` }),
     });
-    res.end(data);
+    await streamFileToResponse(targetReal, res);
     return true;
   }
 

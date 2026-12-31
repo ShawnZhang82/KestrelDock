@@ -3,7 +3,7 @@
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
 > - **当前跟踪基线**：`main`（`v0.14.6` / `2981776` + 全量 Review 修复 `BUG-091`–`BUG-098`）
-> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-125 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化已完成）。
+> - **开放跟踪项**：BUG-020（大文件架构拆分，Tracked）；其余 BUG-001–BUG-019、BUG-021–BUG-134 均已 Fixed/Closed（`P44.5` 多跳 `X-KestrelDock-Via`/`Hop` 硬化已完成）。
 
 ---
 
@@ -125,6 +125,15 @@
 | **BUG-123** | P0 | 安全 / 联邦客户端重定向 SSRF 与凭据泄漏 | `node-federation.ts` 中 `openRemoteArtifactStream`、`restartNode`、`probeNode` 的 `fetch` 调用缺少 `redirect: 'manual'`，恶意/异常节点可借 302 重定向诱导 SSRF 或泄漏凭据；`probeNode` 异常体读取无上限 | **Fixed** | `dispatcher/core/node-federation.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
 | **BUG-124** | P1 | 高可用 / 自动故障转移单跳即弃 | `task-execution-engine.ts` 的 P54.3 故障转移仅尝试 1 个备选节点即抛错，在多节点集群同时宕机 2 个节点时无法继续切往健康节点或本地节点 | **Fixed** | `dispatcher/core/dispatcher/task-execution-engine.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
 | **BUG-125** | P2 | 可靠性 / 事件调度串行异常中断 | `AgentScheduler.emitEvent` 遍历触发监听同一事件的多个调度时未对单个调度做异常隔离，首个调度抛出异常会直接中止后续同事件调度 | **Fixed** | `dispatcher/core/agent-scheduler.ts`, `tests/unit/bug-hardening-120-125.test.ts` |
+| **BUG-126** | P0 | 安全 / 会话跨租户绑定他人项目 | `POST /api/sessions` 与 `PATCH /api/sessions/:id` 接受任意 `project_id` 未校验租户归属，租户 B 可将会话绑定至租户 A 的项目 | **Fixed** | `dispatcher/web/routes/gateway-projects-sessions.ts`, `tests/unit/bug-hardening-126-130.test.ts` |
+| **BUG-127** | P1 | 安全 / 项目路径存在性探测 | `POST /api/projects`（`action='add'`）在调用 `assertWorkspaceAllowed` 之前先执行 `fs.existsSync`/`statSync`，暴露白名单外宿主机目录存在性 | **Fixed** | `dispatcher/web/routes/gateway-projects-sessions.ts`, `tests/unit/bug-hardening-126-130.test.ts` |
+| **BUG-128** | P1 | 安全与容错 / 跨租户聊天补齐与脏 JSON 崩坏 | `GET /api/agent-chat/threads/:id` 调用 `reconcilePendingChatMessages` 未传 `tenantId` 致跨租户触发远端 RPC 与更新；`local.resultJson` 裸 `JSON.parse` 异常会中止其余补齐 | **Fixed** | `dispatcher/core/agent-team-service.ts`, `dispatcher/web/routes/teams.ts`, `tests/unit/bug-hardening-126-130.test.ts` |
+| **BUG-129** | P0 | 安全与性能 / 产物下载符号链接逃逸与同步阻塞读 | `/api/tasks/:runId/artifacts/:name/download` 仅做词法路径校验未防符号链接逃逸、缺 50MB 上限与安全头；三处下载接口均用 `fs.readFileSync` 同步读入最高 50MB 阻塞事件循环 | **Fixed** | `dispatcher/web/routes/tasks-traces.ts`, `dispatcher/web/routes/teams.ts`, `tests/unit/bug-hardening-126-130.test.ts` |
+| **BUG-130** | P0 | 安全 / `ArtifactStore.readArtifactChunk` 符号链接逃逸 | `readArtifactChunk`（供 MCP `get_artifact` 与 `/api/tasks/:id/artifacts/:name` 调用）未执行 `lstat` 拒绝符号链接及 `realpath` 目录边界校验，运行目录内符号链接可越界读取宿主机文件 | **Fixed** | `dispatcher/core/store/artifact-store.ts`, `tests/unit/bug-hardening-126-130.test.ts` |
+| **BUG-131** | P0 | 安全 / 只读 MCP 网关 `/mcp/ro` 13 个变更工具漏拦 | `mcp-server.ts` 中 `upsert_agent`/`register|activate|rollback|deprecate_agent_version`/`set_agent_rollout_policy`/`create|resume|cancel_agent_workflow`/`manage_schedule`/`trigger_schedule`/`put_agent_memory`/`cancel_task` 漏检 `options.readOnly`，只读令牌可执行写与触发操作 | **Fixed** | `dispatcher/core/mcp-server.ts`, `tests/unit/bug-hardening-131-134.test.ts` |
+| **BUG-132** | P0 | 安全 / 跨租户工作流审计泄漏与 `list_tasks` 分页饿死 | `manage_workflow_version(list_versions)` 在租户无权版本时仍返回 `getWorkflowCatalogEvents`；`list_tasks` 先 SQLite `LIMIT` 后按租户过滤导致多租户分页饿死；`create_artifact_download_link` 校验漏传 `auditContext`/`tenantId` | **Fixed** | `dispatcher/core/mcp-server.ts`, `tests/unit/bug-hardening-131-134.test.ts` |
+| **BUG-133** | P0 | 安全与原子性 / `CustomToolRegistry` `entry` 穿越与非原子覆盖 | `custom-tools.ts` 未校验 `manifest.entry` 路径穿越与符号链接逃逸，且更新已有工具时先覆盖脚本再语法校验导致语法错误直接损毁原可用工具 | **Fixed** | `dispatcher/core/custom-tools.ts`, `tests/unit/bug-hardening-131-134.test.ts` |
+| **BUG-134** | P1 | 一致性 / MCP `validate_workflow` 漏传租户与记忆 `rule` 筛选缺失 | `mcp-server.ts` 的 `validate_workflow` 未透传 `tenantId`；`get_agent_memory` 列表过滤不支持 P53.4 的 `kind='rule'` | **Fixed** | `dispatcher/core/mcp-server.ts`, `tests/unit/bug-hardening-131-134.test.ts` |
 
 ---
 
@@ -912,6 +921,51 @@
 - **根因**：`emitEvent` 循环 `await this.executeSchedule(...)` 未包裹异常隔离，首个监听者抛错会中止后续监听同一事件的调度。
 - **修复**：为每个监听调度增加独立 `try/catch` 故障隔离。
 - **验证**：`tests/unit/bug-hardening-120-125.test.ts`。
+
+### BUG-126：`POST /api/sessions` 与 `PATCH /api/sessions/:id` 跨租户绑定他人项目（P0 · Fixed）
+- **根因**：`gateway-projects-sessions.ts` 创建和更新会话时未校验 `project_id` 是否属于当前租户。
+- **修复**：非平台租户传入非空 `project_id` 时强制调用 `projectManager.getProject(projectId, { tenantId })` 鉴权，不存在或越权返回 404 `project_not_found`。
+- **验证**：`tests/unit/bug-hardening-126-130.test.ts`。
+
+### BUG-127：`POST /api/projects`（`action='add'`）在白名单校验前探测宿主机目录（P1 · Fixed）
+- **根因**：`gateway-projects-sessions.ts` 先执行 `fs.existsSync(expandedLocalPath) && fs.statSync(expandedLocalPath).isDirectory()` 决定走 `attach` 还是 `create`，再进入下游校验，构成白名单外目录存在性 Oracle。
+- **修复**：在任何 `fs.existsSync`/`statSync` 探测前先执行 `assertWorkspaceAllowed(expandedLocalPath, allowed)`。
+- **验证**：`tests/unit/bug-hardening-126-130.test.ts`。
+
+### BUG-128：`reconcilePendingChatMessages` 跨租户触发与脏 `resultJson` 异常中止（P1 · Fixed）
+- **根因**：`GET /api/agent-chat/threads/:id` 无条件调用 `reconcilePendingChatMessages(threadId)` 未限定 `tenantId`，且 `JSON.parse(local.resultJson)` 无异常捕获。
+- **修复**：为 `reconcilePendingChatMessages(threadId, tenantId)` 增加租户过滤并透传调用方 `tenantId`，安全包裹 `JSON.parse`。
+- **验证**：`tests/unit/bug-hardening-126-130.test.ts`。
+
+### BUG-129：`/api/tasks/:runId/artifacts/:name/download` 符号链接逃逸、缺大小/安全头与三处同步 50MB 阻塞读（P0 · Fixed）
+- **根因**：`tasks-traces.ts` 本地产物下载仅用 `path.resolve` + `fs.existsSync`，放行指向运行目录外的符号链接且缺 `isFile()`、50 MiB 上限与 `nosniff`/`sandbox` 响应头；且 `/artifacts/:name/download`、`/workspace-file/download` 与 `teams.ts` `/artifact-file` 均使用同步 `fs.readFileSync` 阻塞事件循环。
+- **修复**：补齐 `lstatSync` 拒符号链接、`realpathSync` 边界核验、`isFile()`、50 MiB 上限及安全头，三处下载端点统一改为 `pipeline(fs.createReadStream(...), res)` 流式传输。
+- **验证**：`tests/unit/bug-hardening-126-130.test.ts`。
+
+### BUG-130：`ArtifactStore.readArtifactChunk` 符号链接逃逸（P0 · Fixed）
+- **根因**：`artifact-store.ts` `readArtifactChunk`（供 MCP `get_artifact` 及 `/api/tasks/:id/artifacts/:name` 调用）仅做词法 `startsWith` 校验后即调用跟随符号链接的 `fsp.stat`/`fsp.readFile`/`fsp.open`，运行目录内符号链接可越界读取宿主机任意文件。
+- **修复**：严格拒绝含路径分隔符/NUL/`..` 的名称，执行 `fsp.lstat` 拒绝符号链接与非普通文件，并校验 `fsp.realpath` 严格位于目标目录内。
+- **验证**：`tests/unit/bug-hardening-126-130.test.ts`。
+
+### BUG-131：只读 MCP 网关 `/mcp/ro` 13 个变更工具漏拦（P0 · Fixed）
+- **根因**：`mcp-server.ts` 仅对部分工作流/项目/运维工具检查 `options.readOnly`，遗漏了 Agent 注册表 6 个变更工具、Agent Workflow 3 个变更工具、`manage_schedule`（除 `runs`）、`trigger_schedule`、`put_agent_memory` 及 `cancel_task`。
+- **修复**：为上述全部 13 个工具补齐 `if (options.readOnly) return errorResult('readonly_endpoint_violation', ...)` 拦截。
+- **验证**：`tests/unit/bug-hardening-131-134.test.ts`。
+
+### BUG-132：MCP 跨租户工作流目录事件泄漏、`list_tasks` 租户分页饿死与下载校验漏上下文（P0 · Fixed）
+- **根因**：`manage_workflow_version(list_versions)` 在租户无版本时仍返回 `getWorkflowCatalogEvents`；`list_tasks` 未将 `tenantId` 下推至 SQLite 查询导致他租户大量任务挤空当前租户 `LIMIT` 页；`create_artifact_download_link` 校验阶段漏传 `auditContext`/`tenantId`。
+- **修复**：无权版本直接返回 `not_found` 不查目录事件；`list_tasks` 下推 `tenantId` 至 `dispatcher.listTasks`；下载链接校验透传 `auditContext` 与 `tenantId`。
+- **验证**：`tests/unit/bug-hardening-131-134.test.ts`。
+
+### BUG-133：`CustomToolRegistry` `manifest.entry` 路径穿越、符号链接逃逸与非原子覆写（P0 · Fixed）
+- **根因**：`custom-tools.ts` 直接 `path.join(dir, raw.entry)` 读/执行脚本未校验文件名及符号链接；`createTool` 更新已有工具时先覆盖原脚本再跑语法检查，语法报错会直接破坏原可用工具。
+- **修复**：新增 `resolveSafeToolScriptPath` 严格限制裸文件名、`lstatSync` 拒绝符号链接与 `realpathSync` 目录边界；`createTool` 改为先落临时文件语法校验通过后再原子 `rename`。
+- **验证**：`tests/unit/bug-hardening-131-134.test.ts`。
+
+### BUG-134：MCP `validate_workflow` 漏传租户且 `get_agent_memory` 不支持 `kind='rule'`（P1 · Fixed）
+- **根因**：`mcp-server.ts` 的 `validate_workflow` 未传入 `tenantId`；`get_agent_memory` 类型白名单遗漏 P53.4 新增的 `rule`。
+- **修复**：透传 `tenantId` 至 `validateWorkflowDefinition` 并在 `get_agent_memory` 放行 `kind='rule'`。
+- **验证**：`tests/unit/bug-hardening-131-134.test.ts`。
 
 ---
 

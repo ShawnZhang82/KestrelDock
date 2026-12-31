@@ -502,9 +502,16 @@ export class ArtifactStore {
 
     // Support top-level well-known run files (`worker.log`, `events.jsonl`, `result.json`, `request.json`)
     // as well as named files inside `artifacts/`.
+    if (!artifactName || artifactName.includes('\0') || artifactName.includes('\\')) {
+      throw new Error(`Invalid artifact name: ${artifactName}`);
+    }
     const safeBase = path.basename(artifactName);
+    if (!safeBase || safeBase !== artifactName || safeBase === '.' || safeBase === '..') {
+      throw new Error(`Artifact path escapes run directory: ${artifactName}`);
+    }
     const topLevelFiles = new Set(['worker.log', 'events.jsonl', 'result.json', 'request.json']);
-    if (topLevelFiles.has(safeBase) && artifactName === safeBase) {
+    const isTopLevel = topLevelFiles.has(safeBase);
+    if (isTopLevel) {
       targetPath = path.resolve(runDir, safeBase);
       if (safeBase.endsWith('.json')) mimeType = 'application/json';
     } else {
@@ -514,6 +521,18 @@ export class ArtifactStore {
     if (!targetPath.startsWith(runDir + path.sep)) {
       throw new Error(`Artifact path escapes run directory: ${artifactName}`);
     }
+
+    // BUG-130: Refuse symlinks and verify resolved realpath stays strictly inside runDir (or runDir/artifacts).
+    const lstat = await fsp.lstat(targetPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      throw new Error(`Artifact is not a regular file: ${artifactName}`);
+    }
+    const expectedParentReal = await fsp.realpath(isTopLevel ? runDir : path.resolve(runDir, 'artifacts'));
+    const realTargetPath = await fsp.realpath(targetPath);
+    if (!realTargetPath.startsWith(expectedParentReal + path.sep)) {
+      throw new Error(`Artifact path escapes run directory: ${artifactName}`);
+    }
+    targetPath = realTargetPath;
 
     // Recover the original artifact MIME type when available. Older runs may have
     // been written before writeArtifact() started redacting their text payloads.

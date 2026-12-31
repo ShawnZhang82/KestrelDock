@@ -1681,12 +1681,14 @@ export class AgentTeamService {
       .map((m) => enrichChatMessageWithFiles(this.deps.stateStore, m));
   }
 
-  public async reconcilePendingChatMessages(threadId?: string): Promise<number> {
+  public async reconcilePendingChatMessages(threadId?: string, tenantId?: string): Promise<number> {
     if (this.reconcilingPending) return 0;
     this.reconcilingPending = true;
     let updated = 0;
     try {
-      const pending = this.deps.stateStore.listPendingCompletionChatMessages(100, threadId);
+      const pending = this.deps.stateStore
+        .listPendingCompletionChatMessages(100, threadId)
+        .filter((msg) => tenantId === undefined || (msg.tenantId ?? null) === tenantId);
       for (const msg of pending) {
         const taskRunId = typeof msg.metadata?.['taskRunId'] === 'string' ? String(msg.metadata['taskRunId']) : '';
         if (!taskRunId) continue;
@@ -1697,11 +1699,15 @@ export class AgentTeamService {
         if (!view) {
           const local = this.deps.stateStore.getTask?.(taskRunId);
           if (local) {
+            let parsedResult: unknown = null;
+            if (local.resultJson) {
+              try { parsedResult = JSON.parse(local.resultJson); } catch { parsedResult = null; }
+            }
             view = {
               run_id: local.runId,
               status: local.status,
               summary: local.summary,
-              result: local.resultJson ? JSON.parse(local.resultJson) : null,
+              result: parsedResult,
               error: local.errorMessage ? { code: local.errorCode ?? 'error', message: local.errorMessage } : undefined,
             } as unknown as ScheduledTaskView;
           }

@@ -14,6 +14,7 @@ import {
   readJsonBody,
   safeDecodePathSegment,
   sendJson,
+  streamFileToResponse,
   type WebRouteContext,
 } from '../http.js';
 
@@ -469,11 +470,12 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         res.end();
         return true;
       }
-      const data = fs.readFileSync(resolved.absPath);
-      res.writeHead(200, { ...headers, 'Content-Length': String(data.byteLength) });
-      res.end(data);
+      res.writeHead(200, { ...headers, 'Content-Length': String(stat.size) });
+      await streamFileToResponse(resolved.absPath, res);
     } catch {
-      sendJson(res, 404, { error: { code: 'not_found', message: 'Artifact file not found' } });
+      if (!res.headersSent) {
+        sendJson(res, 404, { error: { code: 'not_found', message: 'Artifact file not found' } });
+      }
     }
     return true;
   }
@@ -850,7 +852,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   if (chatThreadMatch?.[1]) {
     const threadId = safeDecodePathSegment(chatThreadMatch[1]);
     if (method === 'GET') {
-      try { await dispatcher.agentTeams.reconcilePendingChatMessages(threadId); } catch { /* best-effort */ }
+      try { await dispatcher.agentTeams.reconcilePendingChatMessages(threadId, tenantId); } catch { /* best-effort */ }
       const limit = normalizeLimit(url.searchParams.get('limit') ?? 200, 200, 1000);
       const beforeRaw = url.searchParams.get('before_id');
       const beforeId = beforeRaw !== null && Number.isFinite(Number(beforeRaw)) && Number(beforeRaw) > 0 ? Number(beforeRaw) : undefined;

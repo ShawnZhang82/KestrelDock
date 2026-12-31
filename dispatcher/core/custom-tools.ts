@@ -339,18 +339,59 @@ export class CustomToolRegistry {
     return cleaned;
   }
 
+  /**
+   * BUG-133: Resolve a custom tool's entry script strictly inside its tool directory,
+   * rejecting path traversal, absolute paths, and symlink escapes.
+   */
+  private resolveSafeToolScriptPath(dir: string, rawEntry: unknown): string {
+    if (typeof rawEntry !== 'string' || !rawEntry.trim()) {
+      throw new PolicyViolationError('invalid_tool_entry', 'Custom tool manifest entry must be a non-empty filename');
+    }
+    const entry = rawEntry.trim();
+    const base = path.basename(entry);
+    if (!base || base !== entry || base === '.' || base === '..' || entry.includes('\\') || entry.includes('\0')) {
+      throw new PolicyViolationError('invalid_tool_entry', `Custom tool entry escapes tool directory: '${entry}'`);
+    }
+    const dirLstat = fs.lstatSync(dir);
+    if (dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) {
+      throw new PolicyViolationError('invalid_tool_entry', 'Custom tool directory must be a regular directory');
+    }
+    const realRoot = fs.realpathSync(this.toolsDir);
+    const realDir = fs.realpathSync(dir);
+    if (!realDir.startsWith(realRoot + path.sep)) {
+      throw new PolicyViolationError('invalid_tool_entry', 'Custom tool directory escapes tools root');
+    }
+    const candidate = path.resolve(realDir, base);
+    if (fs.existsSync(candidate)) {
+      const st = fs.lstatSync(candidate);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new PolicyViolationError('invalid_tool_entry', `Custom tool entry '${base}' must be a regular file`);
+      }
+      const realScript = fs.realpathSync(candidate);
+      if (path.dirname(realScript) !== realDir) {
+        throw new PolicyViolationError('invalid_tool_entry', `Custom tool entry '${base}' escapes tool directory`);
+      }
+      return realScript;
+    }
+    return candidate;
+  }
+
   public listTools(): CustomToolSummary[] {
     if (!fs.existsSync(this.toolsDir)) return [];
     const entries = fs.readdirSync(this.toolsDir, { withFileTypes: true });
     const out: CustomToolSummary[] = [];
     for (const ent of entries) {
-      if (!ent.isDirectory()) continue;
-      const manifestPath = path.join(this.toolsDir, ent.name, 'tool.yaml');
+      if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
+      const dir = path.join(this.toolsDir, ent.name);
+      const manifestPath = path.join(dir, 'tool.yaml');
       if (!fs.existsSync(manifestPath)) continue;
       try {
+        const mStat = fs.lstatSync(manifestPath);
+        if (mStat.isSymbolicLink() || !mStat.isFile()) continue;
         const raw = parseYaml(fs.readFileSync(manifestPath, 'utf8')) as Partial<CustomToolManifest>;
         if (!raw || typeof raw.name !== 'string' || typeof raw.runtime !== 'string') continue;
         const entry = typeof raw.entry === 'string' ? raw.entry : entryFileForRuntime(raw.runtime as CustomToolRuntime);
+        const safeScriptPath = this.resolveSafeToolScriptPath(dir, entry);
         out.push({
           name: raw.name,
           description: typeof raw.description === 'string' ? raw.description : '',
@@ -359,10 +400,10 @@ export class CustomToolRegistry {
           ...(raw.input_schema ? { input_schema: raw.input_schema } : {}),
           created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
           updated_at: typeof raw.updated_at === 'string' ? raw.updated_at : '',
-          script_path: path.join(this.toolsDir, ent.name, entry),
+          script_path: safeScriptPath,
         });
       } catch {
-        // skip malformed manifest
+        // skip malformed or unsafe manifest
       }
     }
     return out.sort((a, b) => a.name.localeCompare(b.name));
@@ -373,8 +414,12 @@ export class CustomToolRegistry {
     const dir = path.join(this.toolsDir, clean);
     const manifestPath = path.join(dir, 'tool.yaml');
     if (!fs.existsSync(manifestPath)) return null;
+    const mStat = fs.lstatSync(manifestPath);
+    if (mStat.isSymbolicLink() || !mStat.isFile()) {
+      throw new PolicyViolationError('invalid_tool_entry', `Custom tool manifest '${clean}/tool.yaml' must be a regular file`);
+    }
     const raw = parseYaml(fs.readFileSync(manifestPath, 'utf8')) as CustomToolManifest;
-    const scriptPath = path.join(dir, raw.entry);
+    const scriptPath = this.resolveSafeToolScriptPath(dir, raw.entry);
     const code = fs.existsSync(scriptPath) ? fs.readFileSync(scriptPath, 'utf8') : '';
     return {
       name: raw.name,
@@ -424,14 +469,23 @@ export class CustomToolRegistry {
     const entry = entryFileForRuntime(params.runtime);
     const scriptPath = path.join(dir, entry);
     await fsp.mkdir(dir, { recursive: true });
-    await fsp.writeFile(scriptPath, params.code, { encoding: 'utf8', mode: 0o700 });
-
-    const check = await syntaxCheckCustomTool(params.runtime, scriptPath);
-    if (!check.ok) {
-      if (!existed) {
-        await fsp.rm(dir, { recursive: true, force: true });
+    // BUG-133: Stage and syntax-check in a temp file first so invalid code never overwrites an existing working tool.
+    const ext = path.extname(entry);
+    const tmpScriptPath = path.join(dir, `.stage-${process.pid}-${Date.now()}${ext}`);
+    await fsp.writeFile(tmpScriptPath, params.code, { encoding: 'utf8', mode: 0o700 });
+    try {
+      const check = await syntaxCheckCustomTool(params.runtime, tmpScriptPath);
+      if (!check.ok) {
+        await fsp.unlink(tmpScriptPath).catch(() => {});
+        if (!existed) {
+          await fsp.rm(dir, { recursive: true, force: true });
+        }
+        throw new Error(`Syntax check failed for ${params.runtime} tool '${clean}': ${check.error}`);
       }
-      throw new Error(`Syntax check failed for ${params.runtime} tool '${clean}': ${check.error}`);
+      await fsp.rename(tmpScriptPath, scriptPath);
+    } catch (err) {
+      await fsp.unlink(tmpScriptPath).catch(() => {});
+      throw err;
     }
 
     const now = new Date().toISOString();

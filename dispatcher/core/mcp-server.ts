@@ -1767,6 +1767,7 @@ export function createKestrelDockMcpServer(
           return versions.length ? jsonText({ versions }) : errorResult('not_found', 'Agent not found');
         }
         case 'upsert_agent': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Agent mutation is blocked on read-only endpoints');
           const id = typeof args['id'] === 'string' ? args['id'].trim() : '';
           const role = typeof args['role'] === 'string' ? args['role'].trim() : '';
           if (!id || !role) return errorResult('invalid_request', 'Missing id or role');
@@ -1782,6 +1783,7 @@ export function createKestrelDockMcpServer(
         }
 
         case 'register_agent_version': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Agent version registration is blocked on read-only endpoints');
           const agentId = typeof args['agent_id'] === 'string' ? args['agent_id'] : '';
           if (!agentId) return errorResult('invalid_request', 'Missing agent_id');
           try {
@@ -1801,6 +1803,7 @@ export function createKestrelDockMcpServer(
           }
         }
         case 'activate_agent_version': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Agent version activation is blocked on read-only endpoints');
           const agentId = typeof args['agent_id'] === 'string' ? args['agent_id'] : '';
           const version = typeof args['version'] === 'string' ? args['version'] : '';
           const reason = typeof args['reason'] === 'string' ? args['reason'] : '';
@@ -1811,6 +1814,7 @@ export function createKestrelDockMcpServer(
           }
         }
         case 'rollback_agent_version': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Agent version rollback is blocked on read-only endpoints');
           const agentId = typeof args['agent_id'] === 'string' ? args['agent_id'] : '';
           const version = typeof args['version'] === 'string' ? args['version'] : '';
           const reason = typeof args['reason'] === 'string' ? args['reason'] : '';
@@ -1821,6 +1825,7 @@ export function createKestrelDockMcpServer(
           }
         }
         case 'set_agent_rollout_policy': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Agent rollout policy changes are blocked on read-only endpoints');
           const agentId = typeof args['agent_id'] === 'string' ? args['agent_id'] : '';
           try {
             return jsonText({ policy: dispatcher.setAgentRolloutPolicy(agentId, args['policy'], 'mcp_client') });
@@ -1829,6 +1834,7 @@ export function createKestrelDockMcpServer(
           }
         }
         case 'deprecate_agent_version': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Agent version deprecation is blocked on read-only endpoints');
           const agentId = typeof args['agent_id'] === 'string' ? args['agent_id'] : '';
           const version = typeof args['version'] === 'string' ? args['version'] : '';
           const note = typeof args['note'] === 'string' ? args['note'] : '';
@@ -1862,6 +1868,7 @@ export function createKestrelDockMcpServer(
         }
 
         case 'create_agent_workflow': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Creating agent workflows is blocked on read-only endpoints');
           if (!args['spec'] || typeof args['spec'] !== 'object' || Array.isArray(args['spec'])) {
             return errorResult('invalid_request', 'create_agent_workflow requires a spec object');
           }
@@ -1891,6 +1898,7 @@ export function createKestrelDockMcpServer(
         }
 
         case 'resume_agent_workflow': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Resuming agent workflows is blocked on read-only endpoints');
           const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
           try {
             const workflow = workflowId ? dispatcher.resumeAgentWorkflow(workflowId, getMcpTenantFilter(options.auditContext)) : null;
@@ -1901,6 +1909,7 @@ export function createKestrelDockMcpServer(
         }
 
         case 'cancel_agent_workflow': {
+          if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Cancelling agent workflows is blocked on read-only endpoints');
           const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
           const workflow = workflowId ? await dispatcher.cancelAgentWorkflow(workflowId, getMcpTenantFilter(options.auditContext)) : null;
           return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
@@ -1920,8 +1929,10 @@ export function createKestrelDockMcpServer(
         }
 
         case 'validate_workflow': {
+          const tenantId = getMcpTenantFilter(options.auditContext);
           const result = await dispatcher.validateWorkflowDefinition(args['definition'], {
             resolvePlacement: args['resolve_placement'] === true,
+            ...(tenantId !== undefined ? { tenantId } : {}),
           });
           return jsonText(result);
         }
@@ -1936,9 +1947,14 @@ export function createKestrelDockMcpServer(
           const tenantId = getMcpTenantFilter(options.auditContext);
           const actor = options.auditContext?.initiatorId ?? 'mcp_client';
           if (action === 'list_versions') {
+            const versions = dispatcher.listWorkflowVersions(workflowId, tenantId);
+            // BUG-132: Do not expose workflow catalog audit events when the caller owns no versions of workflowId.
+            if (versions.length === 0 && tenantId !== undefined) {
+              return errorResult('not_found', `Workflow not found: ${workflowId}`);
+            }
             return jsonText({
-              versions: dispatcher.listWorkflowVersions(workflowId, tenantId),
-              events: dispatcher.getWorkflowCatalogEvents(workflowId, 100, 0),
+              versions,
+              events: versions.length > 0 ? dispatcher.getWorkflowCatalogEvents(workflowId, 100, 0) : [],
             });
           }
           if (action === 'create_draft') {
@@ -2170,6 +2186,9 @@ export function createKestrelDockMcpServer(
 
         case 'manage_schedule': {
           const action = typeof args['action'] === 'string' ? args['action'] : '';
+          if (options.readOnly && action !== 'runs') {
+            return errorResult('readonly_endpoint_violation', `Schedule action '${action}' is blocked on read-only endpoints`);
+          }
           const scheduleId = typeof args['schedule_id'] === 'string' ? args['schedule_id'].trim() : '';
           const tenantId = getMcpTenantFilter(options.auditContext);
           try {
@@ -2272,6 +2291,9 @@ export function createKestrelDockMcpServer(
         }
 
         case 'trigger_schedule': {
+          if (options.readOnly) {
+            return errorResult('readonly_endpoint_violation', 'Triggering schedules is blocked on read-only endpoints');
+          }
           const scheduleId = typeof args['schedule_id'] === 'string' ? args['schedule_id'].trim() : '';
           if (!scheduleId) return errorResult('invalid_request', 'schedule_id is required');
           const tenantId = getMcpTenantFilter(options.auditContext);
@@ -2304,7 +2326,7 @@ export function createKestrelDockMcpServer(
             return jsonText({ entry });
           }
           const entries = dispatcher.listAgentMemoryEntries(namespace, {
-            ...(args['kind'] === 'cursor' || args['kind'] === 'episodic' || args['kind'] === 'semantic'
+            ...(args['kind'] === 'cursor' || args['kind'] === 'episodic' || args['kind'] === 'semantic' || args['kind'] === 'rule'
               ? { kind: args['kind'] }
               : {}),
             tenantId,
@@ -2314,6 +2336,9 @@ export function createKestrelDockMcpServer(
         }
 
         case 'put_agent_memory': {
+          if (options.readOnly) {
+            return errorResult('readonly_endpoint_violation', 'Agent memory mutations are blocked on read-only endpoints');
+          }
           const tenantId = getMcpTenantFilter(options.auditContext);
           const namespace = typeof args['namespace'] === 'string' ? args['namespace'].trim() : '';
           const key = typeof args['key'] === 'string' ? args['key'].trim() : '';
@@ -3429,10 +3454,14 @@ export function createKestrelDockMcpServer(
         }
 
         case 'list_tasks': {
+          const tenantFilter = isPrivilegedArtifactPrincipal(options.auditContext)
+            ? undefined
+            : getMcpTenantFilter(options.auditContext);
           const tasks = dispatcher.listTasks({
             batchId: typeof args['batch_id'] === 'string' ? args['batch_id'] : undefined,
             role: typeof args['role'] === 'string' ? args['role'] : undefined,
             status: typeof args['status'] === 'string' ? (args['status'] as TaskStatus) : undefined,
+            ...(tenantFilter !== undefined ? { tenantId: tenantFilter } : {}),
             limit: typeof args['limit'] === 'number' ? args['limit'] : undefined,
           }).filter((task) => {
             if (isPrivilegedArtifactPrincipal(options.auditContext)) return true;
@@ -3442,6 +3471,9 @@ export function createKestrelDockMcpServer(
         }
 
         case 'cancel_task': {
+          if (options.readOnly) {
+            return errorResult('readonly_endpoint_violation', 'Cancelling tasks is blocked on read-only endpoints');
+          }
           const runId = typeof args['run_id'] === 'string' ? args['run_id'] : '';
           if (!runId) return errorResult('invalid_request', 'Missing run_id');
           const task = await dispatcher.getTaskAsync(runId, options.auditContext);
@@ -3482,8 +3514,15 @@ export function createKestrelDockMcpServer(
           const verification = federated
             ? await dispatcher.nodeFederation.callRemoteMcpTool<ReturnType<RunAssetRegistry['verify']>>(
               nodeId, 'assets_verify', { run_id: targetRunId, kind: 'artifact', limit: 1000, offset: 0 },
+              { auditContext: options.auditContext },
             )
-            : new RunAssetRegistry(dispatcher.stateStore).verify({ runId: targetRunId, kind: 'artifact', limit: 1000, offset: 0 });
+            : new RunAssetRegistry(dispatcher.stateStore).verify({
+              runId: targetRunId,
+              tenantId: getMcpTenantFilter(options.auditContext),
+              kind: 'artifact',
+              limit: 1000,
+              offset: 0,
+            });
           const verified = verification.items.find((item) => item.assetId === asset.assetId);
           if (!verified || (verified.state !== 'match' && verified.state !== 'hashed') || !verified.actualSha256) {
             return errorResult('artifact_integrity_failed', 'The registered artifact could not pass SHA-256 verification.');
