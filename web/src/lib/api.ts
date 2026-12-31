@@ -2303,6 +2303,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }, 10000),
+  steerGroupTurn: (threadId: string, instruction: string) =>
+    apiJson<{ ok: boolean; queuedCount: number; turnId: string }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/group/steer`,
+      { method: 'POST', body: JSON.stringify({ instruction }) },
+      10000,
+    ),
 
   sendChatMessage: (payload: {
     thread_id?: string;

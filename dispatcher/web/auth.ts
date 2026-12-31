@@ -190,6 +190,12 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   if (/^\/api\/agent-memory\/[^/]+$/.test(pathname)) {
     return ['GET', 'HEAD', 'DELETE'].includes(method.toUpperCase());
   }
+  if (/^\/api\/agent-memory\/[^/]+\/search$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-memory\/[^/]+\/rules$/.test(pathname) || /^\/api\/agent-memory\/[^/]+\/rules\/[^/]+\/confirm$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
   if (/^\/api\/agent-memory\/[^/]+\/[^/]+$/.test(pathname)) {
     return ['GET', 'HEAD', 'PUT', 'DELETE'].includes(method.toUpperCase());
   }
@@ -236,6 +242,9 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   }
   if (/^\/api\/agent-chat\/threads\/[^/]+\/group$/.test(pathname)) {
     return ['GET', 'HEAD', 'PUT'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/agent-chat\/threads\/[^/]+\/group\/steer$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
   }
   if (/^\/api\/agent-chat\/threads\/[^/]+\/artifact-file$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());

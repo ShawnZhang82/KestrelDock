@@ -2229,6 +2229,103 @@ export class KestrelDockRemoteServer {
         return;
       }
 
+      // P54.1: Authenticated peer SSE task event stream for low-latency Hub relay (replaces blind polling).
+      const fedTaskStreamMatch = /^\/federation\/tasks\/([^/]+)\/stream$/.exec(pathname);
+      if (fedTaskStreamMatch?.[1] && method === 'GET') {
+        const auth = this.authenticate(req);
+        if (!auth.ok) {
+          this.sendAuthChallenge(req, res);
+          return;
+        }
+        if (this.checkFederationLoop(req, res)) return;
+        const runId = decodeURIComponent(fedTaskStreamMatch[1]);
+        const taskView = this.dispatcher.getTask(runId);
+        if (!taskView) {
+          sendJson(res, 404, { error: 'task_not_found' });
+          return;
+        }
+        const taskTenantId = taskView.audit_context?.tenantId ?? null;
+        if (!auth.platformOperator && (!auth.tenantId || taskTenantId !== auth.tenantId)) {
+          sendJson(res, 404, { error: 'task_not_found' });
+          return;
+        }
+        const q = new URL(req.url || '/', 'http://127.0.0.1').searchParams;
+        const afterParam = Number.parseInt(q.get('after_id') || '0', 10);
+        let lastEventId = Number.isFinite(afterParam) && afterParam > 0 ? afterParam : 0;
+        let lastStatus = taskView.status;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        const writeSse = (event: string, data: unknown) => {
+          if (res.writableEnded || res.destroyed) return;
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+        const TERMINAL = new Set(['succeeded', 'failed', 'cancelled', 'timed_out']);
+        writeSse('snapshot', {
+          run_id: taskView.run_id,
+          status: taskView.status,
+          summary: taskView.summary ?? null,
+        });
+        const initialEvents = this.dispatcher.stateStore.getEvents(runId, 200, lastEventId);
+        for (const ev of initialEvents) {
+          lastEventId = Math.max(lastEventId, ev.id);
+          writeSse('task_event', ev);
+        }
+        if (TERMINAL.has(taskView.status)) {
+          writeSse('done', { run_id: taskView.run_id, status: taskView.status, summary: taskView.summary ?? null });
+          res.end();
+          return;
+        }
+        let closed = false;
+        let timer: ReturnType<typeof setInterval> | null = null;
+        const cleanup = () => {
+          closed = true;
+          if (timer) {
+            clearInterval(timer);
+            timer = null;
+          }
+        };
+        req.once('close', cleanup);
+        res.once('close', cleanup);
+        timer = setInterval(() => {
+          if (closed || res.writableEnded || res.destroyed) {
+            cleanup();
+            return;
+          }
+          try {
+            const freshEvents = this.dispatcher.stateStore.getEvents(runId, 200, lastEventId);
+            for (const ev of freshEvents) {
+              lastEventId = Math.max(lastEventId, ev.id);
+              writeSse('task_event', ev);
+            }
+            const cur = this.dispatcher.getTask(runId);
+            if (!cur) {
+              cleanup();
+              writeSse('done', { run_id: runId, status: 'failed' });
+              res.end();
+              return;
+            }
+            if (cur.status !== lastStatus) {
+              lastStatus = cur.status;
+              writeSse('status', { run_id: cur.run_id, status: cur.status, summary: cur.summary ?? null });
+            }
+            if (TERMINAL.has(cur.status)) {
+              cleanup();
+              writeSse('done', { run_id: cur.run_id, status: cur.status, summary: cur.summary ?? null });
+              res.end();
+            }
+          } catch {
+            cleanup();
+            if (!res.writableEnded) res.end();
+          }
+        }, 400);
+        timer.unref?.();
+        return;
+      }
+
       // 8. Authenticated Streamable HTTP MCP Endpoints (`/mcp` and hard read-only `/mcp/ro`)
       // P50.2: Authenticated Agent capability directory endpoint with optional if_digest ETag short-circuit.
       if (pathname === '/federation/agent-directory' && method === 'GET') {
@@ -2311,7 +2408,20 @@ export class KestrelDockRemoteServer {
             sendJson(res, 413, { error: 'file_too_large' });
             return;
           }
-          const headers = { ...getWorkspaceFileResponseHeaders(name, inline), 'Content-Length': String(stat.size) };
+          const sha256 = await hashFileInChunks(targetReal);
+          const etag = `"sha256-${sha256}"`;
+          const ifNoneMatch = typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'].trim() : '';
+          const headers = {
+            ...getWorkspaceFileResponseHeaders(name, inline),
+            'Content-Length': String(stat.size),
+            ETag: etag,
+            'X-KestrelDock-Sha256': sha256,
+          };
+          if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === sha256)) {
+            res.writeHead(304, { ETag: etag, 'X-KestrelDock-Sha256': sha256 });
+            res.end();
+            return;
+          }
           res.writeHead(200, headers);
           if (statOnly) {
             res.end();
@@ -2341,7 +2451,20 @@ export class KestrelDockRemoteServer {
           sendJson(res, 413, { error: 'file_too_large' });
           return;
         }
-        const headers = { ...getWorkspaceFileResponseHeaders(path.basename(resolved.relPath), inline), 'Content-Length': String(stat.size) };
+        const sha256 = await hashFileInChunks(resolved.absPath);
+        const etag = `"sha256-${sha256}"`;
+        const ifNoneMatch = typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'].trim() : '';
+        const headers = {
+          ...getWorkspaceFileResponseHeaders(path.basename(resolved.relPath), inline),
+          'Content-Length': String(stat.size),
+          ETag: etag,
+          'X-KestrelDock-Sha256': sha256,
+        };
+        if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === sha256)) {
+          res.writeHead(304, { ETag: etag, 'X-KestrelDock-Sha256': sha256 });
+          res.end();
+          return;
+        }
         res.writeHead(200, headers);
         if (statOnly) {
           res.end();
@@ -2483,13 +2606,18 @@ export class KestrelDockRemoteServer {
         if (this.checkFederationLoop(req, res)) return;
 
         const isReadOnly = pathname === '/mcp/ro' || auth.readOnly;
+        const incomingViaRaw = typeof req.headers['x-kestreldock-via'] === 'string' ? req.headers['x-kestreldock-via'] : '';
+        const incomingViaList = incomingViaRaw.split(',').map((s) => s.trim()).filter(Boolean);
+        const immediateViaNode = incomingViaList.length > 0 ? incomingViaList[incomingViaList.length - 1] : '';
+        const incomingHopRaw = typeof req.headers['x-kestreldock-hop'] === 'string' ? Number.parseInt(req.headers['x-kestreldock-hop'], 10) : 0;
+        const incomingHop = Number.isFinite(incomingHopRaw) && incomingHopRaw > 0 ? incomingHopRaw : 0;
+
         let delegatedPrincipal: ReturnType<typeof verifyFederationPrincipalAssertion> | null = null;
         const principalAssertion = req.headers['x-kestreldock-principal-assertion'];
         if (auth.clientId === 'master' && typeof principalAssertion === 'string') {
           try {
             const verified = verifyFederationPrincipalAssertion(principalAssertion, extractBearer(req));
-            const viaNode = req.headers['x-kestreldock-via'];
-            if (typeof viaNode === 'string' && viaNode === verified.origin_node_id) {
+            if (immediateViaNode && immediateViaNode === verified.origin_node_id) {
               delegatedPrincipal = verified;
             }
           } catch {
@@ -2522,9 +2650,8 @@ export class KestrelDockRemoteServer {
               extractBearer(req),
               { toolName: String(params['name']), arguments: params['arguments'] ?? {} },
             );
-            const viaNode = req.headers['x-kestreldock-via'];
             const authenticatedTenantId = delegatedPrincipal.tenant_id;
-            if (typeof viaNode !== 'string' || verified.origin_node_id !== viaNode
+            if (!immediateViaNode || verified.origin_node_id !== immediateViaNode
               || verified.principal_id !== 'node:' + verified.origin_node_id
               || verified.tenant_id !== authenticatedTenantId) {
               throw new Error('Federation capability envelope principal mismatch.');
@@ -2568,6 +2695,8 @@ export class KestrelDockRemoteServer {
             // gateway authenticates the client from its bearer token and never grants
             // authority based on caller-supplied trace, workflow, parent or Agent IDs.
             trustedOriginNodeId: delegatedPrincipal?.origin_node_id ?? null,
+            ...(incomingViaList.length > 0 ? { federationVia: incomingViaList } : {}),
+            ...(incomingHop > 0 ? { federationHop: incomingHop } : {}),
             ...(typeof traceId === 'string' ? { traceId } : {}),
             ...(typeof correlationId === 'string' ? { correlationId } : {}),
             ...(typeof parentRunId === 'string' ? { parentRunId } : {}),

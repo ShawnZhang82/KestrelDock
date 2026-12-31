@@ -238,6 +238,18 @@ interface PlannedRemoteDispatchItem {
   activeProject: ProjectRecord | null;
   auditContext: TaskAuditContext;
   inheritedCapabilityRequirements?: NodeCapabilityRequirementSetV1;
+  /** P54.3: Opt-in read-only / idempotent failover metadata when routed via auto/opportunistic placement. */
+  failover?: {
+    canFailover: boolean;
+    role: RoleDefinition;
+    rawRecord: Record<string, unknown>;
+    dispatchOpts: DispatchRuntimeOptions;
+    workerPreference?: RoleWorkerRoutePreference;
+    requiredAvailableBytes: number | null;
+    resourceRequirements: Parameters<NodeFederationManager['selectBestNodeForRole']>[0]['resourceRequirements'];
+    selectedRouteAgent?: import('../agent-registry.js').AgentRegistryEntry | null;
+    localStats: Parameters<NodeFederationManager['selectBestNodeForRole']>[0]['localStats'];
+  };
 }
 
 interface PlannedLocalDispatchItem {
@@ -1027,21 +1039,65 @@ export class TaskExecutionEngine {
   private async dispatchRemotePlannedItem(
     plan: PlannedRemoteDispatchItem,
   ): Promise<TaskSummaryView> {
-    const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
-      plan.targetNodeId,
-      'dispatch_task',
-      { ...plan.remotePayload, verbose: true },
-      {
-        auditContext: plan.auditContext,
-        inheritedCapabilityRequirements: plan.inheritedCapabilityRequirements,
-      },
-    );
-    return this.decorateRemoteTaskView(
-      plan.targetNodeId,
-      remoteView,
-      plan.agentRouting,
-      plan.activeProject,
-    );
+    try {
+      const remoteView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
+        plan.targetNodeId,
+        'dispatch_task',
+        { ...plan.remotePayload, verbose: true },
+        {
+          auditContext: plan.auditContext,
+          inheritedCapabilityRequirements: plan.inheritedCapabilityRequirements,
+        },
+      );
+      return this.decorateRemoteTaskView(
+        plan.targetNodeId,
+        remoteView,
+        plan.agentRouting,
+        plan.activeProject,
+      );
+    } catch (err) {
+      // P54.3: Fail over read-only/idempotent auto-routed tasks on transient transport/node errors.
+      // Policy violations and mutating non-idempotent tasks NEVER silently fail over.
+      const fo = plan.failover;
+      if (!fo?.canFailover || err instanceof PolicyViolationError) {
+        throw err;
+      }
+      const fallback = await this.nodeFederation.selectBestNodeForRole({
+        role: fo.role,
+        workerPreference: fo.workerPreference,
+        requiredAvailableBytes: fo.requiredAvailableBytes,
+        resourceRequirements: fo.resourceRequirements,
+        localStats: fo.localStats,
+        excludeNodeIds: [plan.targetNodeId],
+      });
+      if (!fallback.target || fallback.target === 'local') {
+        throw err;
+      }
+      const { remotePayload: backupPayload } = this.prepareRemoteDispatch(
+        fallback.target,
+        fo.rawRecord,
+        fo.role,
+        fo.dispatchOpts,
+        fallback.selectedWorker,
+        fo.selectedRouteAgent ?? undefined,
+        plan.auditContext,
+      );
+      const backupView = await this.nodeFederation.callRemoteMcpTool<TaskSummaryView>(
+        fallback.target,
+        'dispatch_task',
+        { ...backupPayload, verbose: true },
+        {
+          auditContext: plan.auditContext,
+          inheritedCapabilityRequirements: plan.inheritedCapabilityRequirements,
+        },
+      );
+      return this.decorateRemoteTaskView(
+        fallback.target,
+        backupView,
+        plan.agentRouting,
+        plan.activeProject,
+      );
+    }
   }
 
   public async dispatchTask(
@@ -1451,6 +1507,28 @@ export class TaskExecutionEngine {
             activeProject,
             auditContext,
             inheritedCapabilityRequirements: dispatchOpts.inheritedCapabilityRequirements,
+            failover: {
+              canFailover: role.write_access === 'none' || role.idempotent === true,
+              role,
+              rawRecord,
+              dispatchOpts,
+              workerPreference,
+              requiredAvailableBytes,
+              resourceRequirements,
+              selectedRouteAgent,
+              localStats: {
+                pressureLevel: stats.pressureLevel,
+                activeModelWorkers: stats.activeModel,
+                effectiveModelLimit: stats.effectiveModelLimit,
+                activeToolWorkers: stats.activeTool,
+                maxToolWorkers: stats.activeToolLimit,
+                queuedJobs: stats.queuedTotal,
+                backendsOk,
+                storageCapacity: localStorageCapacity,
+                resourceProfile: localResourceProfile,
+                workerHealth: localWorkerHealth,
+              },
+            },
           };
         }
       }

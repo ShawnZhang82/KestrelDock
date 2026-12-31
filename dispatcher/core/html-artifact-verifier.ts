@@ -12,6 +12,8 @@ export interface HtmlArtifactVerification {
   motionDetected?: boolean;
   runningAnimations?: number;
   canvasChanged?: boolean;
+  blankPage?: boolean;
+  horizontalOverflow?: boolean;
   blockedRequests?: number;
   pageErrors?: string[];
   details?: string;
@@ -301,7 +303,16 @@ export async function verifyHtmlArtifactInBrowser(
       const els = Array.from(document.querySelectorAll('svg *, [style], div, section, main, span')).slice(0, 500);
       const tr0 = els.map(el => { const cs = getComputedStyle(el); return cs.transform + '|' + el.getBoundingClientRect().x.toFixed(1) + '|' + el.getBoundingClientRect().y.toFixed(1); }).join(';');
       window.__kdkBase = { c0, tr0 };
-      return { hasCanvasOrSvg: canvases.length > 0 || !!document.querySelector('svg'), textLen: (document.body?.innerText || '').trim().length };
+      const visualEls = Array.from(document.querySelectorAll('canvas, svg, img, video'));
+      const hasVisibleVisual = visualEls.some(el => { const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1; });
+      const textLen = (document.body?.innerText || '').trim().length;
+      const horizontalOverflow = (document.documentElement?.scrollWidth || 0) > (window.innerWidth || 1280) + 16;
+      return {
+        hasCanvasOrSvg: canvases.length > 0 || !!document.querySelector('svg'),
+        textLen,
+        blankPage: textLen === 0 && !hasVisibleVisual,
+        horizontalOverflow,
+      };
     })()`);
 
     await new Promise((r) => setTimeout(r, 650));
@@ -320,12 +331,14 @@ export async function verifyHtmlArtifactInBrowser(
     const pageErrors = Array.from(new Set([...client.exceptions, ...((snap['pageErrors'] as string[]) || [])])).slice(0, 6);
     const hasCanvasOrSvg = Boolean(base['hasCanvasOrSvg']);
     const textLen = Number(base['textLen'] || 0);
+    const blankPage = Boolean(base['blankPage']);
+    const horizontalOverflow = Boolean(base['horizontalOverflow']);
     const canvasChanged = Boolean(snap['canvasChanged']);
     const runningAnimations = Number(snap['runningAnimations'] || 0);
     const motionDetected = canvasChanged || runningAnimations > 0 || Boolean(snap['domTransformed']);
     const ok = expectMotion
-      ? hasCanvasOrSvg && motionDetected && pageErrors.length === 0
-      : pageErrors.length === 0 && (textLen >= 10 || hasCanvasOrSvg);
+      ? hasCanvasOrSvg && motionDetected && !blankPage && pageErrors.length === 0
+      : !blankPage && pageErrors.length === 0 && (textLen >= 10 || hasCanvasOrSvg);
 
     return {
       ok,
@@ -333,9 +346,15 @@ export async function verifyHtmlArtifactInBrowser(
       motionDetected,
       runningAnimations,
       canvasChanged,
+      blankPage,
+      horizontalOverflow,
       ...(blockedRequests > 0 ? { blockedRequests } : {}),
       pageErrors,
-      ...(expectMotion && !motionDetected ? { details: '页面在观察窗口内未检测到画布变化或运行中的动画' } : {}),
+      ...(blankPage
+        ? { details: '页面渲染为空白（未检测到可见文本或有效尺寸视觉元素）' }
+        : expectMotion && !motionDetected
+          ? { details: '页面在观察窗口内未检测到画布变化或运行中的动画' }
+          : {}),
     };
   } catch (err) {
     return {

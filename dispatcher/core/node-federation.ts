@@ -14,6 +14,10 @@ import { redactSensitiveText, registerSecretForRedaction } from './secret-hygien
 import { createArtifactDownloadToken } from './artifact-download-token.js';
 import { createFederationPrincipalAssertion } from './federation-principal.js';
 import { createFederationCapabilityEnvelope } from './federation-capability-envelope.js';
+import {
+  buildFederationMultiHopHeaders,
+  NodeQualityLedger,
+} from './federation-quality-routing.js';
 import type { NodeCapabilityRequirementSetV1 } from './node-capability-requirements.js';
 import { getAuditTenantId } from './tenant-scope.js';
 import {
@@ -871,6 +875,8 @@ interface CachedProbe {
 export class NodeFederationManager {
   public readonly configPath: string;
   public readonly localNodeId: string;
+  /** P54.2: Rolling execution quality ledger + per-node cooldown circuit breaker. */
+  public readonly qualityLedger = new NodeQualityLedger();
   private readonly probeCache = new Map<string, CachedProbe>();
   private readonly inFlightProbes = new Map<string, Promise<NodeProbeResult>>();
   private readonly healthObservations = new Map<string, NodeHealthObservation>();
@@ -1244,10 +1250,22 @@ export class NodeFederationManager {
     }
   }
 
-  private resolveAuthHeaders(node: ComputeNodeConfig, hop = 1): Record<string, string> {
+  private resolveAuthHeaders(
+    node: ComputeNodeConfig,
+    hop = 1,
+    incomingVia?: ReadonlyArray<string> | string | null,
+    incomingHop?: number | null,
+  ): Record<string, string> {
+    const multiHop = incomingVia || (typeof incomingHop === 'number' && incomingHop > 0)
+      ? buildFederationMultiHopHeaders({
+          localNodeId: this.localNodeId,
+          incomingVia: incomingVia ?? null,
+          incomingHop: incomingHop ?? null,
+        })
+      : { via: this.localNodeId, hop };
     const headers: Record<string, string> = {
-      'X-KestrelDock-Via': this.localNodeId,
-      'X-KestrelDock-Hop': String(hop),
+      'X-KestrelDock-Via': multiHop.via,
+      'X-KestrelDock-Hop': String(multiHop.hop),
     };
     if (node.token) {
       const resolved = interpolateEnvString(node.token);
@@ -1512,7 +1530,8 @@ export class NodeFederationManager {
     path?: string;
     name?: string;
     inline?: boolean;
-  }): Promise<{ status: number; body: Buffer; headers: Record<string, string> }> {
+    ifNoneMatch?: string;
+  }): Promise<{ status: number; body: Buffer; headers: Record<string, string>; notModified?: boolean; sha256?: string }> {
     const MAX_BYTES = 50 * 1024 * 1024;
     const node = this.getNode(params.nodeId);
     if (!node || !node.enabled) {
@@ -1526,12 +1545,28 @@ export class NodeFederationManager {
     if (params.path !== undefined) url.searchParams.set('path', params.path);
     if (params.name !== undefined) url.searchParams.set('name', params.name);
     if (params.inline) url.searchParams.set('inline', '1');
+    const reqHeaders = this.resolveAuthHeaders(node, 1);
+    if (params.ifNoneMatch) reqHeaders['If-None-Match'] = params.ifNoneMatch;
     const response = await fetch(url, {
       method: 'GET',
-      headers: this.resolveAuthHeaders(node, 1),
+      headers: reqHeaders,
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
     });
+    if (response.status === 304) {
+      await response.body?.cancel().catch(() => {});
+      const sha256 = response.headers.get('x-kestreldock-sha256') ?? undefined;
+      return {
+        status: 304,
+        body: Buffer.alloc(0),
+        headers: {
+          ...(response.headers.get('etag') ? { etag: response.headers.get('etag')! } : {}),
+          ...(sha256 ? { 'x-kestreldock-sha256': sha256 } : {}),
+        },
+        notModified: true,
+        ...(sha256 ? { sha256 } : {}),
+      };
+    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
       throw new Error(`Remote task file unavailable (HTTP ${response.status})`);
@@ -1564,11 +1599,90 @@ export class NodeFederationManager {
     }
     const buf = Buffer.concat(chunks, totalBytes);
     const headers: Record<string, string> = {};
-    for (const k of ['content-type', 'content-disposition', 'content-security-policy', 'x-content-type-options', 'cache-control']) {
+    for (const k of ['content-type', 'content-disposition', 'content-security-policy', 'x-content-type-options', 'cache-control', 'etag', 'x-kestreldock-sha256']) {
       const v = response.headers.get(k);
       if (v) headers[k] = v;
     }
-    return { status: response.status, body: buf, headers };
+    const sha256 = headers['x-kestreldock-sha256'];
+    return { status: response.status, body: buf, headers, ...(sha256 ? { sha256 } : {}) };
+  }
+
+  /**
+   * P54.1: Subscribe to a peer's authenticated SSE task event stream (`GET /federation/tasks/:runId/stream`).
+   */
+  public async subscribeRemoteTaskStream(params: {
+    nodeId: string;
+    remoteRunId: string;
+    afterId?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    onFrame: (frame: { event: string; data: unknown }) => void;
+  }): Promise<{ completed: boolean; finalStatus?: string }> {
+    const node = this.getNode(params.nodeId);
+    if (!node || !node.enabled) {
+      throw new PolicyViolationError('node_disabled', `Federated node is unavailable or disabled: ${params.nodeId}`);
+    }
+    const base = assertSafeNodeUrl(node.url, node.allow_private_http);
+    const cleanPath = base.pathname.replace(/\/mcp(\/ro)?\/?$/, '').replace(/\/+$/, '');
+    const url = new URL(`${base.origin}${cleanPath}/federation/tasks/${encodeURIComponent(params.remoteRunId)}/stream`);
+    if (typeof params.afterId === 'number' && params.afterId > 0) {
+      url.searchParams.set('after_id', String(Math.floor(params.afterId)));
+    }
+    const timeoutSignal = AbortSignal.timeout(Math.max(2_000, params.timeoutMs ?? 60_000));
+    const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        ...this.resolveAuthHeaders(node, 1),
+        Accept: 'text/event-stream',
+      },
+      redirect: 'manual',
+      signal,
+    });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Remote task stream unavailable (HTTP ${response.status})`);
+    }
+    const decoder = new TextDecoder('utf-8');
+    const reader = response.body.getReader();
+    let buffer = '';
+    let completed = false;
+    let finalStatus: string | undefined;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        buffer += decoder.decode(value, { stream: true });
+        let sepIdx = buffer.indexOf('\n\n');
+        while (sepIdx >= 0) {
+          const rawBlock = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          let eventName = 'message';
+          const dataLines: string[] = [];
+          for (const line of rawBlock.split(/\r?\n/)) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (dataLines.length > 0) {
+            const rawData = dataLines.join('\n');
+            let parsed: unknown = rawData;
+            try { parsed = JSON.parse(rawData); } catch { /* keep raw */ }
+            params.onFrame({ event: eventName, data: parsed });
+            if (eventName === 'done') {
+              completed = true;
+              if (parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>)['status'] === 'string') {
+                finalStatus = String((parsed as Record<string, unknown>)['status']);
+              }
+            }
+          }
+          sepIdx = buffer.indexOf('\n\n');
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return { completed, ...(finalStatus ? { finalStatus } : {}) };
   }
 
   public async openRemoteArtifactStream(params: {
@@ -1894,10 +2008,13 @@ export class NodeFederationManager {
     }
 
     const endpoint = this.buildMcpEndpointUrl(node);
-    const headers = this.resolveAuthHeaders(node, 1);
-    // Correlation headers are diagnostic metadata only; the receiving node still
-    // authenticates exclusively with the Bearer token and its own policy checks.
     const auditContext = options.auditContext;
+    const headers = this.resolveAuthHeaders(
+      node,
+      1,
+      auditContext?.federationVia ?? null,
+      auditContext?.federationHop ?? null,
+    );
     if (options.inheritedCapabilityRequirements !== undefined
       && (!auditContext?.initiatorId || !node.token)) {
       throw new Error('Federated capability requirements require an authenticated delegated principal.');
@@ -1949,6 +2066,9 @@ export class NodeFederationManager {
     const timeoutMs = options.timeoutMs ?? node.timeout_seconds * 1000;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const callStartedMs = Date.now();
+    const trackQuality = toolName === 'dispatch_task';
+    const roleHint = typeof args['role'] === 'string' ? args['role'] : null;
 
     try {
       await client.connect(transport);
@@ -1985,12 +2105,23 @@ export class NodeFederationManager {
             `Remote node '${nodeId}' rejected ${toolName}: ${errObj.message ?? text}`,
           );
         }
+        if (trackQuality) {
+          this.qualityLedger.recordOutcome(nodeId, false, { roleId: roleHint, latencyMs: Date.now() - callStartedMs });
+        }
         throw new Error(
           `Remote node '${nodeId}' error on ${toolName}: ${typeof parsed === 'string' ? parsed : JSON.stringify(parsed)}`,
         );
       }
 
+      if (trackQuality) {
+        this.qualityLedger.recordOutcome(nodeId, true, { roleId: roleHint, latencyMs: Date.now() - callStartedMs });
+      }
       return parsed as T;
+    } catch (err) {
+      if (trackQuality && !(err instanceof PolicyViolationError)) {
+        this.qualityLedger.recordOutcome(nodeId, false, { roleId: roleHint, latencyMs: Date.now() - callStartedMs });
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
       await client.close().catch(() => {});
@@ -2022,6 +2153,8 @@ export class NodeFederationManager {
     workerPreference?: RoleWorkerRoutePreference;
     /** P29.4: Optional strict gate requiring verified inference/tool readiness. */
     minWorkerVerification?: 'verified' | 'any';
+    /** P54.3: Optional set/list of node IDs to exclude during failover re-selection. */
+    excludeNodeIds?: ReadonlySet<string> | ReadonlyArray<string>;
   }): Promise<{
     target: 'local' | string | null;
     reason: string;
@@ -2110,6 +2243,10 @@ export class NodeFederationManager {
       observedAt: localStats.workerHealth?.sampled_at ?? null,
     });
 
+    const excludedNodes = params.excludeNodeIds
+      ? new Set(params.excludeNodeIds)
+      : null;
+
     for (const p of probes) {
       const observedAt = p.info?.worker_health?.sampled_at ?? p.checkedAt;
       let selectedWorker: SelectedRoleWorker | undefined;
@@ -2123,6 +2260,15 @@ export class NodeFederationManager {
           observedAt,
         });
       };
+      if (excludedNodes?.has(p.node.id)) {
+        reject('node_excluded_failover');
+        continue;
+      }
+      const qualityEval = this.qualityLedger?.evaluate(p.node.id, role.id) ?? null;
+      if (qualityEval && !qualityEval.eligible) {
+        reject(qualityEval.reasonCode);
+        continue;
+      }
       if (!p.online || !p.info) {
         reject('node_offline', 'missing');
         continue;
@@ -2223,7 +2369,8 @@ export class NodeFederationManager {
         storage.scoreAdjustment +
         resource.scoreAdjustment +
         localModelWorkerBonus(info.worker_health, selectedWorker) +
-        workerVerificationBonus(info.worker_health, selectedWorker, isTool);
+        workerVerificationBonus(info.worker_health, selectedWorker, isTool) +
+        (qualityEval?.scoreAdjustment ?? 0);
       candidateEvidence.push({
         nodeId: p.node.id,
         eligible: true,

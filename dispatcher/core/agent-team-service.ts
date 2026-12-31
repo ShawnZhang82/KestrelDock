@@ -204,15 +204,18 @@ export class AgentTeamService {
             allowRuntimeDelegation: false,
             rawAssistantOutput: true,
             allowTaskBudgetDeadline: true,
+            ...(p.reasoningModeOverride ? { reasoningMode: p.reasoningModeOverride } : {}),
             ...(p.chatThreadId ? { chatThreadId: p.chatThreadId } : {}),
             ...(p.onTaskDispatched ? { onTaskDispatched: p.onTaskDispatched } : {}),
             ...(p.isCancelled ? { isCancelled: p.isCancelled } : {}),
           });
           const files = await this.buildRemoteMemberFiles(task);
+          const remoteTokens = this.extractTaskTokenUsage(task);
           return {
             taskRunId: task.run_id,
             status: task.status,
             summary: extractSummaryFromTask(task),
+            ...(remoteTokens > 0 ? { tokensUsed: remoteTokens } : {}),
             ...(files && files.length > 0 ? { files } : {}),
           };
         }
@@ -250,6 +253,7 @@ export class AgentTeamService {
           tenantId: p.tenantId ?? null,
           allowRuntimeDelegation: false,
           rawAssistantOutput: true,
+          ...(p.reasoningModeOverride ? { reasoningMode: p.reasoningModeOverride } : {}),
           ...(p.chatThreadId ? { chatThreadId: p.chatThreadId } : {}),
           ...(p.onTaskDispatched ? { onTaskDispatched: p.onTaskDispatched } : {}),
           ...(p.isCancelled ? { isCancelled: p.isCancelled } : {}),
@@ -266,7 +270,14 @@ export class AgentTeamService {
           };
         }
         const files = await this.buildRemoteMemberFiles(task);
-        return { taskRunId: task.run_id, status: task.status, summary: extractSummaryFromTask(task), ...(files && files.length > 0 ? { files } : {}) };
+        const localTokens = this.extractTaskTokenUsage(task);
+        return {
+          taskRunId: task.run_id,
+          status: task.status,
+          summary: extractSummaryFromTask(task),
+          ...(localTokens > 0 ? { tokensUsed: localTokens } : {}),
+          ...(files && files.length > 0 ? { files } : {}),
+        };
       },
     });
     try {
@@ -276,6 +287,16 @@ export class AgentTeamService {
     } catch {
       // best-effort stale turn recovery
     }
+  }
+
+  private extractTaskTokenUsage(task: ScheduledTaskView): number {
+    const m = (task as unknown as Record<string, unknown>)['metrics'] as Record<string, unknown> | undefined;
+    if (!m) return 0;
+    const direct = m['totalTokens'] ?? m['total_tokens'] ?? m['tokensUsed'] ?? m['tokens_used'];
+    if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) return direct;
+    const pTok = typeof m['promptTokens'] === 'number' ? m['promptTokens'] : (typeof m['prompt_tokens'] === 'number' ? m['prompt_tokens'] : 0);
+    const cTok = typeof m['completionTokens'] === 'number' ? m['completionTokens'] : (typeof m['completion_tokens'] === 'number' ? m['completion_tokens'] : 0);
+    return pTok + cTok;
   }
 
   private async buildRemoteMemberFiles(task: ScheduledTaskView): Promise<ChatFileAttachment[] | undefined> {
@@ -484,6 +505,9 @@ export class AgentTeamService {
     members?: GroupMemberInputItem[];
     policy?: GroupResponsePolicy;
     discussionRounds?: number;
+    maxWallClockMs?: number;
+    maxTotalTokens?: number;
+    earlyStopOnConvergence?: boolean;
     targetNode?: string | null;
     workspace?: string;
     tenantId?: string;
@@ -557,6 +581,9 @@ export class AgentTeamService {
         tenantId: input.tenantId ?? null,
         maxReworkRounds: 1,
         discussionRounds: cfg.discussionRounds,
+        ...(input.maxWallClockMs !== undefined ? { maxWallClockMs: input.maxWallClockMs } : {}),
+        ...(input.maxTotalTokens !== undefined ? { maxTotalTokens: input.maxTotalTokens } : {}),
+        ...(input.earlyStopOnConvergence !== undefined ? { earlyStopOnConvergence: input.earlyStopOnConvergence } : {}),
         ...(input.workspace
           ? { artifactWorkspaceDir: input.workspace }
           : (() => {
@@ -574,6 +601,19 @@ export class AgentTeamService {
     const active = this.deps.stateStore.getActiveGroupTurnForThread(threadId);
     if (!active) return false;
     return this.cancelGroupTurn(active.turnId, tenantId);
+  }
+
+  public steerGroupTurnByThread(
+    threadId: string,
+    instruction: string,
+    tenantId?: string,
+  ): { ok: boolean; queuedCount: number; turnId: string } {
+    this.assertThreadOwnedByTenant(threadId, tenantId);
+    const active = this.deps.stateStore.getActiveGroupTurnForThread(threadId);
+    if (!active) {
+      throw new Error('No active group turn running for this thread');
+    }
+    return this.groupOrchestrator.steerTurn(active.turnId, instruction, tenantId ?? null);
   }
 
   // ---- Team CRUD ----

@@ -19,7 +19,8 @@ export type ScheduleRunStatus =
   | 'overlap_skipped';
 
 export type ScheduleTriggerReason = 'scheduled' | 'manual' | 'event';
-export type AgentMemoryKind = 'cursor' | 'episodic' | 'semantic';
+export type AgentMemoryKind = 'cursor' | 'episodic' | 'semantic' | 'rule';
+export type AgentMemoryStatus = 'active' | 'proposed';
 
 export const MAX_AGENT_MEMORY_ENTRY_BYTES = 16 * 1024;
 export const MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE = 200;
@@ -92,11 +93,18 @@ export interface AgentMemoryEntryRecord {
   namespace: string;
   entryKey: string;
   kind: AgentMemoryKind;
+  status: AgentMemoryStatus;
   value: unknown;
   summary: string | null;
   tenantId: string | null;
   updatedAt: string;
   expiresAt: string | null;
+}
+
+export interface AgentMemorySearchHit {
+  entry: AgentMemoryEntryRecord;
+  score: number;
+  matchSource: 'fts5' | 'lexical';
 }
 
 export interface CreateScheduleRowInput {
@@ -335,11 +343,15 @@ export class ScheduleRepository {
         ? 'cursor'
         : row['kind'] === 'semantic'
           ? 'semantic'
-          : 'episodic';
+          : row['kind'] === 'rule'
+            ? 'rule'
+            : 'episodic';
+    const status: AgentMemoryStatus = row['status'] === 'proposed' ? 'proposed' : 'active';
     return {
       namespace: String(row['namespace']),
       entryKey: String(row['entry_key']),
       kind,
+      status,
       value: safeParseJsonUnknown(row['value_json']),
       summary: typeof row['summary'] === 'string' && row['summary'] ? row['summary'] : null,
       tenantId: typeof row['tenant_id'] === 'string' && row['tenant_id'] ? row['tenant_id'] : null,
@@ -347,6 +359,77 @@ export class ScheduleRepository {
       expiresAt:
         typeof row['expires_at'] === 'string' && row['expires_at'] ? row['expires_at'] : null,
     };
+  }
+
+  private buildMemorySearchableText(entryKey: string, summary: string | null, valueJson: string): string {
+    const raw = [entryKey, summary ?? '', valueJson].join(' ');
+    const base = raw
+      .replace(/[{}"[\],:]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 8000);
+    // Append CJK character bigrams so SQLite FTS5 unicode61 tokenizer matches Chinese phrases cleanly
+    const cjkBigrams: string[] = [];
+    for (const run of base.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+      const seg = run[0]!;
+      for (let i = 0; i < seg.length - 1 && cjkBigrams.length < 400; i += 1) {
+        cjkBigrams.push(seg.slice(i, i + 2));
+      }
+    }
+    return cjkBigrams.length > 0 ? `${base} ${cjkBigrams.join(' ')}` : base;
+  }
+
+  private syncMemoryFtsRow(params: {
+    tenantScope: string;
+    namespace: string;
+    entryKey: string;
+    kind: AgentMemoryKind;
+    status: AgentMemoryStatus;
+    summary: string | null;
+    valueJson: string;
+  }): void {
+    try {
+      this.db
+        .prepare('DELETE FROM agent_memory_fts WHERE tenant_scope = ? AND namespace = ? AND entry_key = ?')
+        .run(params.tenantScope, params.namespace, params.entryKey);
+      const searchableText = this.buildMemorySearchableText(params.entryKey, params.summary, params.valueJson);
+      this.db
+        .prepare(
+          `INSERT INTO agent_memory_fts (tenant_scope, namespace, entry_key, kind, status, searchable_text)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(params.tenantScope, params.namespace, params.entryKey, params.kind, params.status, searchableText);
+    } catch {
+      // FTS5 optional fallback
+    }
+  }
+
+  private deleteMemoryFtsRow(namespace: string, entryKey: string, tenantScope?: string): void {
+    try {
+      if (tenantScope !== undefined) {
+        this.db
+          .prepare('DELETE FROM agent_memory_fts WHERE tenant_scope = ? AND namespace = ? AND entry_key = ?')
+          .run(tenantScope, namespace, entryKey);
+      } else {
+        this.db
+          .prepare('DELETE FROM agent_memory_fts WHERE namespace = ? AND entry_key = ?')
+          .run(namespace, entryKey);
+      }
+    } catch { /* ignore */ }
+  }
+
+  private clearMemoryFtsNamespace(namespace: string, tenantScope?: string): void {
+    try {
+      if (tenantScope !== undefined) {
+        this.db
+          .prepare('DELETE FROM agent_memory_fts WHERE tenant_scope = ? AND namespace = ?')
+          .run(tenantScope, namespace);
+      } else {
+        this.db
+          .prepare('DELETE FROM agent_memory_fts WHERE namespace = ?')
+          .run(namespace);
+      }
+    } catch { /* ignore */ }
   }
 
   // ---- Schedules CRUD ----
@@ -776,6 +859,7 @@ export class ScheduleRepository {
     namespace: string;
     entryKey: string;
     kind?: AgentMemoryKind;
+    status?: AgentMemoryStatus;
     value: unknown;
     summary?: string | null;
     tenantId?: string | null;
@@ -784,6 +868,7 @@ export class ScheduleRepository {
     const namespace = assertValidMemoryNamespace(input.namespace);
     const entryKey = assertValidMemoryKey(input.entryKey);
     const kind: AgentMemoryKind = input.kind ?? 'episodic';
+    const status: AgentMemoryStatus = input.status === 'proposed' ? 'proposed' : 'active';
     const sanitized = redactRecursive(input.value);
     const valueJson = JSON.stringify(sanitized ?? null);
     if (Buffer.byteLength(valueJson, 'utf8') > MAX_AGENT_MEMORY_ENTRY_BYTES) {
@@ -831,10 +916,11 @@ export class ScheduleRepository {
     this.db
       .prepare(
         `INSERT INTO agent_memory_entries (
-          tenant_scope, namespace, entry_key, kind, value_json, summary, tenant_id, updated_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          tenant_scope, namespace, entry_key, kind, status, value_json, summary, tenant_id, updated_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tenant_scope, namespace, entry_key) DO UPDATE SET
           kind = excluded.kind,
+          status = excluded.status,
           value_json = excluded.value_json,
           summary = excluded.summary,
           updated_at = excluded.updated_at,
@@ -845,12 +931,23 @@ export class ScheduleRepository {
         namespace,
         entryKey,
         kind,
+        status,
         valueJson,
         summary,
         tenantIdVal,
         now,
         input.expiresAt ?? null,
       );
+
+    this.syncMemoryFtsRow({
+      tenantScope,
+      namespace,
+      entryKey,
+      kind,
+      status,
+      summary,
+      valueJson,
+    });
 
     const savedRow = this.db
       .prepare(
@@ -960,7 +1057,11 @@ export class ScheduleRepository {
         : this.db
             .prepare('DELETE FROM agent_memory_entries WHERE namespace = ? AND entry_key = ?')
             .run(namespace, entryKey);
-    return Number(res.changes ?? 0) > 0;
+    if (Number(res.changes ?? 0) > 0) {
+      this.deleteMemoryFtsRow(namespace, entryKey, tenantId);
+      return true;
+    }
+    return false;
   }
 
   public clearAgentMemoryNamespace(namespace: string, tenantId?: string): number {
@@ -970,7 +1071,183 @@ export class ScheduleRepository {
             .prepare('DELETE FROM agent_memory_entries WHERE tenant_scope = ? AND namespace = ?')
             .run(tenantId, namespace)
         : this.db.prepare('DELETE FROM agent_memory_entries WHERE namespace = ?').run(namespace);
-    return Number(res.changes ?? 0);
+    const changes = Number(res.changes ?? 0);
+    if (changes > 0) this.clearMemoryFtsNamespace(namespace, tenantId);
+    return changes;
+  }
+
+  /**
+   * P53.4: Propose a correction/preference rule memory draft (status='proposed')
+   * or directly activate it when `autoConfirm: true`.
+   */
+  public proposeAgentRuleMemory(input: {
+    namespace: string;
+    ruleText: string;
+    entryKey?: string;
+    source?: string;
+    autoConfirm?: boolean;
+    tenantId?: string | null;
+  }): AgentMemoryEntryRecord {
+    const ruleText = redactSensitiveText((input.ruleText ?? '').trim()).slice(0, 1200);
+    if (!ruleText) throw new Error('Rule text must be non-empty');
+    const entryKey = input.entryKey?.trim() || `rule:${Date.now().toString(36)}_${randomUUID().slice(0, 6)}`;
+    return this.putAgentMemoryEntry({
+      namespace: input.namespace,
+      entryKey,
+      kind: 'rule',
+      status: input.autoConfirm ? 'active' : 'proposed',
+      value: {
+        rule: ruleText,
+        source: input.source?.trim() || 'user_correction',
+        confirmed: Boolean(input.autoConfirm),
+      },
+      summary: ruleText.slice(0, 240),
+      tenantId: input.tenantId ?? null,
+    });
+  }
+
+  /**
+   * P53.4: Confirm and activate a proposed rule memory entry.
+   */
+  public confirmAgentRuleMemory(
+    namespace: string,
+    entryKey: string,
+    tenantId?: string,
+  ): AgentMemoryEntryRecord | null {
+    const existing = this.getAgentMemoryEntry(namespace, entryKey, tenantId);
+    if (!existing) return null;
+    const prevVal = existing.value && typeof existing.value === 'object' && !Array.isArray(existing.value)
+      ? { ...(existing.value as Record<string, unknown>), confirmed: true, confirmedAt: new Date().toISOString() }
+      : { rule: existing.summary ?? String(existing.value ?? ''), confirmed: true, confirmedAt: new Date().toISOString() };
+    return this.putAgentMemoryEntry({
+      namespace: existing.namespace,
+      entryKey: existing.entryKey,
+      kind: 'rule',
+      status: 'active',
+      value: prevVal,
+      summary: existing.summary,
+      tenantId: tenantId ?? existing.tenantId,
+      expiresAt: existing.expiresAt,
+    });
+  }
+
+  /**
+   * P53.4: Three-tier hybrid memory retrieval (SQLite FTS5 + lexical fallback)
+   * with tenant isolation, active-rule priority boost, and optional proposed-rule inclusion.
+   */
+  public searchAgentMemory(
+    namespace: string,
+    options: {
+      query: string;
+      kinds?: AgentMemoryKind[];
+      includeProposed?: boolean;
+      tenantId?: string;
+      limit?: number;
+    },
+  ): AgentMemorySearchHit[] {
+    const ns = assertValidMemoryNamespace(namespace);
+    const limit = normalizeLimit(options.limit, 10, 50);
+    const query = (options.query ?? '').trim();
+    const now = new Date().toISOString();
+    const allowedKinds = options.kinds && options.kinds.length > 0 ? new Set(options.kinds) : null;
+    const includeProposed = Boolean(options.includeProposed);
+
+    const buildQueryTokens = (raw: string): string[] => {
+      const toks = new Set<string>();
+      for (const m of raw.toLowerCase().matchAll(/[a-z0-9_]{2,}/g)) toks.add(m[0]!);
+      for (const m of raw.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+        const seg = m[0]!;
+        if (seg.length <= 2) toks.add(seg);
+        else {
+          for (let i = 0; i < seg.length - 1 && toks.size < 20; i += 1) toks.add(seg.slice(i, i + 2));
+        }
+      }
+      return Array.from(toks).slice(0, 12);
+    };
+
+    const queryTokens = buildQueryTokens(query);
+
+    // 1. Primary path: SQLite FTS5 BM25 search
+    if (queryTokens.length > 0) {
+      try {
+        const matchExpr = queryTokens.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
+        const where: string[] = [
+          'f.namespace = ?',
+          'f.searchable_text MATCH ?',
+          '(e.expires_at IS NULL OR e.expires_at > ?)',
+        ];
+        const params: Array<string | number> = [ns, matchExpr, now];
+        if (options.tenantId !== undefined) {
+          where.push('e.tenant_scope = ?');
+          params.push(options.tenantId);
+        }
+        if (!includeProposed) {
+          where.push("e.status = 'active'");
+        }
+        params.push(Math.min(100, limit * 4));
+        const rows = this.db
+          .prepare(
+            `SELECT e.*, bm25(agent_memory_fts) AS fts_rank
+             FROM agent_memory_fts AS f
+             JOIN agent_memory_entries AS e
+               ON e.tenant_scope = f.tenant_scope
+              AND e.namespace = f.namespace
+              AND e.entry_key = f.entry_key
+             WHERE ${where.join(' AND ')}
+             ORDER BY fts_rank ASC, e.updated_at DESC
+             LIMIT ?`,
+          )
+          .all(...params) as Array<Record<string, unknown>>;
+
+        const ftsHits: AgentMemorySearchHit[] = [];
+        for (const r of rows) {
+          const entry = this.mapMemoryRow(r);
+          if (allowedKinds && !allowedKinds.has(entry.kind)) continue;
+          const rankVal = Number(r['fts_rank'] ?? 0);
+          // bm25 is negative (more negative = better match); convert to positive score + rule boost
+          const baseScore = Number.isFinite(rankVal) ? Math.max(0.1, 10 - rankVal) : 1;
+          const ruleBoost = entry.kind === 'rule' && entry.status === 'active' ? 5 : 0;
+          ftsHits.push({ entry, score: Number((baseScore + ruleBoost).toFixed(3)), matchSource: 'fts5' });
+        }
+        if (ftsHits.length > 0) {
+          ftsHits.sort((a, b) => b.score - a.score || b.entry.updatedAt.localeCompare(a.entry.updatedAt));
+          return ftsHits.slice(0, limit);
+        }
+      } catch {
+        // Fall through to lexical fallback
+      }
+    }
+
+    // 2. Fallback lexical scoring (also covers empty-query listing of active rules/memories)
+    const allEntries = this.listAgentMemoryEntries(ns, {
+      ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
+      limit: 200,
+    }).filter((e) => {
+      if (allowedKinds && !allowedKinds.has(e.kind)) return false;
+      if (!includeProposed && e.status !== 'active') return false;
+      return true;
+    });
+
+    const scored: AgentMemorySearchHit[] = [];
+    for (const entry of allEntries) {
+      if (queryTokens.length === 0) {
+        const boost = entry.kind === 'rule' && entry.status === 'active' ? 5 : 1;
+        scored.push({ entry, score: boost, matchSource: 'lexical' });
+        continue;
+      }
+      const hay = `${entry.entryKey} ${entry.summary ?? ''} ${JSON.stringify(entry.value ?? '')}`.toLowerCase();
+      let matched = 0;
+      for (const tok of queryTokens) {
+        if (hay.includes(tok.toLowerCase())) matched += 1;
+      }
+      if (matched > 0) {
+        const ratio = matched / queryTokens.length;
+        const ruleBoost = entry.kind === 'rule' && entry.status === 'active' ? 0.5 : 0;
+        scored.push({ entry, score: Number((ratio + ruleBoost).toFixed(3)), matchSource: 'lexical' });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score || b.entry.updatedAt.localeCompare(a.entry.updatedAt));
+    return scored.slice(0, limit);
   }
 
   public pruneExpiredAgentMemory(nowIso = new Date().toISOString()): number {

@@ -486,6 +486,7 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
         namespace TEXT NOT NULL,
         entry_key TEXT NOT NULL,
         kind TEXT NOT NULL DEFAULT 'episodic',
+        status TEXT NOT NULL DEFAULT 'active',
         value_json TEXT NOT NULL,
         summary TEXT NULL,
         tenant_id TEXT NULL,
@@ -723,6 +724,26 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_agent_memory_tenant
         ON agent_memory_entries(tenant_id, namespace);
     `);
+
+    // P53.4: Forward-compatible status column + SQLite FTS5 index for three-tier memory retrieval
+    const memColsAfter = db.prepare('PRAGMA table_info(agent_memory_entries)').all() as unknown as Array<{ name: string }>;
+    if (memColsAfter.length > 0 && !memColsAfter.some((column) => column.name === 'status')) {
+      db.exec(`ALTER TABLE agent_memory_entries ADD COLUMN status TEXT NOT NULL DEFAULT 'active';`);
+    }
+    try {
+      db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS agent_memory_fts USING fts5(
+          tenant_scope UNINDEXED,
+          namespace UNINDEXED,
+          entry_key UNINDEXED,
+          kind UNINDEXED,
+          status UNINDEXED,
+          searchable_text
+        );
+      `);
+    } catch {
+      // Gracefully degrade when SQLite build lacks FTS5
+    }
 
     // Backfill contexts from the previous schema only when their scope is unique.
     // Older batch dispatches could share one correlation across siblings; keep those

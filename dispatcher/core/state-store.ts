@@ -38,6 +38,8 @@ import {
   ScheduleRepository,
   type AgentMemoryEntryRecord,
   type AgentMemoryKind,
+  type AgentMemorySearchHit,
+  type AgentMemoryStatus,
   type AgentScheduleRecord,
   type AgentScheduleRunRecord,
   type AgentScheduleStats,
@@ -107,6 +109,8 @@ export type {
   AgentChatThreadSummary,
   AgentMemoryEntryRecord,
   AgentMemoryKind,
+  AgentMemorySearchHit,
+  AgentMemoryStatus,
   AgentQualityTaskSample,
   AgentQualityTaskSamplePage,
   AgentRegistryAuditAction,
@@ -718,6 +722,18 @@ export class StateStore {
   }
   public pruneExpiredAgentMemory(...args: Parameters<ScheduleRepository['pruneExpiredAgentMemory']>): ReturnType<ScheduleRepository['pruneExpiredAgentMemory']> {
     return this.scheduleRepo.pruneExpiredAgentMemory(...args);
+  }
+
+  public searchAgentMemory(...args: Parameters<ScheduleRepository['searchAgentMemory']>): ReturnType<ScheduleRepository['searchAgentMemory']> {
+    return this.scheduleRepo.searchAgentMemory(...args);
+  }
+
+  public proposeAgentRuleMemory(...args: Parameters<ScheduleRepository['proposeAgentRuleMemory']>): ReturnType<ScheduleRepository['proposeAgentRuleMemory']> {
+    return this.scheduleRepo.proposeAgentRuleMemory(...args);
+  }
+
+  public confirmAgentRuleMemory(...args: Parameters<ScheduleRepository['confirmAgentRuleMemory']>): ReturnType<ScheduleRepository['confirmAgentRuleMemory']> {
+    return this.scheduleRepo.confirmAgentRuleMemory(...args);
   }
   public pruneOldScheduleRuns(...args: Parameters<ScheduleRepository['pruneOldScheduleRuns']>): ReturnType<ScheduleRepository['pruneOldScheduleRuns']> {
     return this.scheduleRepo.pruneOldScheduleRuns(...args);

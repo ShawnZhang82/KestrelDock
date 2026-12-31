@@ -1740,6 +1740,21 @@ export class KestrelDockDispatcher {
     return this.stateStore.clearAgentMemoryNamespace(namespace, tenantId);
   }
 
+  public searchAgentMemory(
+    namespace: string,
+    options: Parameters<StateStore['searchAgentMemory']>[1],
+  ) {
+    return this.stateStore.searchAgentMemory(namespace, options);
+  }
+
+  public proposeAgentRuleMemory(input: Parameters<StateStore['proposeAgentRuleMemory']>[0]) {
+    return this.stateStore.proposeAgentRuleMemory(input);
+  }
+
+  public confirmAgentRuleMemory(namespace: string, entryKey: string, tenantId?: string) {
+    return this.stateStore.confirmAgentRuleMemory(namespace, entryKey, tenantId);
+  }
+
   /**
    * P40.2 — Fail-closed Agent -> Workflow invocation gate shared by local `invoke_workflow`
    * tool calls and Hub-validated federated remote `invoke_workflow_request` handoffs.

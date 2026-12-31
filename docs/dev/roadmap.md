@@ -1,8 +1,8 @@
 # KestrelDock 统一研发路线图（现行版）
 
 > - **定位**：日常维护的唯一现行路线图（仅保留产品方向、规范规则、里程碑状态总表与未结/暂缓事项）。
-> - **当前基线**：`main`（最新正式 Release 为 **`v0.14.5`**；已完成 P48、P49 跨节点群聊协作与 P50 跨节点 Agent 目录发现与远程调用）。
-> - **最近核对日期**：2026-12-30（已合并远端 `v0.14.4` 更新；完成 P48.0–P48.6 前后端与 Dashboard 全链路接入并在双语 README 增设开源致谢条款）。
+> - **当前基线**：`main`（最新正式 Release 为 **`v0.14.5`**；已完成 P48–P54 及 `P44.5` / `BUG-091`–`BUG-098` 加固；现仅余 **P55** 待规划实施）。
+> - **最近核对日期**：2026-12-31（已完成 P52 输出质量闭环/返工升档/群级预算早停、P53 结构化交接包/预取证/中途纠偏/SQLite FTS5 三层记忆、P54 联邦 SSE 流式事件/质量感知自适应选路/只读 Failover/CAS 304 与 `P44.5` 多跳防环路硬化，251 文件安全门禁 1,479 pass / 0 fail）。
 > - **详细历史记录**：P0–P45 每个阶段的逐项验收清单、原始基线快照与完整变更日志表（原 2564 行版本）已原样归档在 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)，避免现行路线图膨胀难读。各专题设计原理以 `docs/dev/` 下 8 份现行设计文档为准。
 > - **产品定位**：面向个人与小团队的分布式 Agent + Workflow 控制平面；默认个人优先（`trust_mode: personal`），团队治理（`trust_mode: team`）按需开启。
 
@@ -164,7 +164,7 @@ For each completed item, record:
 | P41 | Conversation-First Web Dashboard v3（Vite + Preact + TS，替代并退役 v2） | 已完成（v2 完全退役，`/legacy` 302 跳 `/`） | `dashboard-guide.zh-CN.md` |
 | P42 | 动态运行时子代理与上下文治理（`delegate_subtask`、`auto_review` 提案确认） | 已完成（随 `v0.13.0` 发布） | `agent-runtime-and-registry.md` |
 | P43 | 对话线程 ↔ 专属执行会话 1:1 绑定（`cht_`）与三档删除 | 已完成（随 `v0.13.0` 发布；后续按操作者要求改为弹窗确认、无需输入完整标题） | `dashboard-guide.zh-CN.md` |
-| P44 | 运维专属 Agent `ops-assistant`（`ops/operator`）与 5 个内置 `ops.*` 工作流、自治策略、CLI/Dashboard | P44.1–P44.4 已完成（随 `v0.14.0` 发布）；**仅 P44.5 多跳请求头硬化未做**；运维定时计划默认 `enabled: false` | `agent-runtime-and-registry.md`, `cli-reference.zh-CN.md` |
+| P44 | 运维专属 Agent `ops-assistant`（`ops/operator`）与 5 个内置 `ops.*` 工作流、自治策略、CLI/Dashboard | **全部完成（P44.1–P44.5）**：P44.1–P44.4 随 `v0.14.0` 发布，P44.5 多跳防环路请求头硬化随 P54.1 收口完成；运维定时计划默认 `enabled: false` | `agent-runtime-and-registry.md`, `cli-reference.zh-CN.md` |
 | P45 | 工作流会话归属/级联删除与通用助手→运维管家同会话专家转交（`consult_ops_assistant`） | 已完成（随 `v0.14.0` 发布；已确立为后续新增领域专属 Agent 的标准范式） | `agent-runtime-and-registry.md` §2.5 |
 | P46 | 权限档位（Permission Profile）与分层职责精简（权限一次配置） | **已完成（P46.1–P46.3）**：权限模型与持久化、默认「跟随 Role 基线」+ 显式三档覆盖、运行时按 Agent 显式档位裁决、会话级子代理同类免问授权、审批批量处理、Role 基线折叠 | `permission-profiles-design.md` |
 | P47 | 开箱体验收敛：Agent 树形单/群聊、两层配置、简洁/专业双模式与单包边缘运行模式 | **已完成（P47.1–P47.4）**：左侧 Agent/群聊树形导航与原地建 Agent/建群（`c54272b`）、设置与权限两层化 + 系统默认助手（`general-assistant` / `ops-assistant`）开箱引导与一键还原、Dashboard 全局「简洁模式 / 专业模式」一键切换、`kdk serve --mode edge` 边缘轻量运行模式（替代 P17 静态三包拆分） | `dashboard-guide.zh-CN.md`, `architecture.md` |
@@ -172,6 +172,10 @@ For each completed item, record:
 | P49 | 跨节点多 Agent 群聊协作（成员级节点绑定、联邦选路与跨节点产物回传） | **已完成（P49.1–P49.4，2026-12-30）**：群成员 `nodeId` 维度（本机/指定远端节点/`auto` 联邦选路/默认跟随）、成员级并行跨节点派发与超时轮询、远端任务 `childRuns`/`files` 卡片预生成与 Hub→Peer 签名鉴权文件流代理（含 CSP 安全预览头）、群成员弹窗逐成员节点选择器与成员芯片节点徽标、前端群聊 `target_node` 透传与本地节点 ID 归一 | 下文 P49 任务拆解 |
 | P50 | 跨节点 Agent 目录发现、能力缓存与精确远程调用 | **已完成（P50.1–P50.4，2026-12-30）**：Agent 级 `federation_exposure`（`off`/`metadata_only`/`callable`）显式暴露配置与调用方/并发上限；联邦 Agent 目录脱敏卡片 Schema、内容 `digest` 与 `if_digest` 未修改短路协议、`/federation/info` 摘要广播；节点本地内存+持久化双层目录缓存（TTL + digest 失效 + single-flight + stale 标记）；`remote_target_agent_id` 远端精确寻址与 Peer 本机 `callable` 二次校验后按真实 `agent_id` 执行；群成员直接拉取其他节点 Agent 入群并行协作 | 下文 P50 任务拆解 |
 | P51 | 安全边界加固、联邦并发收口与 `pi_worker` Linux UDS 真隔离桥接 | **已完成（P51.1–P51.4，2026-12-30）**：基于 `v0.14.6` Code Review 落地全量修复——联邦文件代理租户/软链接/流式限额/Hub 侧安全响应头与零正文探测、`remote_target_agent_id` 可信来源验签与能力信封透传、`federation_max_concurrent` 单例预占限流、多租户路由补齐与目录缓存并发硬化、群聊产出物 CRUD 修复，以及 `pi_worker` Linux UDS/netns 真 `--unshare-net` 桥接与防循环替代无差别缓存 | 下文 P51 任务拆解 |
+| P52 | Agent 输出质量闭环、定点修复升级与群级预算早停 | **已完成（P52.1–P52.4，2026-12-31）**：可插拔确定性交付物校验器矩阵（报告引用路径/行号核验、HTML 首屏空白/水平溢出/动画校验、`.kdk/verification.yaml` 联动、JSON/密钥泄漏检查）、结构化 `VerificationFinding[]` 定点最小修复（Surgical Rework）与返工推理自动升档（`reasoningMode: 'high'`）、群聊轮次级耗时/Token 预算硬顶与收敛早停、Dashboard 验证/预算徽标透出 | 下文 P52 任务拆解 |
+| P53 | 多 Agent 协作结构化交接、只读取证讨论与三层记忆演进 | **已完成（P53.1–P53.4，2026-12-31）**：`AgentHandoffEnvelopeV1` 结构化交接包替代裸文本截断、讨论期 0-token 确定性工作区/Git/验证契约预取证、运行中 `Mid-Flight Steering` 中途纠偏（API + 多租户鉴权 + Dashboard 实时注入条）、SQLite FTS5 混合记忆检索与待确认规则记忆（`proposed → active`）闭环 | 下文 P53–P55 规划 |
+| P54 | 分布式联邦流式事件、质量感知自适应选路与容错切换 | **已完成（P54.1–P54.3 + P44.5，2026-12-31）**：Peer 鉴权 SSE 任务事件流 `GET /federation/tasks/:runId/stream` 与 Hub 订阅客户端、`P44.5` 多跳 `X-KestrelDock-Via` 追加与 `X-KestrelDock-Hop` 递增防环路硬化、`NodeQualityLedger` 质量感知选路打分与 3 连续失败自动冷却熔断、只读/幂等任务自动 Failover（写任务 fail-closed）、`/federation/task-file` SHA-256 ETag 与 `304 Not Modified` 零字节缓存命中 | 下文 P53–P55 规划 |
+| P55 | Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本 | **已规划**：`kdk eval` 离线回归评测与脱盲 A/B 对比、成功对话/群聊一键提炼 Workflow 草案、Trace 时间线火焰图与返工成本分析、同步推进 `BUG-020` 核心大文件模块化拆分 | 下文 P53–P55 规划 |
 
 ---
 
@@ -181,7 +185,6 @@ For each completed item, record:
 
 | 编号 / 项目 | 具体内容 | 前置条件 / 优先级 |
 | :--- | :--- | :--- |
-| **P44.5 联邦多跳循环请求头硬化** | 在 `callRemoteMcpTool` 中对入站 `X-KestrelDock-Via` 追加本机节点 ID（而非覆盖），并基于入站值递增 `X-KestrelDock-Hop`，防止多跳转发重盖请求头绕过 HTTP 508 环路守卫 | 独立安全硬化项，可随时排期（低优先级，当前星型拓扑未触发） |
 | **`mac-m5` 占位部署档案清理（可选）** | 代码已修复 `not-configured` 占位档案不再误报 `managed=true`（已在 `v0.14.0` Hub 验证 `mac-m5 managed=false`）；可选地从 Hub `deployment-profiles.yaml` 中删除该占位块使档案表更干净 | 纯整洁性可选项，非 Bug |
 
 
@@ -368,5 +371,60 @@ For each completed item, record:
   - `tests/unit/p51-security-and-hardening.test.ts`（已纳入 `SECURITY_TEST_FILES` 安全清单）：6/6 通过（覆盖 `/federation/task-file` 跨租户拦截与 artifact 软链接拦截、零正文 `HEAD` 探测、`remote_target_agent_id` 伪造头拦截与跨 HTTP 请求并发限流、Hub 侧强制 CSP 无重复头、多租户路由白名单、目录缓存并发落盘/`forceRefresh`/`notModified` 持久化、无后缀文件名快照、软链接写拦截与编辑失败不升版）。
   - `tests/unit/pi-mcp-bridge.test.ts`：12/12 通过，含真实 Linux `bwrap --unshare-net` 端到端实测——验证 `pi_worker` 零降级运行、经 UDS MCP Bridge 与独立 netns 推理代理完成调用，同时沙箱内直连宿主机回环被 `--unshare-net` 拦截（`sandboxType: linux_bwrap_network_none_broker:worktree_rw_no_net`）。
   - 关联回归（`group-artifact-store`、`group-artifact-flow`、`federation-agent-directory`、`cross-node-group-chat`、`cli-worker-acp-permission`）全部通过。
-- **全量回归说明（314 个测试文件）**：312/314 直接通过；仅 2 个与 P51 无关的既有环境/偶发项——`hub-release-cache.test.js` 出现 1/4096 随机末尾 `aa` 碰撞（重跑 6/6 通过），`subagent-proposal-contract-inheritance.test.js` 因未隔离本机 `~/.kestreldock/nodes.yaml` 触发发往远端 `mac-m5` 节点的既有环境依赖。
+- **全量回归说明（314 个测试文件）**：312/314 直接通过；仅 2 个与 P51 无关的既有环境/偶发项——`hub-release-cache.test.js` 出现 1/4096 随机末尾 `aa` 碰撞（重跑 6/6 通过），`subagent-proposal-contract-inheritance.test.js` 因未隔离本机 `~/.kestreldock/nodes.yaml` 触发发往远端 `mac-m5` 节点的既有环境依赖（已在 `BUG-098` 修复）。
+
+
+---
+
+## P52 Agent 输出质量闭环、定点修复升级与群级预算早停（已完成 · 2026-12-31）
+
+**背景与目标**：系统全面进入以 Agent 为主的工作方式后，除 HTML 动画外，代码/技术报告/配置等高频交付物仍主要依赖 LLM 互审；返工阶段依赖 3,000 字截断摘要整段重写，易引发回归退化与同档位死循环；多轮群聊缺少轮次级总耗时/Token 预算与收敛早停。P52 在严格保持现有沙箱、`data_policy` 与向后兼容契约的前提下，补齐确定性质量门禁、结构化定点修复与群级预算治理。
+
+### 任务拆解
+- **P52.1 可插拔交付物校验器矩阵（`dispatcher/core/deliverable-verifiers.ts`）与 HTML 校验增强**
+  - 定义统一 `VerificationFinding`（`id`、`verifierId`、`severity`、`location`、`expected`、`observed`、`reproHint`）与 `DeliverableVerificationReport` 契约。
+  - **报告引用真实性校验器（`report_citation_verifier`）**：扫描交付正文/Markdown 中的 `file://` 路径、反引号相对路径与 `#L..` / `:line` 行号引用，在工作区边界内（含 `realpath` 越界/符号链接防护）确定性校验文件是否存在、行号是否越界，并检出未完成占位符（`TODO:`、`FIXME:`、`TBD`）。
+  - **JSON & 敏感信息校验器（`structured_and_secret_verifier`）**：对 `.json` 交付物做严格语法校验，并复用 `secret-hygiene` 扫描交付正文与文本文件是否包含明文密钥/Token 泄漏。
+  - **HTML 校验器增强（`html-artifact-verifier.ts`）**：在既有动画/报错/SSRF 拦截基础上新增**首屏空白检测**（`visibleContentRatio` / 文本与绘制体可见性）与**水平溢出检测**（`horizontalOverflow`），并接入统一 `VerificationFinding[]`。
+  - **项目验证契约联动（`project_contract_verifier`）**：若目标工作区存在 `.kdk/verification.yaml`，复用 `loadProjectVerificationSpec` + `validateVerificationSpec` 提示项目验证契约状态并输出结构化建议/阻断项。
+  - 提供 `formatSurgicalReworkPrompt(findings, passedChecks)`：把确定性缺陷转为定点修复清单，并显式列出“必须保持通过的既有检查项”防止回归。
+- **P52.2 结构化定点返工（Surgical Rework）与返工自动升档（Rework Escalation）**
+  - `GroupRunMemberParams` 增加可选 `reworkRound?: number` 与 `reasoningModeOverride?: ReasoningMode`。
+  - `GroupChatOrchestrator`（`host_plan`/`coordinator_loop`）与 `group-artifact-flow.ts`（`all_discuss` 交付验收）接入 `runDeliverableVerification`：交付产物存在确定性 `high`/`critical` 缺陷时自动生成结构化 `VerificationFinding[]` 驱动返工；返工轮自动提升推理档位（第 1 轮返工提升至 `high`，严格受 `data_policy` 约束不越界），透传至 `AgentTeamService` → `dispatchAndAwaitMember(reasoningMode)`。
+  - 在 `host_plan` 复审与 `all_discuss` 交付总结气泡 metadata 中持久化 `deliverableVerification` 摘要（含 `ok`、`verifiers`、`findingCount`、`reworked`、`escalatedReasoningMode`）。
+- **P52.3 群聊轮次级预算硬顶与收敛早停（Budget Cap & Convergence Early-Stop）**
+  - `RunGroupTurnOptions` 与 `POST /api/agent-chat/group/send` 支持可选预算参数 `max_total_wall_clock_ms` / `max_total_tokens`（或驼峰形式），带合理默认保护上限，并在群轮次执行过程中累加各子任务耗时与真实 `tokensUsed`（从 `stateStore.getTask(runId)` 读取）。
+  - `group-artifact-flow.ts` 讨论阶段引入 `assessDiscussionConvergence(prevItems, currentItems)` 确定性收敛检测 + 预算水位守卫：当① 剩余时间/Token 预算低于 30%，或② 连续两轮未出现实质新增观点/分歧（文本归一化 Jaccard 相似度高且无新开放议题）时，自动提前收敛并进入交付/定稿阶段，避免无效空转。
+  - 最终汇总气泡 metadata 写入 `turnBudget`（`elapsedMs`、`tokensUsed`、`maxWallClockMs`、`maxTotalTokens`、`earlyStopped`、`earlyStopReason`）。
+- **P52.4 Web Dashboard 可视化透出与全量验收**
+  - [ConversationStage.tsx](file:///home/ubuntu/codeworks/KestrelDock/web/src/components/ConversationStage.tsx) 在群聊总结/交付气泡上简洁展示确定性校验徽标（通过/发现 N 项缺陷/已定点返工升档）与轮次预算/早停摘要芯片（悬浮查看详细 `findings` 与预算数据）。
+  - 新增专项单元测试 `tests/unit/p52-quality-verifiers-and-budget.test.ts` 并纳入 `SECURITY_TEST_FILES`；通过 `npm run typecheck`、`npm run build`、`npm run test:security` 与 `git diff --check`。
+
+### P52 验收记录（2026-12-31）
+- **静态检查与构建**：`npm run typecheck`（后端 + Web）、`npm run build`（前端入口包 `276.97 kB` / gzip `89.07 kB`）、`npm run audit:prompts`（`souls=20, skills=5, findings=0`）与 `git diff --check` 全部 0 错误通过。
+- **专项回归**：`tests/unit/p52-quality-verifiers-and-budget.test.ts`（已纳入 `SECURITY_TEST_FILES`）6/6 通过——覆盖工作区引用路径/行号真实性与越界符号链接安全忽略、JSON 语法/密钥泄漏（不回显密文）/项目验证契约联动、真实 Playwright Chromium 首屏空白与水平溢出检测、确定性校验阻断 LLM 橡皮图章验收并触发 `high` 推理升档定点返工、群轮次 Token/时间预算早停与讨论收敛检测、以及 Dashboard 徽标契约。
+- **全量安全门禁**：`npm run test:runner` **16/16 pass**；`node scripts/run-tests.mjs --security --jobs 2`（249 文件）**1,471 pass / 0 fail / 5 skipped**（退出码 0）。
+
+
+---
+
+## P53–P55 后续演进规划（已纳入 Roadmap，按序逐项推进）
+
+### P53 多 Agent 协作结构化交接、只读取证讨论与三层记忆演进（已完成 · 2026-12-31）
+- **P53.1 结构化交接包（`AgentHandoffEnvelopeV1`）**：新增 `dispatcher/core/agent-handoff.ts`，在 `GroupChatOrchestrator` 与 `group-artifact-flow.ts` 中用结构化 `{ goalContract, summary, verifiedFacts, artifactRefs, openRisks, acceptanceChecks }` 替代裸文本截断，并内置 `redactSensitiveText` 防凭据外泄。
+- **P53.2 讨论期 0-token 确定性预取证**：`collectWorkspacePreEvidence` 在 `all_discuss` 首轮前自动采集有界目录树（跳过 `node_modules`/`.git`/`dist`）、`.kdk/verification.yaml` 摘要与有界 `git status --short` / `git diff --stat`，为纯文本讨论提供真实代码底座。
+- **P53.3 运行中中途纠偏（`Mid-Flight Steering`）**：`GroupChatOrchestrator.steerTurn` + `POST /api/agent-chat/threads/:id/group/steer`（已纳入 `isTenantScopedApiPath` 与跨租户隔离）+ `GroupChatBar.tsx` 实时注入栏，支持不取消在途任务直接追加高优先级纠偏约束并持久化 `stage: 'steering'` 轨迹。
+- **P53.4 三层记忆与 SQLite FTS5 混合检索**：`agent_memory_entries` 向前兼容新增 `status`（`active`/`proposed`）与 `kind: 'rule'`；建立 `agent_memory_fts` 虚拟表（支持中英文 CJK bigram + BM25 检索与优雅降级），新增 `GET /api/agent-memory/:namespace/search`、`POST /api/agent-memory/:namespace/rules`、`POST /api/agent-memory/:namespace/rules/:key/confirm`，激活规则自动提权召回。
+- **P53 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`（前端入口包 `278.52 kB` / gzip `89.57 kB`）、`npm run test:runner`（16/16 pass）与 `git diff --check` 全部通过；新增 `tests/unit/p53-handoff-steering-and-memory.test.ts`（纳入 `SECURITY_TEST_FILES`，4/4 pass）；全量 250 文件安全门禁 **1,475 pass / 0 fail / 5 skipped**。
+
+### P54 分布式联邦流式事件、质量感知自适应选路与容错切换（已完成 · 2026-12-31）
+- **P54.1 跨节点 SSE 实时事件流 + `P44.5` 多跳防环路收口**：Peer `remote-server.ts` 新增鉴权且租户隔离的 `GET /federation/tasks/:runId/stream` SSE 端点（推送 `snapshot`/`task_event`/`status`/`done`），`node-federation.ts` 提供 `subscribeRemoteTaskStream` 流式订阅客户端；`buildFederationMultiHopHeaders` 与 `TaskAuditContext.federationVia`/`federationHop` 完整实现入站 `X-KestrelDock-Via` 追加与 `X-KestrelDock-Hop` 递增，杜绝多跳转发覆盖绕过 HTTP 508 环路守卫。
+- **P54.2 Quality-Aware 联邦选路与局部熔断**：新增 `dispatcher/core/federation-quality-routing.ts`（`NodeQualityLedger`），按 `(nodeId, roleId)` 追踪滚动成功率、EMA 延迟与连续失败数；3 次连续失败自动开启冷却熔断（`quality_circuit_open`），`selectBestNodeForRole` 融合历史质量调分并在冷却期内自动跳过不稳定节点。
+- **P54.3 只读/幂等无感 Failover 与 CAS 产物去重**：`task-execution-engine.ts` 对 `'auto'` 路由的只读/幂等任务在遇传输/节点瞬时错误时按 `excludeNodeIds` 自动切换备用节点（非幂等写任务严格 fail-closed 不静默重放）；`/federation/task-file` 返回 `ETag` 与 `X-KestrelDock-Sha256` 并支持 `If-None-Match` 触发 `304 Not Modified` 零字节缓存命中。
+- **P54 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`、`git diff --check` 全部通过；新增 `tests/unit/p54-federation-streaming-quality-and-failover.test.ts`（纳入 `SECURITY_TEST_FILES`，4/4 pass，含真实双节点 SSE 实流 + 508 环路 + CAS 304 联调）；全量 251 文件安全门禁 **1,479 pass / 0 fail / 5 skipped**。
+
+### P55 Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本（已规划）
+- **P55.1 Golden Eval Harness**：支持将高价值任务一键收藏为评测用例，`kdk eval run` 结合确定性校验 + P48 脱盲裁判输出 A/B 质量/耗时/成本对比报告。
+- **P55.2 Agent 轨迹 → Workflow 草案提炼**：支持从成功的长对话/群聊一键解析工具调用、子代理委派与审批门禁，生成 `WorkflowStudio` 可编辑的 `draft` DAG。
+- **P55.3 Trace 时间线火焰图与返工成本账本**：Dashboard 展示 LLM/工具/远端等待耗时分布与返工 Token 损耗率，并同步推进 `BUG-020` 核心大文件拆分。
 

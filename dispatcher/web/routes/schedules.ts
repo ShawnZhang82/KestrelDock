@@ -338,6 +338,65 @@ export async function handleSchedulesRoutes(ctx: WebRouteContext): Promise<boole
     return true;
   }
 
+  const memSearchMatch = pathname.match(/^\/api\/agent-memory\/([^/]+)\/search$/);
+  if (method === 'GET' && memSearchMatch?.[1]) {
+    const namespace = safeDecodePathSegment(memSearchMatch[1]);
+    try {
+      const q = url.searchParams.get('q') ?? url.searchParams.get('query') ?? '';
+      const kindRaw = url.searchParams.get('kind');
+      const kinds: AgentMemoryKind[] | undefined =
+        kindRaw === 'cursor' || kindRaw === 'episodic' || kindRaw === 'semantic' || kindRaw === 'rule'
+          ? [kindRaw]
+          : undefined;
+      const includeProposed = url.searchParams.get('include_proposed') === '1' || url.searchParams.get('include_proposed') === 'true';
+      const hits = dispatcher.searchAgentMemory(namespace, {
+        query: q,
+        ...(kinds ? { kinds } : {}),
+        includeProposed,
+        tenantId,
+        limit: Number(url.searchParams.get('limit') ?? 10),
+      });
+      sendJson(res, 200, { namespace, query: q, hits });
+    } catch (err) {
+      sendJson(res, 400, { error: { code: 'memory_search_failed', message: err instanceof Error ? err.message : String(err) } });
+    }
+    return true;
+  }
+
+  const memRuleConfirmMatch = pathname.match(/^\/api\/agent-memory\/([^/]+)\/rules\/([^/]+)\/confirm$/);
+  if (method === 'POST' && memRuleConfirmMatch?.[1] && memRuleConfirmMatch[2]) {
+    const namespace = safeDecodePathSegment(memRuleConfirmMatch[1]);
+    const entryKey = safeDecodePathSegment(memRuleConfirmMatch[2]);
+    const entry = dispatcher.confirmAgentRuleMemory(namespace, entryKey, tenantId);
+    if (!entry) {
+      sendJson(res, 404, { error: { code: 'memory_not_found', message: 'Rule memory entry not found' } });
+    } else {
+      sendJson(res, 200, { entry });
+    }
+    return true;
+  }
+
+  const memRulesMatch = pathname.match(/^\/api\/agent-memory\/([^/]+)\/rules$/);
+  if (method === 'POST' && memRulesMatch?.[1]) {
+    const namespace = safeDecodePathSegment(memRulesMatch[1]);
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const ruleText = strField(body, 'rule', 'rule_text', 'ruleText', 'text') ?? '';
+      const entry = dispatcher.proposeAgentRuleMemory({
+        namespace,
+        ruleText,
+        entryKey: strField(body, 'entry_key', 'entryKey'),
+        source: strField(body, 'source'),
+        autoConfirm: body['auto_confirm'] === true || body['autoConfirm'] === true,
+        tenantId: tenantId ?? null,
+      });
+      sendJson(res, 201, { entry });
+    } catch (err) {
+      sendJson(res, 400, { error: { code: 'invalid_rule_memory', message: err instanceof Error ? err.message : String(err) } });
+    }
+    return true;
+  }
+
   const memKeyMatch = pathname.match(/^\/api\/agent-memory\/([^/]+)\/([^/]+)$/);
   if (memKeyMatch?.[1] && memKeyMatch[2]) {
     const namespace = safeDecodePathSegment(memKeyMatch[1]);
@@ -356,7 +415,13 @@ export async function handleSchedulesRoutes(ctx: WebRouteContext): Promise<boole
       try {
         const kindRaw = strField(body, 'kind');
         const kind: AgentMemoryKind =
-          kindRaw === 'cursor' ? 'cursor' : kindRaw === 'semantic' ? 'semantic' : 'episodic';
+          kindRaw === 'cursor'
+            ? 'cursor'
+            : kindRaw === 'semantic'
+              ? 'semantic'
+              : kindRaw === 'rule'
+                ? 'rule'
+                : 'episodic';
         const entry = dispatcher.putAgentMemoryEntry({
           namespace,
           entryKey,
@@ -390,7 +455,7 @@ export async function handleSchedulesRoutes(ctx: WebRouteContext): Promise<boole
     if (method === 'GET') {
       const kindParam = url.searchParams.get('kind');
       const kind: AgentMemoryKind | undefined =
-        kindParam === 'cursor' || kindParam === 'semantic' || kindParam === 'episodic'
+        kindParam === 'cursor' || kindParam === 'semantic' || kindParam === 'episodic' || kindParam === 'rule'
           ? kindParam
           : undefined;
       const entries = dispatcher.listAgentMemoryEntries(namespace, {

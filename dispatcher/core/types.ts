@@ -1338,6 +1338,9 @@ export interface TaskAuditContext {
   platformOperator?: boolean;
   /** Cryptographically verified origin node ID from a signed federation principal assertion (never from raw forwarding headers). */
   trustedOriginNodeId?: string | null;
+  /** P44.5: Propagated multi-hop federation via chain & hop count for loop protection. */
+  federationVia?: string[];
+  federationHop?: number;
   originNodeId: string | null;
   parentRunId: string | null;
   workflowId?: string | null;

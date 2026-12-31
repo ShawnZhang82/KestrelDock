@@ -1,6 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import type { ChatFileAttachment } from './chat-file-attachments.js';
+import {
+  buildAgentHandoffEnvelope,
+  formatHandoffEnvelopesForPrompt,
+  type AgentHandoffEnvelopeV1,
+} from './agent-handoff.js';
+import {
+  formatSurgicalReworkPrompt,
+  runDeliverableVerification,
+  type DeliverableVerificationReport,
+  type VerificationFinding,
+} from './deliverable-verifiers.js';
 import { runArtifactAllDiscussTurn } from './group-artifact-flow.js';
+import {
+  GroupTurnBudgetTracker,
+  resolveReworkEscalatedReasoningMode,
+} from './group-turn-budget.js';
+import { redactSensitiveText } from './secret-hygiene.js';
+import type { ReasoningMode } from './types.js';
 import type {
   AgentChatMessageRecord,
   GroupChatMemberRecord,
@@ -41,6 +58,8 @@ export interface GroupRunMemberParams {
   workspace?: string;
   tenantId?: string | null;
   chatThreadId?: string | null;
+  reworkRound?: number;
+  reasoningModeOverride?: ReasoningMode;
   onTaskDispatched?: (runId: string) => void;
   isCancelled?: () => boolean;
 }
@@ -50,6 +69,7 @@ export interface GroupRunMemberResult {
   status: string;
   summary: string;
   files?: ChatFileAttachment[];
+  tokensUsed?: number;
 }
 
 export interface GroupOrchestratorDeps {
@@ -272,6 +292,25 @@ export interface RunGroupTurnOptions {
   progressIntervalMs?: number;
   discussionRounds?: number;
   artifactWorkspaceDir?: string;
+  maxWallClockMs?: number;
+  maxTotalTokens?: number;
+  earlyStopOnConvergence?: boolean;
+}
+
+function readTaskTokensFromStore(store: StateStore, taskRunId: string | null | undefined): number {
+  if (!taskRunId) return 0;
+  try {
+    const raw = store.getTask(taskRunId)?.metricsJson;
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const direct = parsed['totalTokens'] ?? parsed['total_tokens'] ?? parsed['tokensUsed'] ?? parsed['tokens_used'];
+    if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) return direct;
+    const promptTok = typeof parsed['promptTokens'] === 'number' ? parsed['promptTokens'] : (typeof parsed['prompt_tokens'] === 'number' ? parsed['prompt_tokens'] : 0);
+    const compTok = typeof parsed['completionTokens'] === 'number' ? parsed['completionTokens'] : (typeof parsed['completion_tokens'] === 'number' ? parsed['completion_tokens'] : 0);
+    return promptTok + compTok;
+  } catch {
+    return 0;
+  }
 }
 
 function memberTimeoutMsFallback(store: StateStore, _member: GroupChatMemberRecord, taskRunId: string): number {
@@ -344,9 +383,65 @@ export class GroupChatOrchestrator {
   private readonly deps: GroupOrchestratorDeps;
   private readonly cancelledTurnIds = new Set<string>();
   private readonly activeTasksByTurn = new Map<string, Set<string>>();
+  private readonly steeringByTurn = new Map<string, Array<{ text: string; createdAt: string }>>();
 
   constructor(deps: GroupOrchestratorDeps) {
     this.deps = deps;
+  }
+
+  /**
+   * P53.3: Mid-Flight Steering — inject a user correction into a running group turn
+   * without cancelling in-progress work; absorbed by subsequent stages/rounds.
+   */
+  public steerTurn(
+    turnId: string,
+    instruction: string,
+    tenantId?: string | null,
+  ): { ok: boolean; queuedCount: number; turnId: string } {
+    const clean = redactSensitiveText((instruction ?? '').trim()).slice(0, 1500);
+    if (!clean) throw new Error('Steering instruction must be non-empty');
+    const cur = this.deps.stateStore.getGroupTurn(turnId);
+    if (!cur || cur.status !== 'running' || this.cancelledTurnIds.has(turnId)) {
+      throw new Error(`No running group turn found for steering: ${turnId}`);
+    }
+    if (tenantId !== undefined && tenantId !== null && (cur.tenantId ?? null) !== tenantId) {
+      throw new Error('Cannot steer group turn owned by another tenant');
+    }
+    let list = this.steeringByTurn.get(turnId);
+    if (!list) {
+      list = [];
+      this.steeringByTurn.set(turnId, list);
+    }
+    if (list.length >= 10) {
+      throw new Error('Maximum mid-flight steering instructions (10) reached for this turn');
+    }
+    const createdAt = new Date().toISOString();
+    list.push({ text: clean, createdAt });
+    this.deps.stateStore.appendChatMessage({
+      threadId: cur.threadId,
+      targetKind: 'team',
+      targetId: cur.threadId,
+      senderRole: 'system',
+      senderLabel: '中途纠偏',
+      content: `🎯 用户中途纠偏（已注入本轮后续阶段）：${clean}`,
+      metadata: {
+        groupTurnId: turnId,
+        speakerKind: 'system',
+        stage: 'steering',
+        steeringInstruction: clean,
+      },
+      tenantId: cur.tenantId ?? null,
+    });
+    return { ok: true, queuedCount: list.length, turnId };
+  }
+
+  private formatSteeringBlock(turnId: string): string {
+    const list = this.steeringByTurn.get(turnId);
+    if (!list || list.length === 0) return '';
+    return [
+      '## 用户中途纠偏指令（最高优先级，必须严格遵循）',
+      ...list.map((item, idx) => `${idx + 1}. ${item.text}`),
+    ].join('\n');
   }
 
   public cancelTurn(turnId: string): boolean {
@@ -460,6 +555,11 @@ export class GroupChatOrchestrator {
       const memberByKey = new Map(members.map((m) => [m.memberKey, m]));
       const ctxSummary = this.contextSummary(turn.threadId, turnId, effectiveTenantId);
       const maxRework = Math.min(2, Math.max(0, options.maxReworkRounds ?? 1));
+      const budget = new GroupTurnBudgetTracker({
+        ...(options.maxWallClockMs !== undefined ? { maxWallClockMs: options.maxWallClockMs } : {}),
+        ...(options.maxTotalTokens !== undefined ? { maxTotalTokens: options.maxTotalTokens } : {}),
+        ...(options.earlyStopOnConvergence !== undefined ? { earlyStopOnConvergence: options.earlyStopOnConvergence } : {}),
+      });
       const commonRunOpts = {
         targetNode: options.targetNode ?? null,
         workspace: options.workspace,
@@ -493,6 +593,7 @@ export class GroupChatOrchestrator {
         member: GroupChatMemberRecord,
         prompt: string,
         purpose: GroupRunPurpose,
+        runExtra?: { reworkRound?: number; reasoningModeOverride?: ReasoningMode },
       ): Promise<GroupRunMemberResult & { liveMsg?: AgentChatMessageRecord | null }> => {
         let trackedTaskId: string | null = null;
         let liveMsg: AgentChatMessageRecord | null = null;
@@ -532,6 +633,8 @@ export class GroupChatOrchestrator {
             purpose,
             traceId,
             ...commonRunOpts,
+            ...(runExtra?.reworkRound !== undefined ? { reworkRound: runExtra.reworkRound } : {}),
+            ...(runExtra?.reasoningModeOverride ? { reasoningModeOverride: runExtra.reasoningModeOverride } : {}),
             targetNode: member.nodeId ?? options.targetNode ?? null,
             isCancelled: () => this.isCancelled(turnId),
             onTaskDispatched: (taskRunId) => {
@@ -546,6 +649,7 @@ export class GroupChatOrchestrator {
             },
           });
           clearLiveTimer();
+          budget.recordTokens(res.tokensUsed ?? readTaskTokensFromStore(store, res.taskRunId));
           if (liveMsg && this.isCancelled(turnId)) {
             liveMsg = updateLiveRecord(liveMsg, member, member.isCoordinator ? 'coordinator' : 'member', 'cancelled', '本轮已取消，该任务执行已中止。', {
               taskRunId: res.taskRunId ?? trackedTaskId,
@@ -661,6 +765,8 @@ export class GroupChatOrchestrator {
           artifactWorkspaceDir: options.artifactWorkspaceDir ?? null,
           maxDiscussionRounds: Math.min(3, Math.max(1, Math.round(options.discussionRounds ?? cfg.discussionRounds ?? 2))),
           tenantId: effectiveTenantId,
+          budget,
+          getSteeringBlock: () => this.formatSteeringBlock(turnId),
           isCancelled: () => this.isCancelled(turnId),
           updateStage: (stage) => store.updateGroupTurn(turnId, { stage } as never),
           run,
@@ -775,28 +881,40 @@ export class GroupChatOrchestrator {
         { plan: parsed.assignments },
       );
 
-      const byKeyOut = new Map<string, { summary: string; taskRunId: string | null; status: string; files?: ChatFileAttachment[] }>();
+      const byKeyOut = new Map<string, { summary: string; taskRunId: string | null; status: string; files?: ChatFileAttachment[]; handoff?: AgentHandoffEnvelopeV1 }>();
       const assignByKey = new Map(parsed.assignments.map((a) => [a.memberKey, a]));
       const batches = topoBatches(parsed.assignments);
       for (const batchKeys of batches) {
         if (this.isCancelled(turnId)) return;
+        const steeringBlock = this.formatSteeringBlock(turnId);
         await Promise.all(
           batchKeys.map(async (mk) => {
             const m = memberByKey.get(mk)!;
             const a = assignByKey.get(mk)!;
-            const depContext = a.dependsOn.length > 0
-              ? `## 前置依赖成员的交付摘要\n${a.dependsOn.map((dk) => {
-                  const depMember = memberByKey.get(dk);
-                  const out = byKeyOut.get(dk);
-                  return `- ${depMember?.label ?? dk}：${(out?.summary ?? '').slice(0, 2000)}`;
-                }).join('\n')}`
-              : '';
+            const depEnvelopes = a.dependsOn
+              .map((dk) => byKeyOut.get(dk)?.handoff)
+              .filter((env): env is AgentHandoffEnvelopeV1 => Boolean(env));
+            const depContext = [
+              formatHandoffEnvelopesForPrompt(depEnvelopes),
+              steeringBlock,
+            ].filter(Boolean).join('\n\n');
             const res = await run(m, this.memberPrompt(m, `${a.subTask}${a.expectedDeliverable ? `\n\n交付标准：${a.expectedDeliverable}` : ''}`, ctxSummary, depContext), 'execute');
-            byKeyOut.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}) });
+            const handoff = buildAgentHandoffEnvelope({
+              fromMemberKey: m.memberKey,
+              fromLabel: m.label,
+              roleId: m.roleId,
+              status: res.status,
+              goalContract: a.subTask,
+              summary: res.summary,
+              files: res.files,
+              expectedDeliverable: a.expectedDeliverable,
+            });
+            byKeyOut.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}), handoff });
             if (this.isCancelled(turnId)) return;
             reportRunBubble('member', m.label, m.memberKey, 'reply', res.summary, {
               taskRunId: res.taskRunId,
               status: res.status,
+              handoffVersion: '1',
             }, res);
           }),
         );
@@ -818,9 +936,32 @@ export class GroupChatOrchestrator {
       };
 
       store.updateGroupTurn(turnId, { stage: 'reviewing' });
+      const detVerifyByKey = new Map<string, DeliverableVerificationReport>();
+      for (const a of parsed.assignments) {
+        const out = byKeyOut.get(a.memberKey);
+        if (!out) continue;
+        const det = runDeliverableVerification({
+          workspaceDir: options.workspace ?? options.artifactWorkspaceDir ?? null,
+          reportText: out.summary,
+          checkProjectContract: false,
+        });
+        detVerifyByKey.set(a.memberKey, det);
+      }
+
       const reviewRes = await run(coordinator, buildReviewPrompt(parsed.assignments), 'review');
       if (this.isCancelled(turnId)) return;
       const verdicts = parseReviewVerdicts(extractJsonObjectFromText(reviewRes.summary), parsed.assignments.map((a) => a.memberKey));
+      for (const v of verdicts) {
+        const det = detVerifyByKey.get(v.memberKey);
+        if (det && !det.ok) {
+          v.approved = false;
+          const detIssues = det.findings
+            .filter((f) => f.severity === 'critical' || f.severity === 'high')
+            .map((f) => `[${f.location}] ${f.observed}`)
+            .join('；');
+          v.issues = v.issues ? `${v.issues}；${detIssues}` : detIssues;
+        }
+      }
       let pendingRework = verdicts.filter((v) => !v.approved);
       const labelOf = (k: string) => memberByKey.get(k)?.label ?? k;
 
@@ -836,28 +977,82 @@ export class GroupChatOrchestrator {
       );
 
       let round = 0;
+      let escalatedReasoningUsed: ReasoningMode | null = null;
       while (pendingRework.length > 0 && round < maxRework) {
         if (this.isCancelled(turnId)) return;
+        const budgetExhausted = budget.isExhausted();
+        if (budgetExhausted.exhausted && budgetExhausted.reason) {
+          budget.markEarlyStopped(budgetExhausted.reason);
+          bubble('system', '系统提示', null, 'note', `预算早停：${budgetExhausted.reason}，跳过剩余返工轮次并进入汇总。`);
+          break;
+        }
         round += 1;
+        const escalatedMode = resolveReworkEscalatedReasoningMode(round);
+        if (escalatedMode) escalatedReasoningUsed = escalatedMode;
         store.updateGroupTurn(turnId, { stage: 'rework' });
         await Promise.all(
           pendingRework.map(async (v) => {
             const m = memberByKey.get(v.memberKey)!;
             const a = assignByKey.get(v.memberKey)!;
             const prev = byKeyOut.get(v.memberKey)?.summary ?? '';
+            const det = detVerifyByKey.get(v.memberKey);
+            const syntheticFindings: VerificationFinding[] = det && det.findings.length > 0
+              ? det.findings
+              : [{
+                  id: `review_${v.memberKey}_r${round}`,
+                  verifierId: 'coordinator_review',
+                  severity: 'high',
+                  location: a.expectedDeliverable || m.label,
+                  expected: a.expectedDeliverable || '达到交付标准',
+                  observed: v.issues || '调度验收未达标',
+                  ...(v.reworkHint ? { reproHint: v.reworkHint } : {}),
+                }];
+            const surgicalBlock = formatSurgicalReworkPrompt({
+              findings: syntheticFindings,
+              passedChecks: det?.passedChecks ?? [],
+              reworkRound: round,
+              escalatedReasoningMode: escalatedMode ?? null,
+              reviewerNotes: v.reworkHint || v.issues,
+            });
+            const steeringBlock = this.formatSteeringBlock(turnId);
             const reworkPrompt = this.memberPrompt(
               m,
               `${a.subTask}`,
               '',
-              `## 你之前的交付（初稿）\n${prev.slice(0, 3000)}\n\n## 调度验收未通过原因\n${v.issues}\n\n## 返工要求\n${v.reworkHint || '请针对验收问题修正并给出完整修订后的交付物'}`,
+              [
+                steeringBlock,
+                `## 你之前的交付（节选）\n${prev.slice(0, 2200)}`,
+                surgicalBlock,
+              ].filter(Boolean).join('\n\n'),
             );
-            const res = await run(m, reworkPrompt, 'rework');
-            byKeyOut.set(v.memberKey, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}) });
+            const res = await run(m, reworkPrompt, 'rework', {
+              reworkRound: round,
+              ...(escalatedMode ? { reasoningModeOverride: escalatedMode } : {}),
+            });
+            const reworkVerify = runDeliverableVerification({
+              workspaceDir: options.workspace ?? options.artifactWorkspaceDir ?? null,
+              reportText: res.summary,
+              checkProjectContract: false,
+            });
+            const reworkedHandoff = buildAgentHandoffEnvelope({
+              fromMemberKey: m.memberKey,
+              fromLabel: m.label,
+              roleId: m.roleId,
+              status: res.status,
+              goalContract: a.subTask,
+              summary: res.summary,
+              files: res.files,
+              expectedDeliverable: a.expectedDeliverable,
+              verification: reworkVerify,
+            });
+            byKeyOut.set(v.memberKey, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}), handoff: reworkedHandoff });
+            detVerifyByKey.set(v.memberKey, reworkVerify);
             if (this.isCancelled(turnId)) return;
             reportRunBubble('member', m.label, m.memberKey, 'rework', res.summary, {
               taskRunId: res.taskRunId,
               status: res.status,
               reworkRound: round,
+              ...(escalatedMode ? { reasoningMode: escalatedMode } : {}),
             }, res);
           }),
         );
@@ -870,6 +1065,17 @@ export class GroupChatOrchestrator {
         const reReviewRes = await run(coordinator, buildReviewPrompt(reTargets), 'review');
         if (this.isCancelled(turnId)) return;
         const reVerdicts = parseReviewVerdicts(extractJsonObjectFromText(reReviewRes.summary), reTargets.map((a) => a.memberKey));
+        for (const rv of reVerdicts) {
+          const det = detVerifyByKey.get(rv.memberKey);
+          if (det && !det.ok) {
+            rv.approved = false;
+            const detIssues = det.findings
+              .filter((f) => f.severity === 'critical' || f.severity === 'high')
+              .map((f) => `[${f.location}] ${f.observed}`)
+              .join('；');
+            rv.issues = rv.issues ? `${rv.issues}；${detIssues}` : detIssues;
+          }
+        }
         pendingRework = reVerdicts.filter((v) => !v.approved);
       }
       if (this.isCancelled(turnId)) return;
@@ -878,17 +1084,34 @@ export class GroupChatOrchestrator {
       const failedFinalMembers = parsed.assignments.filter(
         (a) => (byKeyOut.get(a.memberKey)?.status ?? 'unknown') !== 'succeeded',
       );
-      const finalContrib = parsed.assignments.map((a) => {
-        const m = memberByKey.get(a.memberKey)!;
-        const out = byKeyOut.get(a.memberKey);
-        return `### ${m.label}（负责：${a.subTask}，执行状态：${out?.status ?? 'unknown'}）\n${(out?.summary ?? '').slice(0, 3000)}`;
-      }).join('\n\n');
+      const finalEnvelopes = parsed.assignments
+        .map((a) => byKeyOut.get(a.memberKey)?.handoff)
+        .filter((env): env is AgentHandoffEnvelopeV1 => Boolean(env));
+      const finalContrib = finalEnvelopes.length > 0
+        ? formatHandoffEnvelopesForPrompt(finalEnvelopes, '## 成员最终结构化交付包')
+        : parsed.assignments.map((a) => {
+            const m = memberByKey.get(a.memberKey)!;
+            const out = byKeyOut.get(a.memberKey);
+            return `### ${m.label}（负责：${a.subTask}，执行状态：${out?.status ?? 'unknown'}）\n${(out?.summary ?? '').slice(0, 3000)}`;
+          }).join('\n\n');
+      const summarySteering = this.formatSteeringBlock(turnId);
       const sumRes = await run(
         coordinator,
-        `你是群聊团队协调者「${coordinator.label}」。请把成员的最终交付整合成一份面向用户的中文最终交付结论，条理清晰、可直接使用，不要描述内部协调过程。必须如实反映各项执行状态：若某项失败、超时或未达交付标准，必须明确写出来，严禁把未完成的任务说成已完成；保留成员给出的真实文件路径（若有）。\n\n## 用户原始需求\n${turn.prompt}\n\n## 成员最终交付\n${finalContrib}\n\n只输出最终交付正文。`,
+        [
+          `你是群聊团队协调者「${coordinator.label}」。请把成员的最终交付整合成一份面向用户的中文最终交付结论，条理清晰、可直接使用，不要描述内部协调过程。必须如实反映各项执行状态：若某项失败、超时或未达交付标准，必须明确写出来，严禁把未完成的任务说成已完成；保留成员给出的真实文件路径（若有）。`,
+          `## 用户原始需求\n${turn.prompt}`,
+          summarySteering,
+          finalContrib,
+          '只输出最终交付正文。',
+        ].filter(Boolean).join('\n\n'),
         'summary',
       );
       if (this.isCancelled(turnId)) return;
+      const finalVerification = runDeliverableVerification({
+        workspaceDir: options.workspace ?? options.artifactWorkspaceDir ?? null,
+        reportText: sumRes.summary,
+        checkProjectContract: true,
+      });
       const finalChildRuns = parsed.assignments
         .map((a) => {
           const out = byKeyOut.get(a.memberKey);
@@ -900,6 +1123,16 @@ export class GroupChatOrchestrator {
       bubble('coordinator', coordinator.label, coordinator.memberKey, 'summary', sumRes.summary, {
         ...(sumRes.taskRunId ? { taskRunId: sumRes.taskRunId } : {}),
         status: sumRes.status,
+        deliverableVerification: {
+          ok: finalVerification.ok,
+          verifiers: finalVerification.verifiers,
+          blockingCount: finalVerification.blockingCount,
+          findingCount: finalVerification.findings.length,
+          summary: finalVerification.summary,
+          reworked: round > 0,
+          ...(escalatedReasoningUsed ? { escalatedReasoningMode: escalatedReasoningUsed } : {}),
+        },
+        turnBudget: budget.snapshot(),
         ...(finalChildRuns.length > 0 ? { childRuns: finalChildRuns } : {}),
         ...(() => {
           const merged: ChatFileAttachment[] = [];
@@ -928,6 +1161,7 @@ export class GroupChatOrchestrator {
     } finally {
       this.activeTasksByTurn.delete(turnId);
       this.cancelledTurnIds.delete(turnId);
+      this.steeringByTurn.delete(turnId);
     }
   }
 

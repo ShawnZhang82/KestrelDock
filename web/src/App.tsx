@@ -1822,6 +1822,14 @@ export function App() {
                   onNewTopic={() => openNewGroupThread(groupChatTeamId)}
                   onApplyConfig={groupChat.applyConfig}
                   onCancelTurn={groupChat.cancelActiveTurn}
+                  onSteerTurn={activeThreadId ? async (instruction: string) => {
+                    await api.steerGroupTurn(activeThreadId, instruction);
+                    showToast('ok', lang === 'zh' ? '已注入中途纠偏指令（将在下一阶段生效）' : 'Steering instruction injected for next stage');
+                    const reloaded = await api.getChatMessages(activeThreadId).catch(() => null);
+                    if (reloaded?.messages && activeThreadIdRef.current === activeThreadId) {
+                      setMessages(normalizeChatMessages(reloaded.messages));
+                    }
+                  } : undefined}
                   onNotify={(tone, text) => { if (tone === 'err') setSendError(text); else showToast(tone, text); }}
                 />
               ) : composerMode !== 'arena' ? (() => {

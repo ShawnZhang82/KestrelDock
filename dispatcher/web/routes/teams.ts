@@ -394,6 +394,12 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         remoteAgentId: typeof m['remoteAgentId'] === 'string' ? m['remoteAgentId'] : (typeof m['remote_agent_id'] === 'string' ? m['remote_agent_id'] : null),
         isCoordinator: m['isCoordinator'] === true,
       })) : undefined;
+      const rawBudgetMs = 'max_wall_clock_ms' in body ? body['max_wall_clock_ms'] : body['maxWallClockMs'];
+      const rawBudgetTok = 'max_total_tokens' in body ? body['max_total_tokens'] : body['maxTotalTokens'];
+      const rawEarlyStop = 'early_stop_on_convergence' in body ? body['early_stop_on_convergence'] : body['earlyStopOnConvergence'];
+      const maxWallClockMs = typeof rawBudgetMs === 'number' && Number.isFinite(rawBudgetMs) && rawBudgetMs > 0 ? rawBudgetMs : undefined;
+      const maxTotalTokens = typeof rawBudgetTok === 'number' && Number.isFinite(rawBudgetTok) && rawBudgetTok > 0 ? rawBudgetTok : undefined;
+      const earlyStopOnConvergence = typeof rawEarlyStop === 'boolean' ? rawEarlyStop : undefined;
       const result = dispatcher.agentTeams.startGroupTurn({
         threadId: optStrOrNull(body, 'thread_id', 'threadId') ?? null,
         teamId: strField(body, 'team_id', 'teamId') ?? '',
@@ -402,6 +408,9 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         ...(members ? { members } : {}),
         ...(groupPolicy ? { policy: groupPolicy } : {}),
         ...(rawRounds !== undefined ? { discussionRounds: rawRounds as number } : {}),
+        ...(maxWallClockMs !== undefined ? { maxWallClockMs } : {}),
+        ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
+        ...(earlyStopOnConvergence !== undefined ? { earlyStopOnConvergence } : {}),
         targetNode: optStrOrNull(body, 'target_node', 'targetNode') ?? null,
         workspace: strField(body, 'workspace') ?? undefined,
         ...(tenantId !== undefined ? { tenantId } : {}),
@@ -527,6 +536,31 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       }
       return true;
     }
+  }
+
+  const groupSteerMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/group\/steer$/);
+  if (method === 'POST' && groupSteerMatch?.[1]) {
+    const threadId = safeDecodePathSegment(groupSteerMatch[1]);
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const instruction = strField(body, 'instruction', 'message', 'text') ?? '';
+    if (!instruction) {
+      sendJson(res, 400, { error: { code: 'invalid_steering_instruction', message: 'instruction is required' } });
+      return true;
+    }
+    try {
+      const result = dispatcher.agentTeams.steerGroupTurnByThread(threadId, instruction, tenantId);
+      sendJson(res, 200, result);
+    } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        sendJson(res, 403, { error: { code: err.code, message: err.message } });
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendJson(res, msg.includes('No active') || msg.includes('No running') ? 409 : 400, {
+          error: { code: 'group_steer_failed', message: msg },
+        });
+      }
+    }
+    return true;
   }
 
   const groupTurnActionMatch = pathname.match(/^\/api\/agent-chat\/group\/turns\/([^/]+)\/(cancel|status)$/);

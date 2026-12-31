@@ -359,6 +359,65 @@ export function ConversationStage({
                       {m.role !== 'user' && reasoningModeBadgeLabel(metaObj['reasoningMode'], lang) && (
                         <span class="status-chip" data-reasoning-badge>{reasoningModeBadgeLabel(metaObj['reasoningMode'], lang)}</span>
                       )}
+                      {m.role !== 'user' && metaObj['deliverableVerification'] && typeof metaObj['deliverableVerification'] === 'object' && (() => {
+                        const dv = metaObj['deliverableVerification'] as {
+                          ok?: boolean;
+                          blockingCount?: number;
+                          findingCount?: number;
+                          summary?: string;
+                          reworked?: boolean;
+                          escalatedReasoningMode?: string;
+                        };
+                        const ok = dv.ok !== false;
+                        const label = ok
+                          ? (dv.reworked
+                              ? (lang === 'zh'
+                                  ? `✓ 定点返工验收通过${dv.escalatedReasoningMode ? ` · ${dv.escalatedReasoningMode}` : ''}`
+                                  : `✓ Verified after rework${dv.escalatedReasoningMode ? ` · ${dv.escalatedReasoningMode}` : ''}`)
+                              : (lang === 'zh' ? '✓ 确定性校验通过' : '✓ Verified'))
+                          : (lang === 'zh'
+                              ? `⚠ 校验发现 ${dv.blockingCount ?? dv.findingCount ?? 1} 项缺陷`
+                              : `⚠ ${dv.blockingCount ?? dv.findingCount ?? 1} verification issue(s)`);
+                        return (
+                          <span
+                            class={`status-chip ${ok ? 'ok' : 'warn'}`}
+                            data-deliverable-verification-badge={ok ? 'ok' : 'warn'}
+                            style={{ fontSize: '10.5px' }}
+                            title={dv.summary || label}
+                          >
+                            {label}
+                          </span>
+                        );
+                      })()}
+                      {m.role !== 'user' && metaObj['turnBudget'] && typeof metaObj['turnBudget'] === 'object' && (() => {
+                        const tb = metaObj['turnBudget'] as {
+                          elapsedMs?: number;
+                          tokensUsed?: number;
+                          earlyStopped?: boolean;
+                          earlyStopReason?: string | null;
+                        };
+                        const elapsedSec = typeof tb.elapsedMs === 'number' ? Math.max(1, Math.round(tb.elapsedMs / 1000)) : 0;
+                        const tokens = typeof tb.tokensUsed === 'number' ? tb.tokensUsed : 0;
+                        if (!tb.earlyStopped && tokens <= 0) return null;
+                        const text = tb.earlyStopped
+                          ? (lang === 'zh' ? '⚡ 已早停收敛' : '⚡ Early-stopped')
+                          : `${tokens.toLocaleString()} tok · ${elapsedSec}s`;
+                        const tip = [
+                          tb.earlyStopReason ? tb.earlyStopReason : '',
+                          tokens > 0 ? `${tokens.toLocaleString()} tokens` : '',
+                          elapsedSec > 0 ? `${elapsedSec}s` : '',
+                        ].filter(Boolean).join(' · ');
+                        return (
+                          <span
+                            class={`status-chip ${tb.earlyStopped ? 'accent' : ''}`}
+                            data-turn-budget-badge
+                            style={{ fontSize: '10.5px' }}
+                            title={tip || text}
+                          >
+                            {text}
+                          </span>
+                        );
+                      })()}
                       {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
                       {m.role !== 'user' && <MarkdownCopyButton text={m.content} zh={lang !== 'en'} />}
                     </div>

@@ -5,6 +5,23 @@ import type { AgentChatMessageRecord, GroupChatMemberRecord, StateStore } from '
 import type { ChatFileAttachment } from './chat-file-attachments.js';
 import type { GroupRunPurpose } from './group-chat-orchestrator.js';
 import {
+  buildAgentHandoffEnvelope,
+  collectWorkspacePreEvidence,
+  formatHandoffEnvelopesForPrompt,
+  type AgentHandoffEnvelopeV1,
+} from './agent-handoff.js';
+import {
+  formatSurgicalReworkPrompt,
+  runDeliverableVerification,
+  type DeliverableVerificationReport,
+} from './deliverable-verifiers.js';
+import {
+  assessDiscussionConvergence,
+  resolveReworkEscalatedReasoningMode,
+  type GroupTurnBudgetTracker,
+} from './group-turn-budget.js';
+import type { ReasoningMode } from './types.js';
+import {
   classifyGroupArtifactIntent,
   assertSafeWritePath,
   writeSpecVersion,
@@ -54,9 +71,16 @@ export interface ArtifactFlowContext {
   artifactWorkspaceDir: string | null;
   maxDiscussionRounds: number;
   tenantId: string | null;
+  budget?: GroupTurnBudgetTracker;
+  getSteeringBlock?: () => string;
   isCancelled: () => boolean;
   updateStage: (stage: string) => void;
-  run: (member: GroupChatMemberRecord, prompt: string, purpose: GroupRunPurpose) => Promise<FlowRunResult>;
+  run: (
+    member: GroupChatMemberRecord,
+    prompt: string,
+    purpose: GroupRunPurpose,
+    opts?: { reworkRound?: number; reasoningModeOverride?: ReasoningMode },
+  ) => Promise<FlowRunResult>;
   bubble: (
     speakerKind: 'member' | 'coordinator' | 'system',
     label: string,
@@ -246,9 +270,21 @@ async function runDiscussionPhase(
   const discussionHadFailure: string[] = [];
   const discussionChildRuns: Array<{ run_id: string; role: string; status: string; summary: string }> = [];
   const isCrud = typeof opts.crudBaseText === 'string' && opts.crudBaseText.length > 0;
+  const preEvidence = collectWorkspacePreEvidence(ctx.artifactWorkspaceDir);
+  const preEvidenceBlock = preEvidence?.formattedText ?? '';
 
   for (let round = 1; round <= maxRounds; round++) {
     if (ctx.isCancelled()) return { aborted: true, lastRoundItems: [], completedRounds, consensusReached, convergedPlan, discussionChildRuns, discussionHadFailure };
+    if (round >= 2 && ctx.budget) {
+      const budgetStop = ctx.budget.shouldEarlyStopDiscussion(0.3);
+      if (budgetStop.stop && budgetStop.reason) {
+        ctx.budget.markEarlyStopped(budgetStop.reason);
+        consensusReached = true;
+        ctx.bubble('system', '系统提示', null, 'note', `预算早停：${budgetStop.reason}`);
+        break;
+      }
+    }
+    const prevRoundSpeeches = lastRoundItems.map((it) => it.summary);
     ctx.updateStage('discussing');
     const prevSpeeches = round > 1
       ? `## 上一轮全体成员的观点（请互相评议、取长补短）\n${lastRoundItems.map((it) => `### ${it.label}\n${it.summary.slice(0, 1800)}`).join('\n\n')}`
@@ -277,10 +313,13 @@ async function runDiscussionPhase(
     for (const wave of chunkArray(discussMembers, 4)) {
       if (ctx.isCancelled()) return { aborted: true, lastRoundItems: [], completedRounds, consensusReached, convergedPlan, discussionChildRuns, discussionHadFailure };
       const waveItems = await Promise.all(wave.map(async (m) => {
+        const steeringBlock = ctx.getSteeringBlock?.() ?? '';
         const prompt = [
           `你是群聊团队中的方案讨论成员「${m.label}」（角色 ${m.roleId}）。${m.responsibility ? `你的分工视角：${m.responsibility}。` : ''}`,
           isCrud ? DISCUSSION_RULES_CRUD : DISCUSSION_RULES,
           `## 你的任务（${round === 1 ? '第 1 轮：独立提案' : `第 ${round} 轮：互评与收敛`}）\n${taskInstruction}`,
+          steeringBlock,
+          preEvidenceBlock,
           artifactBlock,
           prevSpeeches,
           issueFocus,
@@ -338,6 +377,19 @@ async function runDiscussionPhase(
       }
       if (ctx.isCancelled()) return { aborted: true, lastRoundItems: [], completedRounds, consensusReached, convergedPlan, discussionChildRuns, discussionHadFailure };
       if (consensusReached && round >= 2) break;
+      if (round >= 2 && round < maxRounds && (!ctx.budget || ctx.budget.earlyStopOnConvergence)) {
+        const conv = assessDiscussionConvergence({
+          prevSpeeches: prevRoundSpeeches,
+          currentSpeeches: lastRoundItems.map((it) => it.summary),
+          openIssues,
+        });
+        if (conv.converged && conv.reason) {
+          consensusReached = true;
+          ctx.budget?.markEarlyStopped(conv.reason);
+          ctx.bubble('system', '系统提示', null, 'note', `收敛早停：${conv.reason}`);
+          break;
+        }
+      }
     }
   }
 
@@ -399,26 +451,29 @@ async function executeAssignments(
   opts: { strictSpecText?: string; contractHeader?: string },
 ): Promise<ExecOutcome> {
   ctx.updateStage('executing');
-  const outByKey = new Map<string, { summary: string; taskRunId: string | null; status: string; files?: ChatFileAttachment[] }>();
+  const outByKey = new Map<string, { summary: string; taskRunId: string | null; status: string; files?: ChatFileAttachment[]; handoff?: AgentHandoffEnvelopeV1 }>();
   const assignByKey = new Map(assignments.map((a) => [a.memberKey, a]));
   const execChildRuns: Array<{ run_id: string; role: string; status: string; summary: string }> = [];
   const execFiles: ChatFileAttachment[] = [];
 
   for (const batchKeys of ctx.parsers.topoBatches(assignments)) {
     if (ctx.isCancelled()) break;
+    const steeringBlock = ctx.getSteeringBlock?.() ?? '';
     await Promise.all(
       batchKeys.map(async (mk) => {
         const m = ctx.memberByKey.get(mk)!;
         const a = assignByKey.get(mk)!;
-        const depContext = a.dependsOn.length > 0
-          ? `## 前置依赖交付\n${a.dependsOn.map((dk) => `- ${ctx.memberByKey.get(dk)?.label ?? dk}：${(outByKey.get(dk)?.summary ?? '').slice(0, 1500)}`).join('\n')}`
-          : '';
+        const depEnvelopes = a.dependsOn
+          .map((dk) => outByKey.get(dk)?.handoff)
+          .filter((env): env is AgentHandoffEnvelopeV1 => Boolean(env));
+        const depContext = formatHandoffEnvelopesForPrompt(depEnvelopes);
         const specHeader = opts.strictSpecText
           ? `## 参考方案文档全文（供参考的参数与设定来源；若与上方原始用户目标、交付目标契约或偏差纠正冲突，以原始目标与交付契约为准，不得拿草稿里的静态化/纯文档设定推翻原始目标）\n${opts.strictSpecText}`
           : `## 已定稿方案共识\n${planContextText}`;
         const execPrompt = [
           `你是群聊团队的交付执行成员「${m.label}」（角色 ${m.roleId}）。方案讨论已完成，现在进入最终交付阶段，请真实产出用户要的目标制品（可以编写代码、创建文件并测试验证）。`,
           opts.contractHeader ?? '',
+          steeringBlock,
           `## 本轮交付指令\n${ctx.prompt}`,
           specHeader,
           `## 你的交付任务\n${a.subTask}${a.expectedDeliverable ? `\n交付标准：${a.expectedDeliverable}` : ''}`,
@@ -426,7 +481,17 @@ async function executeAssignments(
           '要求：在当前工作区真实生成并核实目标交付文件，完成后如实汇报文件路径与验证结果；若方案草稿与用户原始目标冲突，优先满足原始用户目标与交付目标契约。',
         ].filter(Boolean).join('\n\n');
         const res = await ctx.run(m, execPrompt, 'execute');
-        outByKey.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}) });
+        const handoff = buildAgentHandoffEnvelope({
+          fromMemberKey: m.memberKey,
+          fromLabel: m.label,
+          roleId: m.roleId,
+          status: res.status,
+          goalContract: a.subTask,
+          summary: res.summary,
+          files: res.files,
+          expectedDeliverable: a.expectedDeliverable,
+        });
+        outByKey.set(mk, { summary: res.summary, taskRunId: res.taskRunId, status: res.status, ...(res.files ? { files: res.files } : {}), handoff });
         if (res.taskRunId) addUniqueChildRuns(execChildRuns, [{ run_id: res.taskRunId, role: m.roleId, status: res.status, summary: res.summary.slice(0, 200) }]);
         addUniqueFiles(execFiles, res.files ?? []);
         if (!ctx.isCancelled()) {
@@ -557,10 +622,15 @@ async function verifyAndReworkTargetIfNeeded(
   contract: GroupDeliverableContract,
   fallbackWriter: GroupChatMemberRecord,
   contractHeader: string,
-): Promise<{ targetRel: string; verification?: HtmlArtifactVerification & { reworked?: boolean } }> {
-  if (!/\.html?$/i.test(targetRel) || !ctx.verifyHtmlArtifact) return { targetRel };
-  const verifier = ctx.verifyHtmlArtifact;
-  const runVerify = async (rel: string) => {
+): Promise<{
+  targetRel: string;
+  verification?: HtmlArtifactVerification & { reworked?: boolean };
+  deliverableReport?: DeliverableVerificationReport & { reworked?: boolean; escalatedReasoningMode?: ReasoningMode };
+}> {
+  const isHtml = /\.html?$/i.test(targetRel);
+  const verifier = isHtml ? ctx.verifyHtmlArtifact : undefined;
+  const runHtmlVerify = async (rel: string) => {
+    if (!verifier) return null;
     try {
       return await verifier(path.join(ws, rel), { expectMotion: contract.expectMotion });
     } catch {
@@ -568,38 +638,77 @@ async function verifyAndReworkTargetIfNeeded(
     }
   };
 
-  let v1 = await runVerify(targetRel);
-  if (!v1 || v1.skipped || v1.ok) {
-    return { targetRel, ...(v1 ? { verification: v1 } : {}) };
+  const v1 = await runHtmlVerify(targetRel);
+  const rep1 = runDeliverableVerification({
+    workspaceDir: ws,
+    targetRelPaths: [targetRel],
+    ...(v1 && !v1.skipped ? { htmlVerification: v1, htmlTargetRel: targetRel, expectMotion: contract.expectMotion } : {}),
+    checkProjectContract: false,
+  });
+
+  if (rep1.ok) {
+    return {
+      targetRel,
+      ...(v1 ? { verification: v1 } : {}),
+      deliverableReport: rep1,
+    };
   }
 
-  const reasons: string[] = [];
-  if (v1.pageErrors && v1.pageErrors.length > 0) reasons.push(`浏览器报错：${v1.pageErrors.join(' | ')}`);
-  if (v1.motionDetected === false) reasons.push(v1.details || '页面在观察窗口内没有检测到持续可见的动态效果（未检测到画布帧变化或运行中的 CSS/WAAPI 动画）');
-  if (v1.hasCanvasOrSvg === false && contract.deliverableKind === 'html_animation') reasons.push('页面缺少 Canvas/SVG 视觉主体');
+  if (ctx.budget?.isExhausted().exhausted) {
+    const reason = ctx.budget.isExhausted().reason;
+    if (reason) ctx.budget.markEarlyStopped(reason);
+    return {
+      targetRel,
+      ...(v1 ? { verification: v1 } : {}),
+      deliverableReport: rep1,
+    };
+  }
 
+  const escalatedMode = resolveReworkEscalatedReasoningMode(1);
   ctx.updateStage('rework');
+  const surgicalBlock = formatSurgicalReworkPrompt({
+    findings: rep1.findings,
+    passedChecks: rep1.passedChecks,
+    targetRelPath: targetRel,
+    reworkRound: 1,
+    escalatedReasoningMode: escalatedMode ?? null,
+  });
   const reworkPrompt = [
-    `你是群聊团队的交付修复成员「${fallbackWriter.label}」（角色 ${fallbackWriter.roleId}）。上一轮交付文件在真实浏览器验收中未达标，请在原文件上修复（不要另存新文件，不要改成方案文档网页）。`,
+    `你是群聊团队的交付修复成员「${fallbackWriter.label}」（角色 ${fallbackWriter.roleId}）。上一轮交付文件在确定性验收中未达标，请在原文件上做最小定点修复（不要另存新文件，不要改成方案文档网页）。`,
     contractHeader,
-    `## 待修复文件\n当前工作区下的 \`${targetRel}\`（直接编辑保存该文件）`,
-    `## 浏览器实测失败原因\n${reasons.join('\n') || '浏览器实测未达标'}`,
-    '要求：修复 JS 运行错误或动画未驱动的问题，确保页面打开后动画持续运行（例如 requestAnimationFrame 循环或 CSS 动画），不得用静态参数表或说明文字替代动画。完成后汇报改动。',
+    surgicalBlock,
   ].join('\n\n');
-  const reworkRes = await ctx.run(fallbackWriter, reworkPrompt, 'rework');
+  const reworkRes = await ctx.run(fallbackWriter, reworkPrompt, 'rework', {
+    reworkRound: 1,
+    ...(escalatedMode ? { reasoningModeOverride: escalatedMode } : {}),
+  });
   ctx.reportRunBubble('member', fallbackWriter.label, fallbackWriter.memberKey, 'reply', reworkRes.summary, {
     ...(reworkRes.taskRunId ? { taskRunId: reworkRes.taskRunId } : {}),
     status: reworkRes.status,
     deliveryExecution: true,
     reworkForVerification: true,
+    ...(escalatedMode ? { reasoningMode: escalatedMode } : {}),
   }, reworkRes);
 
-  if (ctx.isCancelled()) return { targetRel, verification: { ...v1, reworked: true } };
+  if (ctx.isCancelled()) {
+    return {
+      targetRel,
+      ...(v1 ? { verification: { ...v1, reworked: true } } : {}),
+      deliverableReport: { ...rep1, reworked: true, ...(escalatedMode ? { escalatedReasoningMode: escalatedMode } : {}) },
+    };
+  }
   const nextTargetRel = pickTargetRelFile(ctx, ws, targetRel) ?? targetRel;
-  const v2 = await runVerify(nextTargetRel);
+  const v2 = await runHtmlVerify(nextTargetRel);
+  const rep2 = runDeliverableVerification({
+    workspaceDir: ws,
+    targetRelPaths: [nextTargetRel],
+    ...(v2 && !v2.skipped ? { htmlVerification: v2, htmlTargetRel: nextTargetRel, expectMotion: contract.expectMotion } : {}),
+    checkProjectContract: false,
+  });
   return {
     targetRel: nextTargetRel,
-    verification: v2 ? { ...v2, reworked: true } : { ...v1, reworked: true },
+    ...(v2 ? { verification: { ...v2, reworked: true } } : v1 ? { verification: { ...v1, reworked: true } } : {}),
+    deliverableReport: { ...rep2, reworked: true, ...(escalatedMode ? { escalatedReasoningMode: escalatedMode } : {}) },
   };
 }
 
@@ -658,6 +767,7 @@ async function runDirectDeliverWithSpec(
 
   let targetRel: string | null = null;
   let verification: (HtmlArtifactVerification & { reworked?: boolean }) | undefined;
+  let deliverableReport: (DeliverableVerificationReport & { reworked?: boolean; escalatedReasoningMode?: ReasoningMode }) | undefined;
   if (exec.failedCount < assignments.length) {
     const foundRel = pickTargetRelFile(ctx, ws, targetName, execStartedAtMs);
     if (foundRel) {
@@ -672,6 +782,7 @@ async function runDirectDeliverWithSpec(
       if (ctx.isCancelled()) return;
       targetRel = vr.targetRel;
       verification = vr.verification;
+      deliverableReport = vr.deliverableReport;
     }
   }
   const snap = exec.failedCount < assignments.length && targetRel
@@ -712,6 +823,20 @@ async function runDirectDeliverWithSpec(
     consensusReached: true,
     specFidelity: fidelity,
     ...(verification ? { animationVerification: verification } : {}),
+    ...(deliverableReport
+      ? {
+          deliverableVerification: {
+            ok: deliverableReport.ok,
+            verifiers: deliverableReport.verifiers,
+            blockingCount: deliverableReport.blockingCount,
+            findingCount: deliverableReport.findings.length,
+            summary: deliverableReport.summary,
+            reworked: Boolean(deliverableReport.reworked),
+            ...(deliverableReport.escalatedReasoningMode ? { escalatedReasoningMode: deliverableReport.escalatedReasoningMode } : {}),
+          },
+        }
+      : {}),
+    ...(ctx.budget ? { turnBudget: ctx.budget.snapshot() } : {}),
     ...(snap ? { artifactVersion: nextVer, artifactStage: 'delivery', artifactPath: snap.relPath } : {}),
     files: finalCards,
     ...(mergedChildRuns.length > 0 ? { childRuns: mergedChildRuns } : {}),
@@ -790,6 +915,7 @@ async function runFreshDiscussion(
       discussionRoundsRequested: ctx.maxDiscussionRounds,
       discussionRoundsCompleted: disc.completedRounds,
       consensusReached: disc.consensusReached,
+      ...(ctx.budget ? { turnBudget: ctx.budget.snapshot() } : {}),
       ...(snap ? { artifactVersion: nextVer, artifactStage: 'delivery', artifactPath: snap.relPath } : {}),
       files: finalCards,
       ...(exec.execChildRuns.length > 0 || disc.discussionChildRuns.length > 0

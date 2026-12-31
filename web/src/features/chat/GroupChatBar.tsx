@@ -19,6 +19,7 @@ interface GroupChatBarProps {
   onNewTopic?: () => void;
   onApplyConfig: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean; discussionRounds?: number }) => Promise<void>;
   onCancelTurn: () => Promise<void>;
+  onSteerTurn?: (instruction: string) => Promise<void>;
   onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
 }
 
@@ -34,11 +35,28 @@ export function GroupChatBar({
   onNewTopic,
   onApplyConfig,
   onCancelTurn,
+  onSteerTurn,
   onNotify,
 }: GroupChatBarProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [steerText, setSteerText] = useState('');
+  const [steerBusy, setSteerBusy] = useState(false);
   const coordinator = group.members.find((m) => m.isCoordinator) ?? group.members[0];
+
+  async function submitSteer() {
+    const clean = steerText.trim();
+    if (!clean || !onSteerTurn || steerBusy) return;
+    setSteerBusy(true);
+    try {
+      await onSteerTurn(clean);
+      setSteerText('');
+    } catch (err) {
+      onNotify('err', err instanceof Error ? err.message : String(err));
+    } finally {
+      setSteerBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (openMembersNonce > 0 && !isRunning) setModalOpen(true);
@@ -116,6 +134,37 @@ export function GroupChatBar({
           {zh ? '输入 @成员昵称 可点名回答；未点名按上方策略处理' : 'Use @name to mention a member'}
         </span>
       </div>
+
+      {isRunning && onSteerTurn && (
+        <div
+          data-group-steer-bar
+          style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '4px', paddingTop: '6px', borderTop: '1px solid var(--border-subtle)' }}
+        >
+          <span style={{ fontSize: '11.5px', color: 'var(--accent)', fontWeight: 600, whiteSpace: 'nowrap' }}>
+            🎯 {zh ? '中途纠偏' : 'Steer'}
+          </span>
+          <input
+            type="text"
+            class="field-input"
+            data-group-steer-input
+            style={{ flex: 1, minHeight: '28px', padding: '4px 8px', fontSize: '12px' }}
+            placeholder={zh ? '不中断本轮，直接追加约束或纠正方向（将自动注入下一阶段）…' : 'Inject guidance into the running turn without cancelling…'}
+            value={steerText}
+            disabled={steerBusy}
+            onInput={(e) => setSteerText((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void submitSteer(); } }}
+          />
+          <button
+            type="button"
+            class="pill-btn primary"
+            data-group-steer-submit
+            disabled={steerBusy || !steerText.trim()}
+            onClick={() => void submitSteer()}
+          >
+            {steerBusy ? (zh ? '注入中…' : 'Sending…') : (zh ? '注入纠偏' : 'Inject')}
+          </button>
+        </div>
+      )}
 
       {modalOpen && (
         <Suspense fallback={null}>

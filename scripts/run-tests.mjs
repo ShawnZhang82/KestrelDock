@@ -256,6 +256,9 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p48-dashboard-ui-integration.test.js',
   'unit/p51-security-and-hardening.test.js',
   'unit/review-v014-p51-hardening.test.js',
+  'unit/p52-quality-verifiers-and-budget.test.js',
+  'unit/p53-handoff-steering-and-memory.test.js',
+  'unit/p54-federation-streaming-quality-and-failover.test.js',
 ]);
 
 /**
