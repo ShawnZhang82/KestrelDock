@@ -90,11 +90,11 @@ test('Pro depends only on shared Core/Backends and owns the P14/P15 capability b
   }
 });
 
-test('P57 workflow submodules stay acyclic and workflow-coordinator stays within Wave 1 size budget', () => {
+test('P57 workflow submodules stay acyclic and workflow-coordinator stays within Wave 2 size budget', () => {
   const workflowSubdir = path.join(DISPATCHER, 'core', 'workflow');
   const coordinatorPath = path.join(DISPATCHER, 'core', 'workflow-coordinator.ts');
   const subFiles = listTypeScriptFiles(workflowSubdir);
-  assert.ok(subFiles.length >= 3, 'expected extracted workflow submodules under dispatcher/core/workflow/');
+  assert.ok(subFiles.length >= 5, 'expected 5 extracted workflow submodules under dispatcher/core/workflow/');
 
   // Submodules under dispatcher/core/workflow/ must never import back into workflow-coordinator.ts
   const reverseViolations = subFiles.flatMap((filePath) => {
@@ -103,18 +103,22 @@ test('P57 workflow submodules stay acyclic and workflow-coordinator stays within
   });
   assert.deepEqual(reverseViolations, []);
 
-  // workflow/types.ts must remain a pure leaf with no dependency on catalog-service or fleet-bundle-service
+  // workflow/types.ts must remain a pure leaf with no dependency on sibling workflow services
   const typesPath = path.join(workflowSubdir, 'types.ts');
-  const typesViolations = findForbiddenImports(fs.readFileSync(typesPath, 'utf8'), typesPath, [
-    path.join(workflowSubdir, 'catalog-service.ts'),
-    path.join(workflowSubdir, 'fleet-bundle-service.ts'),
-  ]);
+  const siblingServices = subFiles.filter((f) => f !== typesPath);
+  const typesViolations = findForbiddenImports(fs.readFileSync(typesPath, 'utf8'), typesPath, siblingServices);
   assert.deepEqual(typesViolations, []);
 
-  // Enforce Wave 1 line-count ceiling on workflow-coordinator.ts (down from 5,518 LOC)
+  // approval-artifact-service.ts and stage-executors.ts must stay decoupled from each other
+  const approvalPath = path.join(workflowSubdir, 'approval-artifact-service.ts');
+  const stagePath = path.join(workflowSubdir, 'stage-executors.ts');
+  assert.deepEqual(findForbiddenImports(fs.readFileSync(approvalPath, 'utf8'), approvalPath, [stagePath]), []);
+  assert.deepEqual(findForbiddenImports(fs.readFileSync(stagePath, 'utf8'), stagePath, [approvalPath]), []);
+
+  // Enforce Wave 2 line-count ceiling on workflow-coordinator.ts (down from 5,518 LOC)
   const coordinatorLines = fs.readFileSync(coordinatorPath, 'utf8').split('\n').length;
   assert.ok(
-    coordinatorLines <= 3600,
-    `expected workflow-coordinator.ts <= 3600 lines after P57 Wave 1, got ${coordinatorLines}`,
+    coordinatorLines <= 1600,
+    `expected workflow-coordinator.ts <= 1600 lines after P57 Wave 2, got ${coordinatorLines}`,
   );
 });
