@@ -1,0 +1,204 @@
+import { PolicyViolationError } from '../../core/policy.js';
+import { distillThreadToWorkflowDraft } from '../../core/agent-workflow-distiller.js';
+import {
+  captureGoldenEvalCaseFromThread,
+  compareGoldenEvalRuns,
+  GoldenEvalStore,
+  type GoldenEvalRunReport,
+} from '../../core/golden-eval-harness.js';
+import {
+  buildTaskTraceTimeline,
+  computeReworkCostLedger,
+} from '../../core/trace-cost-analytics.js';
+import {
+  readJsonBody,
+  safeDecodePathSegment,
+  sendJson,
+  type WebRouteContext,
+} from '../http.js';
+
+function extractTokensFromMetricsJson(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  try {
+    const m = JSON.parse(raw) as Record<string, unknown>;
+    const direct = m['totalTokens'] ?? m['total_tokens'] ?? m['tokensUsed'] ?? m['tokens_used'];
+    if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) return direct;
+    const p = typeof m['promptTokens'] === 'number' ? m['promptTokens'] : (typeof m['prompt_tokens'] === 'number' ? m['prompt_tokens'] : 0);
+    const c = typeof m['completionTokens'] === 'number' ? m['completionTokens'] : (typeof m['completion_tokens'] === 'number' ? m['completion_tokens'] : 0);
+    return p + c;
+  } catch {
+    return 0;
+  }
+}
+
+export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<boolean> {
+  const { req, res, method, pathname, apiPrincipal, dispatcher } = ctx;
+  const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
+  const evalStore = new GoldenEvalStore(dispatcher.config.paths.userDataDir);
+
+  // ---- P55.1: Golden Eval Suites & A/B Comparison ----
+
+  if (method === 'GET' && pathname === '/api/evals/suites') {
+    sendJson(res, 200, { suites: evalStore.listSuites() });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evals/suites') {
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const suite = evalStore.saveSuite(body);
+      sendJson(res, 200, { suite });
+    } catch (err) {
+      sendJson(res, 400, { error: { code: 'invalid_eval_suite', message: err instanceof Error ? err.message : String(err) } });
+    }
+    return true;
+  }
+
+  const captureMatch = pathname.match(/^\/api\/evals\/suites\/([^/]+)\/capture-thread$/);
+  if (method === 'POST' && captureMatch?.[1]) {
+    const suiteId = safeDecodePathSegment(captureMatch[1]);
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const threadId = typeof body['thread_id'] === 'string'
+      ? body['thread_id'].trim()
+      : (typeof body['threadId'] === 'string' ? body['threadId'].trim() : '');
+    if (!threadId) {
+      sendJson(res, 400, { error: { code: 'invalid_thread_id', message: 'thread_id is required' } });
+      return true;
+    }
+    try {
+      const messages = dispatcher.agentTeams.listChatMessages(threadId, tenantId, 200);
+      const evalCase = captureGoldenEvalCaseFromThread({
+        threadId,
+        messages,
+        caseId: typeof body['case_id'] === 'string' ? body['case_id'] : (typeof body['caseId'] === 'string' ? body['caseId'] : undefined),
+        title: typeof body['title'] === 'string' ? body['title'] : undefined,
+        mustContain: Array.isArray(body['must_contain']) ? body['must_contain'].map(String) : undefined,
+      });
+      const existing = evalStore.getSuite(suiteId) ?? {
+        schemaVersion: 1 as const,
+        suiteId,
+        name: typeof body['suite_name'] === 'string' && body['suite_name'].trim() ? body['suite_name'].trim() : suiteId,
+        description: '',
+        cases: [],
+      };
+      const nextCases = existing.cases.filter((c) => c.caseId !== evalCase.caseId).concat(evalCase);
+      const suite = evalStore.saveSuite({ ...existing, cases: nextCases });
+      sendJson(res, 200, { suite, capturedCase: evalCase });
+    } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        sendJson(res, 403, { error: { code: err.code, message: err.message } });
+      } else {
+        sendJson(res, 400, { error: { code: 'capture_eval_failed', message: err instanceof Error ? err.message : String(err) } });
+      }
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/evals/compare') {
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const baseline = body['baseline'] as GoldenEvalRunReport | undefined;
+    const candidate = body['candidate'] as GoldenEvalRunReport | undefined;
+    if (!baseline?.results || !candidate?.results) {
+      sendJson(res, 400, { error: { code: 'invalid_eval_compare', message: 'baseline and candidate run reports with results are required' } });
+      return true;
+    }
+    const comparison = compareGoldenEvalRuns(baseline, candidate);
+    sendJson(res, 200, { comparison });
+    return true;
+  }
+
+  // ---- P55.2: Agent Trajectory -> Workflow Draft Distillation ----
+
+  const distillMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/distill-workflow$/);
+  if (method === 'POST' && distillMatch?.[1]) {
+    const threadId = safeDecodePathSegment(distillMatch[1]);
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    try {
+      const messages = dispatcher.agentTeams.listChatMessages(threadId, tenantId, 200);
+      if (messages.length === 0) {
+        sendJson(res, 404, { error: { code: 'thread_not_found', message: 'Chat thread has no messages to distill' } });
+        return true;
+      }
+      const groupCfg = dispatcher.agentTeams.getGroupConfig(threadId, tenantId);
+      const distilled = distillThreadToWorkflowDraft({
+        threadId,
+        workflowId: typeof body['workflow_id'] === 'string' ? body['workflow_id'] : (typeof body['workflowId'] === 'string' ? body['workflowId'] : undefined),
+        name: typeof body['name'] === 'string' ? body['name'] : undefined,
+        messages,
+        groupMembers: groupCfg.members,
+      });
+      let savedDraft: { saved: boolean; version?: string; error?: string } = { saved: false };
+      if (body['save_draft'] === true || body['saveDraft'] === true) {
+        const version = typeof body['version'] === 'string' && body['version'].trim() ? body['version'].trim() : '0.1.0';
+        try {
+          dispatcher.createWorkflowDraft(distilled.draft as unknown, version, {
+            tenantId: tenantId ?? null,
+            actor: apiPrincipal?.clientId ?? 'dashboard',
+          });
+          savedDraft = { saved: true, version };
+        } catch (saveErr) {
+          savedDraft = { saved: false, error: saveErr instanceof Error ? saveErr.message : String(saveErr) };
+        }
+      }
+      sendJson(res, 200, { ...distilled, savedDraft });
+    } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        sendJson(res, 403, { error: { code: err.code, message: err.message } });
+      } else {
+        sendJson(res, 400, { error: { code: 'distill_workflow_failed', message: err instanceof Error ? err.message : String(err) } });
+      }
+    }
+    return true;
+  }
+
+  // ---- P55.3: Thread Rework Cost Analytics & Task Trace Timeline ----
+
+  const analyticsMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/analytics$/);
+  if (method === 'GET' && analyticsMatch?.[1]) {
+    const threadId = safeDecodePathSegment(analyticsMatch[1]);
+    try {
+      const messages = dispatcher.agentTeams.listChatMessages(threadId, tenantId, 200);
+      const tokensByRunId = new Map<string, number>();
+      for (const m of messages) {
+        const runId = typeof (m.metadata as Record<string, unknown>)['taskRunId'] === 'string'
+          ? String((m.metadata as Record<string, unknown>)['taskRunId'])
+          : '';
+        if (runId && !tokensByRunId.has(runId)) {
+          const row = dispatcher.stateStore.getTask(runId);
+          tokensByRunId.set(runId, extractTokensFromMetricsJson(row?.metricsJson));
+        }
+      }
+      const ledger = computeReworkCostLedger({ threadId, messages, taskTokensByRunId: tokensByRunId });
+      sendJson(res, 200, { ledger });
+    } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        sendJson(res, 403, { error: { code: err.code, message: err.message } });
+      } else {
+        sendJson(res, 400, { error: { code: 'analytics_failed', message: err instanceof Error ? err.message : String(err) } });
+      }
+    }
+    return true;
+  }
+
+  const timelineMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/timeline$/);
+  if (method === 'GET' && timelineMatch?.[1]) {
+    const runId = safeDecodePathSegment(timelineMatch[1]);
+    const task = dispatcher.getTask(runId);
+    const taskTenant = task?.audit_context?.tenantId ?? null;
+    if (!task || (tenantId !== undefined && taskTenant !== tenantId)) {
+      sendJson(res, 404, { error: { code: 'task_not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const events = dispatcher.stateStore.getEvents(runId, 500, 0);
+    const timeline = buildTaskTraceTimeline({
+      runId,
+      events,
+      createdAt: task.created_at ?? null,
+      finishedAt: task.finished_at ?? null,
+    });
+    sendJson(res, 200, { timeline });
+    return true;
+  }
+
+  return false;
+}

@@ -1830,6 +1830,20 @@ export function App() {
                       setMessages(normalizeChatMessages(reloaded.messages));
                     }
                   } : undefined}
+                  onDistillWorkflow={activeThreadId && messages.length > 0 ? async () => {
+                    const res = await api.distillThreadToWorkflow(activeThreadId, { save_draft: true });
+                    showToast(
+                      'ok',
+                      res.savedDraft?.saved
+                        ? (lang === 'zh'
+                            ? `已提炼并保存工作流草稿：${res.workflowId}@${res.savedDraft.version}（${res.extractedStepCount} 阶段）`
+                            : `Distilled workflow draft: ${res.workflowId}@${res.savedDraft.version} (${res.extractedStepCount} stages)`)
+                        : (lang === 'zh'
+                            ? `已提炼工作流草案：${res.workflowId}（${res.extractedStepCount} 阶段）`
+                            : `Distilled workflow draft: ${res.workflowId} (${res.extractedStepCount} stages)`),
+                    );
+                    void refreshAll();
+                  } : undefined}
                   onNotify={(tone, text) => { if (tone === 'err') setSendError(text); else showToast(tone, text); }}
                 />
               ) : composerMode !== 'arena' ? (() => {

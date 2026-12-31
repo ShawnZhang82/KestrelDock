@@ -19,6 +19,7 @@ import { handleGatewayProjectsSessionsRoutes } from './routes/gateway-projects-s
 import { handleNodesRoutes } from './routes/nodes.js';
 import { handleOpsAutonomyRoutes } from './routes/ops-autonomy.js';
 import { handleObservabilityRoutes } from './routes/observability.js';
+import { handleP55EvalDistillRoutes } from './routes/p55-eval-distill.js';
 import { handleRolesWorkersRoutes } from './routes/roles-workers.js';
 import { handleSchedulesRoutes } from './routes/schedules.js';
 import { handleSystemFleetRoutes } from './routes/system-fleet.js';
@@ -50,6 +51,7 @@ const WEB_API_ROUTE_HANDLERS: readonly WebRouteHandler[] = [
   handleNodesRoutes,
   handleWorkflowsRoutes,
   handleSchedulesRoutes,
+  handleP55EvalDistillRoutes,
   handleTeamsRoutes,
   handleAgentsRoutes,
   handleRolesWorkersRoutes,

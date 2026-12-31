@@ -1,8 +1,8 @@
 # KestrelDock 统一研发路线图（现行版）
 
 > - **定位**：日常维护的唯一现行路线图（仅保留产品方向、规范规则、里程碑状态总表与未结/暂缓事项）。
-> - **当前基线**：`main`（最新正式 Release 为 **`v0.14.5`**；已完成 P48–P54 及 `P44.5` / `BUG-091`–`BUG-098` 加固；现仅余 **P55** 待规划实施）。
-> - **最近核对日期**：2026-12-31（已完成 P52 输出质量闭环/返工升档/群级预算早停、P53 结构化交接包/预取证/中途纠偏/SQLite FTS5 三层记忆、P54 联邦 SSE 流式事件/质量感知自适应选路/只读 Failover/CAS 304 与 `P44.5` 多跳防环路硬化，251 文件安全门禁 1,479 pass / 0 fail）。
+> - **当前基线**：`main`（最新正式 Release 为 **`v0.14.5`**；已全部完成 **P48–P55** 及 `P44.5` / `BUG-091`–`BUG-098` 加固）。
+> - **最近核对日期**：2026-12-31（已推送 P52–P54 `aea7116`，完成 P55 Golden Eval 离线回归评测 / Agent 轨迹一键提炼 Workflow 草案 / Trace 时间线与返工成本账本，252 文件安全门禁 1,482 pass / 0 fail）。
 > - **详细历史记录**：P0–P45 每个阶段的逐项验收清单、原始基线快照与完整变更日志表（原 2564 行版本）已原样归档在 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)，避免现行路线图膨胀难读。各专题设计原理以 `docs/dev/` 下 8 份现行设计文档为准。
 > - **产品定位**：面向个人与小团队的分布式 Agent + Workflow 控制平面；默认个人优先（`trust_mode: personal`），团队治理（`trust_mode: team`）按需开启。
 
@@ -175,7 +175,7 @@ For each completed item, record:
 | P52 | Agent 输出质量闭环、定点修复升级与群级预算早停 | **已完成（P52.1–P52.4，2026-12-31）**：可插拔确定性交付物校验器矩阵（报告引用路径/行号核验、HTML 首屏空白/水平溢出/动画校验、`.kdk/verification.yaml` 联动、JSON/密钥泄漏检查）、结构化 `VerificationFinding[]` 定点最小修复（Surgical Rework）与返工推理自动升档（`reasoningMode: 'high'`）、群聊轮次级耗时/Token 预算硬顶与收敛早停、Dashboard 验证/预算徽标透出 | 下文 P52 任务拆解 |
 | P53 | 多 Agent 协作结构化交接、只读取证讨论与三层记忆演进 | **已完成（P53.1–P53.4，2026-12-31）**：`AgentHandoffEnvelopeV1` 结构化交接包替代裸文本截断、讨论期 0-token 确定性工作区/Git/验证契约预取证、运行中 `Mid-Flight Steering` 中途纠偏（API + 多租户鉴权 + Dashboard 实时注入条）、SQLite FTS5 混合记忆检索与待确认规则记忆（`proposed → active`）闭环 | 下文 P53–P55 规划 |
 | P54 | 分布式联邦流式事件、质量感知自适应选路与容错切换 | **已完成（P54.1–P54.3 + P44.5，2026-12-31）**：Peer 鉴权 SSE 任务事件流 `GET /federation/tasks/:runId/stream` 与 Hub 订阅客户端、`P44.5` 多跳 `X-KestrelDock-Via` 追加与 `X-KestrelDock-Hop` 递增防环路硬化、`NodeQualityLedger` 质量感知选路打分与 3 连续失败自动冷却熔断、只读/幂等任务自动 Failover（写任务 fail-closed）、`/federation/task-file` SHA-256 ETag 与 `304 Not Modified` 零字节缓存命中 | 下文 P53–P55 规划 |
-| P55 | Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本 | **已规划**：`kdk eval` 离线回归评测与脱盲 A/B 对比、成功对话/群聊一键提炼 Workflow 草案、Trace 时间线火焰图与返工成本分析、同步推进 `BUG-020` 核心大文件模块化拆分 | 下文 P53–P55 规划 |
+| P55 | Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本 | **已完成（P55.1–P55.3，2026-12-31）**：`GoldenEvalStore` 评测套件持久化/线程录制/确定性校验与 A/B 对比裁决、`distillThreadToWorkflowDraft` 对话/群聊轨迹一键提炼可编辑 Workflow DAG 草案（含 `quality_gate`/`artifact`）+ Dashboard「⚡ 提炼工作流」按钮、`buildTaskTraceTimeline` + `computeReworkCostLedger` 返工损耗账本与任务详情 Trace 时间线可视化 | 下文 P53–P55 规划 |
 
 ---
 
@@ -423,8 +423,9 @@ For each completed item, record:
 - **P54.3 只读/幂等无感 Failover 与 CAS 产物去重**：`task-execution-engine.ts` 对 `'auto'` 路由的只读/幂等任务在遇传输/节点瞬时错误时按 `excludeNodeIds` 自动切换备用节点（非幂等写任务严格 fail-closed 不静默重放）；`/federation/task-file` 返回 `ETag` 与 `X-KestrelDock-Sha256` 并支持 `If-None-Match` 触发 `304 Not Modified` 零字节缓存命中。
 - **P54 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`、`git diff --check` 全部通过；新增 `tests/unit/p54-federation-streaming-quality-and-failover.test.ts`（纳入 `SECURITY_TEST_FILES`，4/4 pass，含真实双节点 SSE 实流 + 508 环路 + CAS 304 联调）；全量 251 文件安全门禁 **1,479 pass / 0 fail / 5 skipped**。
 
-### P55 Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本（已规划）
-- **P55.1 Golden Eval Harness**：支持将高价值任务一键收藏为评测用例，`kdk eval run` 结合确定性校验 + P48 脱盲裁判输出 A/B 质量/耗时/成本对比报告。
-- **P55.2 Agent 轨迹 → Workflow 草案提炼**：支持从成功的长对话/群聊一键解析工具调用、子代理委派与审批门禁，生成 `WorkflowStudio` 可编辑的 `draft` DAG。
-- **P55.3 Trace 时间线火焰图与返工成本账本**：Dashboard 展示 LLM/工具/远端等待耗时分布与返工 Token 损耗率，并同步推进 `BUG-020` 核心大文件拆分。
+### P55 Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本（已完成 · 2026-12-31）
+- **P55.1 Golden Eval Harness**：新增 `dispatcher/core/golden-eval-harness.ts`（`GoldenEvalStore` 原子落盘 `<userDataDir>/evals/*.json`、`captureGoldenEvalCaseFromThread`、`evaluateGoldenCase` 联动 P52 确定性校验器、`runGoldenEvalSuite` 与 `compareGoldenEvalRuns` A/B 对比裁决）及 REST API（`GET/POST /api/evals/suites`、`POST /api/evals/suites/:suiteId/capture-thread`、`POST /api/evals/compare`）。
+- **P55.2 Agent 轨迹 → Workflow 草案提炼**：新增 `dispatcher/core/agent-workflow-distiller.ts`（`distillThreadToWorkflowDraft`），自动解析群聊 `plan` 依赖分工、子代理 `childRuns` 或单 Agent 轨迹，自动追加 `quality_gate` 与 `artifact` 节点并产出合法 `schemaVersion: 1` Workflow DAG；开放 `POST /api/agent-chat/threads/:id/distill-workflow`（支持 `save_draft: true` 直接写入目录草稿），并在 Dashboard `GroupChatBar.tsx` 提供一键「⚡ 提炼工作流」按钮。
+- **P55.3 Trace 时间线与返工成本账本**：新增 `dispatcher/core/trace-cost-analytics.ts`（`buildTaskTraceTimeline` 分类耗时火焰条 + `computeReworkCostLedger` 返工损耗率/早停/纠偏/验证统计）与 REST API（`GET /api/tasks/:id/timeline`、`GET /api/agent-chat/threads/:id/analytics`）；独立路由模块 `dispatcher/web/routes/p55-eval-distill.ts` 避免大文件膨胀；Dashboard `TaskDetailModal.tsx` 事件页新增可视化 `Trace Timeline` 耗时条。
+- **P55 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`（前端入口包 `279.61 kB` / gzip `89.92 kB`）、`npm run test:runner`（16/16 pass）与 `git diff --check` 全绿通过；新增 `tests/unit/p55-eval-distill-and-analytics.test.ts`（纳入 `SECURITY_TEST_FILES`，3/3 pass）；全量 252 文件安全门禁 **1,482 pass / 0 fail / 5 skipped**。
 

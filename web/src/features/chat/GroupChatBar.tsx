@@ -20,6 +20,7 @@ interface GroupChatBarProps {
   onApplyConfig: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean; discussionRounds?: number }) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onSteerTurn?: (instruction: string) => Promise<void>;
+  onDistillWorkflow?: () => Promise<void>;
   onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
 }
 
@@ -36,6 +37,7 @@ export function GroupChatBar({
   onApplyConfig,
   onCancelTurn,
   onSteerTurn,
+  onDistillWorkflow,
   onNotify,
 }: GroupChatBarProps) {
   const [modalOpen, setModalOpen] = useState(false);
@@ -117,6 +119,21 @@ export function GroupChatBar({
           {onNewTopic && (
             <button type="button" class="pill-btn" data-group-new-topic disabled={isRunning} onClick={onNewTopic}>
               ＋ {zh ? '新话题' : 'New topic'}
+            </button>
+          )}
+          {onDistillWorkflow && (
+            <button
+              type="button"
+              class="pill-btn"
+              data-group-distill-workflow
+              disabled={isRunning || busy}
+              title={zh ? '从本群聊成功轨迹一键提炼为可复用的工作流草稿' : 'Distill this conversation into a reusable Workflow draft'}
+              onClick={async () => {
+                setBusy(true);
+                try { await onDistillWorkflow(); } catch (err) { onNotify('err', err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
+              }}
+            >
+              ⚡ {zh ? '提炼工作流' : 'Distill'}
             </button>
           )}
           <button type="button" class="pill-btn primary" data-open-group-members disabled={isRunning} onClick={() => setModalOpen(true)}>

@@ -285,7 +285,48 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
           )}
 
           {detailTab === 'events' && (
-            <div class="field-stack" style={{ gap: '4px', maxHeight: '60vh', overflowY: 'auto' }} data-task-events-tab>
+            <div class="field-stack" style={{ gap: '8px', maxHeight: '60vh', overflowY: 'auto' }} data-task-events-tab>
+              {allEvents.length > 1 && (() => {
+                const pts = allEvents
+                  .map((e) => ({ tsMs: Date.parse(str(e['ts'], '')), type: str(e['eventType'], 'event') }))
+                  .filter((p) => Number.isFinite(p.tsMs));
+                if (pts.length < 2) return null;
+                const minTs = pts[0]!.tsMs;
+                const maxTs = Math.max(minTs + 1, pts[pts.length - 1]!.tsMs);
+                const totalSpanMs = maxTs - minTs;
+                const barColor = (tp: string) => {
+                  const l = tp.toLowerCase();
+                  if (l.includes('mcp')) return '#a855f7';
+                  if (l.includes('tool')) return '#3b82f6';
+                  if (l.includes('think') || l.includes('llm') || l.includes('model')) return '#10b981';
+                  return 'var(--accent)';
+                };
+                return (
+                  <div class="inline-card" data-task-trace-timeline style={{ padding: '8px 10px', gap: '4px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                      <strong>{zh ? '⏱ 执行时间线（Trace Timeline）' : '⏱ Trace Timeline'}</strong>
+                      <span class="mono">{Math.round(totalSpanMs)} ms · {pts.length} {zh ? '事件' : 'events'}</span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '4px' }}>
+                      {pts.slice(0, 24).map((p, idx) => {
+                        const nextTs = idx + 1 < pts.length ? pts[idx + 1]!.tsMs : maxTs;
+                        const dur = Math.max(1, nextTs - p.tsMs);
+                        const leftPct = Math.min(99, Math.max(0, ((p.tsMs - minTs) / totalSpanMs) * 100));
+                        const widthPct = Math.max(1.5, Math.min(100 - leftPct, (dur / totalSpanMs) * 100));
+                        return (
+                          <div key={idx} style={{ display: 'grid', gridTemplateColumns: '140px 1fr 56px', gap: '6px', alignItems: 'center', fontSize: '11px' }}>
+                            <span class="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }} title={p.type}>{p.type}</span>
+                            <div style={{ position: 'relative', height: '8px', background: 'var(--bg-canvas)', borderRadius: '4px', overflow: 'hidden' }}>
+                              <div style={{ position: 'absolute', left: `${leftPct}%`, width: `${widthPct}%`, top: 0, bottom: 0, background: barColor(p.type), borderRadius: '4px' }} />
+                            </div>
+                            <span class="mono" style={{ textAlign: 'right', color: 'var(--text-muted)' }}>{dur}ms</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
               {allEvents.length === 0 && <div style={{ color: 'var(--text-muted)', fontSize: '12px' }}>暂无事件记录</div>}
               {allEvents.map((e, i) => (
                 <div key={i} style={{ fontSize: '12px', padding: '4px 0', borderBottom: '1px solid var(--border-subtle)' }}>

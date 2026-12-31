@@ -2309,6 +2309,18 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ instruction }) },
       10000,
     ),
+  distillThreadToWorkflow: (threadId: string, opts: { save_draft?: boolean; workflow_id?: string; name?: string } = {}) =>
+    apiJson<{
+      workflowId: string;
+      extractedStepCount: number;
+      sourceKind: string;
+      draft: WorkflowDefinitionDoc;
+      savedDraft?: { saved: boolean; version?: string; error?: string };
+    }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/distill-workflow`,
+      { method: 'POST', body: JSON.stringify(opts) },
+      15000,
+    ),
 
   sendChatMessage: (payload: {
     thread_id?: string;
