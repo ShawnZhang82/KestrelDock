@@ -34,7 +34,7 @@ function extractTokensFromMetricsJson(raw: string | null | undefined): number {
 export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<boolean> {
   const { req, res, method, pathname, apiPrincipal, dispatcher } = ctx;
   const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
-  const evalStore = new GoldenEvalStore(dispatcher.config.paths.userDataDir);
+  const evalStore = new GoldenEvalStore(dispatcher.config.paths.userDataDir, tenantId);
 
   // ---- P55.1: Golden Eval Suites & A/B Comparison ----
 
@@ -129,15 +129,32 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
       });
       let savedDraft: { saved: boolean; version?: string; error?: string } = { saved: false };
       if (body['save_draft'] === true || body['saveDraft'] === true) {
-        const version = typeof body['version'] === 'string' && body['version'].trim() ? body['version'].trim() : '0.1.0';
-        try {
-          dispatcher.createWorkflowDraft(distilled.draft as unknown, version, {
-            tenantId: tenantId ?? null,
-            actor: apiPrincipal?.clientId ?? 'dashboard',
-          });
-          savedDraft = { saved: true, version };
-        } catch (saveErr) {
-          savedDraft = { saved: false, error: saveErr instanceof Error ? saveErr.message : String(saveErr) };
+        const explicitVersion = typeof body['version'] === 'string' && body['version'].trim()
+          ? body['version'].trim()
+          : null;
+        const candidateVersions = explicitVersion
+          ? [explicitVersion]
+          : Array.from({ length: 50 }, (_, idx) => `0.1.${idx}`);
+        let lastErr: unknown = null;
+        for (const candidateVer of candidateVersions) {
+          try {
+            dispatcher.createWorkflowDraft(distilled.draft as unknown, candidateVer, {
+              tenantId: tenantId ?? null,
+              actor: apiPrincipal?.clientId ?? 'dashboard',
+            });
+            savedDraft = { saved: true, version: candidateVer };
+            lastErr = null;
+            break;
+          } catch (saveErr) {
+            lastErr = saveErr;
+            if (!explicitVersion && saveErr instanceof PolicyViolationError && saveErr.code === 'workflow_version_exists') {
+              continue;
+            }
+            break;
+          }
+        }
+        if (lastErr) {
+          savedDraft = { saved: false, error: lastErr instanceof Error ? lastErr.message : String(lastErr) };
         }
       }
       sendJson(res, 200, { ...distilled, savedDraft });

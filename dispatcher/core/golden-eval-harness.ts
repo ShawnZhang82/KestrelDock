@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { runDeliverableVerification, type DeliverableVerificationReport } from './deliverable-verifiers.js';
 import { redactSensitiveText } from './secret-hygiene.js';
@@ -244,11 +244,25 @@ export function captureGoldenEvalCaseFromThread(input: {
   });
 }
 
+const SAFE_TENANT_DIR_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+function resolveTenantEvalSegment(tenantScope: string): string {
+  const clean = tenantScope.trim();
+  if (SAFE_TENANT_DIR_RE.test(clean) && !clean.includes('..')) {
+    return clean;
+  }
+  return `t_${createHash('sha256').update(clean).digest('hex').slice(0, 24)}`;
+}
+
 export class GoldenEvalStore {
   private readonly dir: string;
 
-  constructor(userDataDir: string) {
-    this.dir = path.resolve(userDataDir, 'evals');
+  constructor(userDataDir: string, tenantScope?: string | null) {
+    const baseDir = path.resolve(userDataDir, 'evals');
+    const cleanTenant = typeof tenantScope === 'string' ? tenantScope.trim() : '';
+    this.dir = cleanTenant
+      ? path.resolve(baseDir, 'tenants', resolveTenantEvalSegment(cleanTenant))
+      : baseDir;
   }
 
   private resolveSuitePath(suiteId: string): string {
@@ -269,8 +283,10 @@ export class GoldenEvalStore {
     const out: GoldenEvalSuiteV1[] = [];
     for (const file of fs.readdirSync(this.dir).sort()) {
       if (!file.endsWith('.json')) continue;
+      const fullPath = path.join(this.dir, file);
       try {
-        const raw = JSON.parse(fs.readFileSync(path.join(this.dir, file), 'utf8'));
+        if (!fs.statSync(fullPath).isFile()) continue;
+        const raw = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
         out.push(GoldenEvalSuiteSchema.parse(raw));
       } catch { /* skip corrupt files */ }
     }
@@ -280,6 +296,7 @@ export class GoldenEvalStore {
   public getSuite(suiteId: string): GoldenEvalSuiteV1 | null {
     const filePath = this.resolveSuitePath(suiteId);
     if (!fs.existsSync(filePath)) return null;
+    if (!fs.statSync(filePath).isFile()) return null;
     return GoldenEvalSuiteSchema.parse(JSON.parse(fs.readFileSync(filePath, 'utf8')));
   }
 

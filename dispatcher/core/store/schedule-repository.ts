@@ -222,9 +222,48 @@ export function assertValidMemoryKey(key: string): string {
 
 export class ScheduleRepository {
   private readonly db: DatabaseSync;
+  private memoryFtsBackfilled = false;
 
   constructor(db: DatabaseSync) {
     this.db = db;
+  }
+
+  private ensureMemoryFtsBackfilled(): void {
+    if (this.memoryFtsBackfilled) return;
+    this.memoryFtsBackfilled = true;
+    try {
+      const missing = this.db
+        .prepare(
+          `SELECT e.tenant_scope, e.namespace, e.entry_key, e.kind, e.status, e.summary, e.value_json
+           FROM agent_memory_entries AS e
+           WHERE NOT EXISTS (
+             SELECT 1 FROM agent_memory_fts AS f
+             WHERE f.tenant_scope = e.tenant_scope
+               AND f.namespace = e.namespace
+               AND f.entry_key = e.entry_key
+           )
+           LIMIT 5000`,
+        )
+        .all() as Array<Record<string, unknown>>;
+      for (const row of missing) {
+        const tenantScope = String(row['tenant_scope'] ?? '');
+        const namespace = String(row['namespace'] ?? '');
+        const entryKey = String(row['entry_key'] ?? '');
+        const kind = String(row['kind'] ?? 'episodic');
+        const status = String(row['status'] ?? 'active');
+        const summary = typeof row['summary'] === 'string' ? row['summary'] : null;
+        const valueJson = String(row['value_json'] ?? 'null');
+        const searchableText = this.buildMemorySearchableText(entryKey, summary, valueJson);
+        this.db
+          .prepare(
+            `INSERT INTO agent_memory_fts (tenant_scope, namespace, entry_key, kind, status, searchable_text)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .run(tenantScope, namespace, entryKey, kind, status, searchableText);
+      }
+    } catch {
+      // FTS5 optional fallback
+    }
   }
 
   private mapScheduleRow(row: Record<string, unknown>): AgentScheduleRecord {
@@ -893,22 +932,26 @@ export class ScheduleRepository {
         .get(tenantScope, namespace) as { cnt?: number } | undefined;
       const count = Number(countRow?.cnt ?? 0);
       if (count >= MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE) {
-        // Evict oldest episodic entries strictly within the caller's tenant_scope.
-        const evicted = this.db
+        // Evict oldest episodic entries strictly within the caller's tenant_scope (and sync FTS5).
+        const evictRows = this.db
           .prepare(
-            `DELETE FROM agent_memory_entries
-             WHERE tenant_scope = ? AND namespace = ? AND entry_key IN (
-               SELECT entry_key FROM agent_memory_entries
-               WHERE tenant_scope = ? AND namespace = ? AND kind = 'episodic'
-               ORDER BY updated_at ASC
-               LIMIT ?
-             )`,
+            `SELECT entry_key FROM agent_memory_entries
+             WHERE tenant_scope = ? AND namespace = ? AND kind = 'episodic'
+             ORDER BY updated_at ASC
+             LIMIT ?`,
           )
-          .run(tenantScope, namespace, tenantScope, namespace, count - MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE + 1);
-        if (Number(evicted.changes ?? 0) === 0) {
+          .all(tenantScope, namespace, count - MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE + 1) as Array<{ entry_key: string }>;
+        if (evictRows.length === 0) {
           throw new Error(
             `Agent memory namespace '${namespace}' reached cap (${MAX_AGENT_MEMORY_ENTRIES_PER_NAMESPACE} entries)`,
           );
+        }
+        const delEntry = this.db.prepare(
+          'DELETE FROM agent_memory_entries WHERE tenant_scope = ? AND namespace = ? AND entry_key = ?',
+        );
+        for (const r of evictRows) {
+          delEntry.run(tenantScope, namespace, r.entry_key);
+          this.deleteMemoryFtsRow(namespace, r.entry_key, tenantScope);
         }
       }
     }
@@ -1169,6 +1212,7 @@ export class ScheduleRepository {
 
     // 1. Primary path: SQLite FTS5 BM25 search
     if (queryTokens.length > 0) {
+      this.ensureMemoryFtsBackfilled();
       try {
         const matchExpr = queryTokens.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
         const where: string[] = [
@@ -1251,9 +1295,20 @@ export class ScheduleRepository {
   }
 
   public pruneExpiredAgentMemory(nowIso = new Date().toISOString()): number {
+    const expired = this.db
+      .prepare(
+        `SELECT tenant_scope, namespace, entry_key
+         FROM agent_memory_entries
+         WHERE expires_at IS NOT NULL AND expires_at <= ?`,
+      )
+      .all(nowIso) as Array<{ tenant_scope: string; namespace: string; entry_key: string }>;
+    if (expired.length === 0) return 0;
     const res = this.db
       .prepare('DELETE FROM agent_memory_entries WHERE expires_at IS NOT NULL AND expires_at <= ?')
       .run(nowIso);
+    for (const row of expired) {
+      this.deleteMemoryFtsRow(row.namespace, row.entry_key, row.tenant_scope);
+    }
     return Number(res.changes ?? 0);
   }
 

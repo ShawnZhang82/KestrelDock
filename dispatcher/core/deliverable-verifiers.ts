@@ -110,7 +110,14 @@ export function extractWorkspaceCitations(reportText: string): CitationRef[] {
   // 1. file:///abs/path(#L10(-L20))?
   const fileUrlRe = /file:\/\/([^\s)\]"'<>#]+)(?:#L(\d+)(?:-L?(\d+))?)?/g;
   for (const m of reportText.matchAll(fileUrlRe)) {
-    const rawPath = decodeURIComponent(m[1] ?? '').trim();
+    const rawSegment = m[1] ?? '';
+    let decoded = rawSegment;
+    try {
+      decoded = decodeURIComponent(rawSegment);
+    } catch {
+      decoded = rawSegment;
+    }
+    const rawPath = decoded.trim();
     if (!rawPath || rawPath.includes('*') || rawPath.includes('<')) continue;
     add({
       rawPath,

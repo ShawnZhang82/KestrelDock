@@ -249,6 +249,7 @@ interface PlannedRemoteDispatchItem {
     resourceRequirements: Parameters<NodeFederationManager['selectBestNodeForRole']>[0]['resourceRequirements'];
     selectedRouteAgent?: import('../agent-registry.js').AgentRegistryEntry | null;
     localStats: Parameters<NodeFederationManager['selectBestNodeForRole']>[0]['localStats'];
+    localFallbackPlan?: PlannedLocalDispatchItem;
   };
 }
 
@@ -1070,8 +1071,19 @@ export class TaskExecutionEngine {
         localStats: fo.localStats,
         excludeNodeIds: [plan.targetNodeId],
       });
-      if (!fallback.target || fallback.target === 'local') {
+      if (!fallback.target) {
         throw err;
+      }
+      if (fallback.target === 'local') {
+        if (!fo.localFallbackPlan) {
+          throw err;
+        }
+        return this.executeLocalPlannedDispatch({
+          ...fo.localFallbackPlan,
+          ...(fallback.selectedWorker ? { plannedWorker: fallback.selectedWorker } : {}),
+          routeRequirements: fallback.requirements,
+          routeCandidates: fallback.candidates,
+        });
       }
       const { remotePayload: backupPayload } = this.prepareRemoteDispatch(
         fallback.target,
@@ -1527,6 +1539,23 @@ export class TaskExecutionEngine {
                 storageCapacity: localStorageCapacity,
                 resourceProfile: localResourceProfile,
                 workerHealth: localWorkerHealth,
+              },
+              localFallbackPlan: {
+                kind: 'local',
+                role,
+                rawRecord,
+                callerProvidedRole,
+                requestedAgentId,
+                requestedAgentVersion,
+                agentRequirements,
+                selectedAgentId,
+                selectedAgentVersion,
+                agentRoutePlan,
+                agentRouteStatus,
+                activeProject,
+                requestedNode,
+                auditContext,
+                dispatchOpts,
               },
             },
           };

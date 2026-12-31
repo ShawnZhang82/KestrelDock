@@ -1653,7 +1653,7 @@ export class NodeFederationManager {
         const { done, value } = await reader.read();
         if (done) break;
         if (!value) continue;
-        buffer += decoder.decode(value, { stream: true });
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
         let sepIdx = buffer.indexOf('\n\n');
         while (sepIdx >= 0) {
           const rawBlock = buffer.slice(0, sepIdx);
@@ -2104,9 +2104,6 @@ export class NodeFederationManager {
             errObj.code,
             `Remote node '${nodeId}' rejected ${toolName}: ${errObj.message ?? text}`,
           );
-        }
-        if (trackQuality) {
-          this.qualityLedger.recordOutcome(nodeId, false, { roleId: roleHint, latencyMs: Date.now() - callStartedMs });
         }
         throw new Error(
           `Remote node '${nodeId}' error on ${toolName}: ${typeof parsed === 'string' ? parsed : JSON.stringify(parsed)}`,

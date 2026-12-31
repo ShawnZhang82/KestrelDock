@@ -384,6 +384,7 @@ export class GroupChatOrchestrator {
   private readonly cancelledTurnIds = new Set<string>();
   private readonly activeTasksByTurn = new Map<string, Set<string>>();
   private readonly steeringByTurn = new Map<string, Array<{ text: string; createdAt: string }>>();
+  private readonly targetIdByTurn = new Map<string, string>();
 
   constructor(deps: GroupOrchestratorDeps) {
     this.deps = deps;
@@ -417,10 +418,11 @@ export class GroupChatOrchestrator {
     }
     const createdAt = new Date().toISOString();
     list.push({ text: clean, createdAt });
+    const resolvedTargetId = this.targetIdByTurn.get(turnId) ?? cur.threadId;
     this.deps.stateStore.appendChatMessage({
       threadId: cur.threadId,
       targetKind: 'team',
-      targetId: cur.threadId,
+      targetId: resolvedTargetId,
       senderRole: 'system',
       senderLabel: '中途纠偏',
       content: `🎯 用户中途纠偏（已注入本轮后续阶段）：${clean}`,
@@ -537,6 +539,7 @@ export class GroupChatOrchestrator {
     const effectiveTenantId = options.tenantId ?? initialTurn.tenantId ?? null;
     const turnActiveTasks = new Set<string>();
     this.activeTasksByTurn.set(turnId, turnActiveTasks);
+    this.targetIdByTurn.set(turnId, options.targetId);
     const bubble = (
       speakerKind: 'member' | 'coordinator' | 'system',
       label: string,
@@ -1162,6 +1165,7 @@ export class GroupChatOrchestrator {
       this.activeTasksByTurn.delete(turnId);
       this.cancelledTurnIds.delete(turnId);
       this.steeringByTurn.delete(turnId);
+      this.targetIdByTurn.delete(turnId);
     }
   }
 

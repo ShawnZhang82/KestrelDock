@@ -289,7 +289,8 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
               {allEvents.length > 1 && (() => {
                 const pts = allEvents
                   .map((e) => ({ tsMs: Date.parse(str(e['ts'], '')), type: str(e['eventType'], 'event') }))
-                  .filter((p) => Number.isFinite(p.tsMs));
+                  .filter((p) => Number.isFinite(p.tsMs))
+                  .sort((a, b) => a.tsMs - b.tsMs);
                 if (pts.length < 2) return null;
                 const minTs = pts[0]!.tsMs;
                 const maxTs = Math.max(minTs + 1, pts[pts.length - 1]!.tsMs);

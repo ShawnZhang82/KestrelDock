@@ -762,6 +762,61 @@
 - **修复**：`createFileEnv` 增加 `KESTRELDOCK_NODES_FILE: path.join(root, 'nodes.yaml')` 并纳入 `scripts/run-tests.test.mjs` `ISOLATED_KEYS`；`subagent-proposal-contract-inheritance.test.ts` 显式覆盖 `nodesFile`。
 - **验证**：`npm run test:runner` 16/16 通过，`subagent-proposal-contract-inheritance.test.js` 在 Hub 宿主机 1.2s 内全绿（3/3 pass）且零外网派发。
 
+### BUG-099：P55.1 Golden Eval Suites 缺少多租户隔离导致跨租户读写覆盖（P0 · Fixed）
+- **根因**：`auth.ts` 将 `/api/evals/suites`、`/api/evals/suites/:suiteId/capture-thread` 和 `/api/evals/compare` 放行给租户密钥，但 `p55-eval-distill.ts` 将所有 Suite 扁平存在 `<userDataDir>/evals/<suiteId>.json` 中，未按 `tenantId` 隔离。
+- **修复**：`GoldenEvalStore` 支持 `tenantScope` 参数并按目录隔离（平台级 `evals/*.json`，租户级 `evals/tenants/<safeSegment>/*.json`，非常规租户名做 SHA-256 哈希防路径穿越），`p55-eval-distill.ts` 强制透传 `tenantId`。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 验证平台与多租户之间读写完全隔离且恶意租户名不可穿越目录。
+
+### BUG-100：P55.2 对话提炼工作流草稿多处违反 `WorkflowDefinition` 校验规则且前端吞错（P1 · Fixed）
+- **根因**：`distillThreadToWorkflowDraft` 同时输出 `agentId` 与 `roleId`（违反三选一选择器）、输出空 `qualityGateValidatorIds: []` 与未定义策略字段 `requireNonEmpty`、`sanitizeWorkflowId` 允许数字开头及超 64 字符、未对重复节点 ID 和环路依赖去重；此外 `p55-eval-distill.ts` 重复提炼同线程会因 `0.1.0` 已存在失败且 `App.tsx` 仍弹绿色成功 Toast。
+- **修复**：`agent-workflow-distiller.ts` 严格输出 `agentId` XOR `roleId`、合法非空 `qualityGateValidatorIds` 与真实 `qualityGatePolicy`、`workflowId` 严格满足 `/^[a-z][a-z0-9._:-]{0,63}$/`，并对节点 ID 去重与依赖破环；`p55-eval-distill.ts` 未指定版本时自动递增 patch 版本号（`0.1.0`→`0.1.1`）；`App.tsx` 保存失败时弹错误 Toast 展示真实原因。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 直接调用 `ProWorkflowPlatformEngine.validateDefinition` 实测校验 `ok === true` 且 `issues.length === 0`。
+
+### BUG-101：P54.2 `callRemoteMcpTool` 远端错误触发质量熔断器双倍计数（P1 · Fixed）
+- **根因**：`node-federation.ts` 在 `raw.isError` 无 `errObj.code` 分支先调用 `qualityLedger.recordOutcome(nodeId, false)`，随即抛出 `Error` 落入 `catch` 又调用第二次 `recordOutcome(nodeId, false)`，导致 2 次失败即提前触发 3 次熔断。
+- **修复**：移除 `if (raw.isError)` 内的重复计数，统一由 `catch` 单次记账。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 回归锁定。
+
+### BUG-102：P52.1 `extractWorkspaceCitations` 对含裸 `%` 的 `file://` URL 抛未捕获 `URIError`（P1 · Fixed）
+- **根因**：`deliverable-verifiers.ts` 未对 `decodeURIComponent` 做 `try/catch`，当模型回复中含 `file:///tmp/progress_100%.html` 时会抛出 `URIError` 打崩整轮群聊汇总。
+- **修复**：对 `decodeURIComponent` 包裹容错回落原串。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 验证裸 `%` URL 正常校验不抛异常。
+
+### BUG-103：P54.1 联邦 SSE 接口缺 URL 解码保护、最大存活上限与保活心跳（P1 · Fixed）
+- **根因**：`remote-server.ts` `/federation/tasks/:runId/stream` 直接 `decodeURIComponent` 遇畸形 `%` 抛 500，且 400ms 轮询无最大存活时长与 `: ping\n\n` 心跳，经反向代理易断流或半开连接持续轮询 SQLite。
+- **修复**：`decodeURIComponent` 异常返回 400 `invalid_run_id`；增加 `max_seconds`（默认/上限 1800s）超时关闭事件与 15s 空闲 `: ping\n\n` 心跳帧。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 实测畸形路径返回 400。
+
+### BUG-104：P53.4 SQLite FTS5 过期清理/LRU 淘汰残留孤立行与旧库未回填（P2 · Fixed）
+- **根因**：`pruneExpiredAgentMemory` 与 `putAgentMemoryEntry` LRU 淘汰只删主表未同步删 `agent_memory_fts`；旧库升级建 FTS5 表后存量记忆未回填导致被新记录掩盖漏检。
+- **修复**：过期清理与 LRU 淘汰先查待删键并同步删除 `agent_memory_fts`；新增幂等 `ensureMemoryFtsBackfilled()` 在首次 FTS5 检索前自动回填缺失行。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 实测过期后 FTS5 残留 0 行、存量直插行自动回填可检索。
+
+### BUG-105：P55.3 `computeReworkCostLedger` 多轮群聊 Token 取 `max` 而非累加（P2 · Fixed）
+- **根因**：对无 `taskTokensByRunId` 覆盖的多轮 `turnBudget`，原逻辑 `if (tbTokens > totalTokens) totalTokens = tbTokens` 仅取单轮最大值导致低估总消耗、虚高返工浪费率。
+- **修复**：分别累计 `runTokensSum` 与跨轮次 `turnBudgetTokensSum`，最终取两者最大值。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 验证双轮 12,000 + 8,000 准确统计为 20,000。
+
+### BUG-106：P53.3 `steerTurn` 气泡 `targetId` 写错且 `all_discuss` 返工/总结漏注纠偏（P2 · Fixed）
+- **根因**：`steerTurn` 写入系统气泡 `targetId` 填了 `cur.threadId` 而非团队 `teamId`；`group-artifact-flow.ts` 在 `verifyAndReworkTargetIfNeeded` 与 `runDirectDeliverWithSpec` 汇总阶段未注入 `ctx.getSteeringBlock()`。
+- **修复**：`GroupChatOrchestrator` 按轮次跟踪 `targetIdByTurn` 写入正确 `teamId`；补齐 `group-artifact-flow.ts` 返工与汇总阶段的纠偏块注入。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 验证纠偏气泡 `targetId` 精确等于 `teamId`。
+
+### BUG-107：P54.3 远端自动故障转移不支持回退到 `local` 节点（P2 · Fixed）
+- **根因**：`dispatchRemotePlannedItem` 在 `fallback.target === 'local'` 时直接重抛错误，导致「本地 + 1 台远端」双机部署中远端瞬断时无法回退本地执行。
+- **修复**：在只读/幂等自动路由计划中附带 `localFallbackPlan`，当备选路由选中 `'local'` 时直接走 `executeLocalPlannedDispatch` 完成本地降级执行。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 回归锁定。
+
+### BUG-108：P55.3 `TaskDetailModal` 前端 Trace Timeline 未按时间戳排序（P3 · Fixed）
+- **根因**：`TaskDetailModal.tsx` 直接以 `allEvents` 数组顺序计算 `minTs`/`maxTs` 与条形偏移，未按 `tsMs` 升序排序。
+- **修复**：增加 `.sort((a, b) => a.tsMs - b.tsMs)`。
+- **验证**：`npm run typecheck:web` + `npm run build:web` 与单测源码断言通过。
+
+### BUG-109：P54.1 `subscribeRemoteTaskStream` 仅按 `\n\n` 切分 SSE 帧（P3 · Fixed）
+- **根因**：`node-federation.ts` 未兼容反向代理改写后的 `\r\n\r\n` 帧分隔符。
+- **修复**：解码增量块时先将 `\r\n` 归一为 `\n` 再按 `\n\n` 切分。
+- **验证**：`tests/unit/review-v014-p55-hardening.test.ts` 实测 CRLF SSE 流正常解析完成。
+
 ---
 
 ## 3. 验证记录

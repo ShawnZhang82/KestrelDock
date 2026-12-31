@@ -2238,7 +2238,13 @@ export class KestrelDockRemoteServer {
           return;
         }
         if (this.checkFederationLoop(req, res)) return;
-        const runId = decodeURIComponent(fedTaskStreamMatch[1]);
+        let runId: string;
+        try {
+          runId = decodeURIComponent(fedTaskStreamMatch[1]);
+        } catch {
+          sendJson(res, 400, { error: 'invalid_run_id' });
+          return;
+        }
         const taskView = this.dispatcher.getTask(runId);
         if (!taskView) {
           sendJson(res, 404, { error: 'task_not_found' });
@@ -2252,6 +2258,10 @@ export class KestrelDockRemoteServer {
         const q = new URL(req.url || '/', 'http://127.0.0.1').searchParams;
         const afterParam = Number.parseInt(q.get('after_id') || '0', 10);
         let lastEventId = Number.isFinite(afterParam) && afterParam > 0 ? afterParam : 0;
+        const maxSecRaw = Number.parseInt(q.get('max_seconds') || '1800', 10);
+        const maxDurationMs = Math.min(1800, Math.max(5, Number.isFinite(maxSecRaw) ? maxSecRaw : 1800)) * 1000;
+        const streamStartedAt = Date.now();
+        let lastWriteAt = streamStartedAt;
         let lastStatus = taskView.status;
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -2261,6 +2271,7 @@ export class KestrelDockRemoteServer {
         });
         const writeSse = (event: string, data: unknown) => {
           if (res.writableEnded || res.destroyed) return;
+          lastWriteAt = Date.now();
           res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
         };
         const TERMINAL = new Set(['succeeded', 'failed', 'cancelled', 'timed_out']);
@@ -2295,6 +2306,13 @@ export class KestrelDockRemoteServer {
             cleanup();
             return;
           }
+          const nowMs = Date.now();
+          if (nowMs - streamStartedAt >= maxDurationMs) {
+            cleanup();
+            writeSse('timeout', { run_id: runId, status: lastStatus, reason: 'stream_max_duration_reached' });
+            res.end();
+            return;
+          }
           try {
             const freshEvents = this.dispatcher.stateStore.getEvents(runId, 200, lastEventId);
             for (const ev of freshEvents) {
@@ -2316,6 +2334,11 @@ export class KestrelDockRemoteServer {
               cleanup();
               writeSse('done', { run_id: cur.run_id, status: cur.status, summary: cur.summary ?? null });
               res.end();
+              return;
+            }
+            if (nowMs - lastWriteAt >= 15_000 && !res.writableEnded && !res.destroyed) {
+              lastWriteAt = nowMs;
+              res.write(': ping\n\n');
             }
           } catch {
             cleanup();

@@ -125,7 +125,8 @@ export function computeReworkCostLedger(input: {
   messages: ReadonlyArray<AgentChatMessageRecord>;
   taskTokensByRunId?: ReadonlyMap<string, number>;
 }): ReworkCostLedger {
-  let totalTokens = 0;
+  let runTokensSum = 0;
+  let turnBudgetTokensSum = 0;
   let reworkTokens = 0;
   let reworkBubbles = 0;
   let earlyStoppedTurns = 0;
@@ -150,7 +151,7 @@ export function computeReworkCostLedger(input: {
       countedRuns.add(runId);
       const tok = input.taskTokensByRunId?.get(runId) ?? 0;
       if (tok > 0) {
-        totalTokens += tok;
+        runTokensSum += tok;
         if (isRework) reworkTokens += tok;
       }
     }
@@ -160,8 +161,10 @@ export function computeReworkCostLedger(input: {
     if (tb && typeof tb === 'object' && (!turnId || !seenTurnBudgets.has(turnId))) {
       if (turnId) seenTurnBudgets.add(turnId);
       if (tb['earlyStopped'] === true) earlyStoppedTurns += 1;
-      const tbTokens = typeof tb['tokensUsed'] === 'number' && Number.isFinite(tb['tokensUsed']) ? tb['tokensUsed'] : 0;
-      if (tbTokens > totalTokens) totalTokens = tbTokens;
+      const tbTokens = typeof tb['tokensUsed'] === 'number' && Number.isFinite(tb['tokensUsed']) && tb['tokensUsed'] > 0
+        ? tb['tokensUsed']
+        : 0;
+      turnBudgetTokensSum += tbTokens;
     }
 
     const dv = meta['deliverableVerification'] as Record<string, unknown> | undefined;
@@ -170,6 +173,8 @@ export function computeReworkCostLedger(input: {
       else verifiedPasses += 1;
     }
   }
+
+  const totalTokens = Math.max(runTokensSum, turnBudgetTokensSum);
 
   const reworkWasteRatio = totalTokens > 0
     ? Number(Math.min(1, reworkTokens / totalTokens).toFixed(4))

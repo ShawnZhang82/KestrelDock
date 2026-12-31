@@ -673,11 +673,13 @@ async function verifyAndReworkTargetIfNeeded(
     reworkRound: 1,
     escalatedReasoningMode: escalatedMode ?? null,
   });
+  const steeringBlock = ctx.getSteeringBlock?.() ?? '';
   const reworkPrompt = [
     `你是群聊团队的交付修复成员「${fallbackWriter.label}」（角色 ${fallbackWriter.roleId}）。上一轮交付文件在确定性验收中未达标，请在原文件上做最小定点修复（不要另存新文件，不要改成方案文档网页）。`,
     contractHeader,
+    steeringBlock,
     surgicalBlock,
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
   const reworkRes = await ctx.run(fallbackWriter, reworkPrompt, 'rework', {
     reworkRound: 1,
     ...(escalatedMode ? { reasoningModeOverride: escalatedMode } : {}),
@@ -798,15 +800,17 @@ async function runDirectDeliverWithSpec(
     return `### ${ctx.memberByKey.get(a.memberKey)?.label ?? a.memberKey}（${out?.status ?? 'unknown'}）\n任务：${a.subTask}\n结果：${(out?.summary ?? '').slice(0, 2000)}`;
   }).join('\n\n');
   let sumText = '';
+  const summarySteering = ctx.getSteeringBlock?.() ?? '';
   try {
     const sumRes = await ctx.run(ctx.coordinator, [
       `你是群聊协调者「${ctx.coordinator.label}」。团队已完成交付执行。请输出简洁清晰的交付总结：核心结论、交付物文件路径、自测/浏览器实测结果与使用说明（只基于实际结果，未通过或未执行的验证不得声称已通过）。`,
       `## 原始用户目标\n${contract.originalGoal}`,
+      summarySteering,
       `## 方案参考要点\n${sourceSpecText.slice(0, 6000)}`,
       `## 实际执行结果\n${execDigest}`,
       ...(verification ? [`## 浏览器实测验收结果\n${JSON.stringify(verification)}`] : []),
       '只输出总结正文。',
-    ].join('\n\n'), 'summary');
+    ].filter(Boolean).join('\n\n'), 'summary');
     sumText = sumRes.summary.trim();
   } catch { sumText = ''; }
   if (!sumText) sumText = execDigest.slice(0, 3000);
