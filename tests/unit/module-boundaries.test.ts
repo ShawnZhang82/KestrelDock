@@ -196,3 +196,30 @@ test('P57 task execution submodules stay acyclic and task-execution-engine stays
     `expected task-execution-engine.ts <= 1150 lines after P57 Wave 3b, got ${engineLines}`,
   );
 });
+
+test('P57 Web App hooks/dialogs stay acyclic and web/src/App.tsx stays within Wave 3c size budget', () => {
+  const webSrcDir = path.join(ROOT, 'web', 'src');
+  const hooksDir = path.join(webSrcDir, 'hooks');
+  const appPath = path.join(webSrcDir, 'App.tsx');
+  const hookFiles = listTypeScriptFiles(hooksDir);
+  assert.ok(hookFiles.length >= 6, 'expected 6 extracted hooks under web/src/hooks/');
+
+  // Hooks and extracted ThreadDialogs/command-actions must never import back into App.tsx
+  const guardedFiles = [
+    ...hookFiles,
+    path.join(webSrcDir, 'components', 'ThreadDialogs.tsx'),
+    path.join(webSrcDir, 'lib', 'command-actions.ts'),
+  ];
+  const reverseViolations = guardedFiles.flatMap((filePath) => {
+    const imports = findForbiddenImports(fs.readFileSync(filePath, 'utf8'), filePath, [appPath]);
+    return imports.map((specifier) => path.relative(ROOT, filePath) + ' -> ' + specifier);
+  });
+  assert.deepEqual(reverseViolations, []);
+
+  // Enforce Wave 3c line-count ceiling on web/src/App.tsx (down from 2,328 LOC)
+  const appLines = fs.readFileSync(appPath, 'utf8').split('\n').length;
+  assert.ok(
+    appLines <= 1550,
+    `expected web/src/App.tsx <= 1550 lines after P57 Wave 3c, got ${appLines}`,
+  );
+});

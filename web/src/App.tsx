@@ -2,24 +2,22 @@ import { lazy, Suspense } from 'preact/compat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import kestreldockIconUrl from '../../assets/kestreldock-icon.svg';
 import { AuthGate } from './components/AuthGate';
-import { CommandPalette, type CommandPaletteAction } from './components/CommandPalette';
+import { CommandPalette } from './components/CommandPalette';
 import { ConversationStage } from './components/ConversationStage';
 import { FleetHealthPopover } from './components/FleetHealthPopover';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
-import { AgentChatTree, type NodeMenuAction } from './features/chat/AgentChatTree';
+import { DeleteThreadModal, ThreadProjectDialog } from './components/ThreadDialogs';
+import { AgentChatTree } from './features/chat/AgentChatTree';
 import { AgentChatHeader } from './features/chat/AgentChatHeader';
-import { canConfirmChatThreadDeletion, type ThreadMenuAction, type ChatThreadDeleteMode } from './lib/chat-thread-menu';
 import {
   agentTreeKey,
   buildChatTree,
-  defaultExpandedTreeKeys,
-  groupTreeKey,
   parentTreeKeyForSelection,
   selectionForThread,
   type ChatTreeSelection,
 } from './lib/chat-tree-model';
 import { getAgentActionPolicy } from './features/agents/agent-lifecycle';
-import { isDailyChatAgent, normalizeChatMessages, normalizeTeamSummaries, pickDefaultChatAgentId, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat, composerStateForThread } from './lib/domain-normalizers';
+import { isDailyChatAgent, normalizeChatMessages, resetForAgentChat, resolveAppendableThreadId, resolveThreadTargetAgent, attachChildRunsToLastAssistant, canSubmitDailyAgentChat, composerStateForThread } from './lib/domain-normalizers';
 import type { ComposerMode, OmniSubmitPayload } from './features/chat/OmniComposer';
 import { previewGroupMembersFromTeam } from './features/chat/group-chat-model';
 import { GroupChatBar } from './features/chat/GroupChatBar';
@@ -58,52 +56,35 @@ const ArenaRunDetailModal = lazy(() =>
 );
 import {
   api,
-  type AgentSummary,
-  type AuthSessionState,
   type ChatMessageItem,
   type ChatThreadSummary,
-  type IncidentSummary,
-  type McpServerSummary,
-  type NodeSummary,
-  type PendingApprovalItem,
-  type ProjectSummary,
-  type RoleGroupSummary,
-  type ScheduleSummary,
-  type SharedSkillSummary,
-  type StatusSnapshot,
-  type SubagentProposalView,
-  type ChatThreadDeletionPreviewView,
-  type TaskSummary,
-  type TeamSummary,
-  type WorkflowCatalogSummary,
-  type WorkflowRunSummary,
 } from './lib/api';
-import { mergeStatusSnapshot, normalizeNodesResponse, normalizeStatusSnapshot } from './lib/dashboard-data';
-import { subscribeStatusSnapshots } from './lib/status-stream';
-import { hasProposalCompletionMessage, shouldPollSubagentProposals, subagentProposalSignature } from './lib/subagent-cards';
 import {
-  extractToolProgressFromEvents,
   formatWorkingProgressDetail,
   parseWorkflowInputs,
-  type ToolProgressInfo,
 } from './lib/chat-workflow-launch';
+import { buildCommandPaletteActions, type ShellThemeMode, type ShellWorkbenchId } from './lib/command-actions';
 import { detectLang, type Lang, t } from './lib/i18n';
-import { formatHashRoute, parseHashRoute } from './lib/hash-route';
+import { parseHashRoute } from './lib/hash-route';
 import {
   isProOnlyAgentsTab,
   isProOnlySettingsTab,
   isProOnlyWorkbench,
   persistUiMode,
   readInitialUiMode,
-  shouldAutoElevateUiModeForHash,
   type DashboardUiMode,
 } from './lib/ui-mode';
 import { WorkbenchErrorBoundary } from './components/WorkbenchErrorBoundary';
-import { confirmAction, GlobalFeedbackHost, showToast } from './components/GlobalFeedbackHost';
-import { computeModelReadiness, type ModelReadinessState } from './features/settings/models/backend-form-model';
+import { GlobalFeedbackHost, showToast } from './components/GlobalFeedbackHost';
+import { useChatTreeActions } from './hooks/useChatTreeActions';
+import { useDashboardCatalogs } from './hooks/useDashboardCatalogs';
+import { useHashRouteSync } from './hooks/useHashRouteSync';
+import { useSubagentProposals } from './hooks/useSubagentProposals';
+import { useThreadDialogs } from './hooks/useThreadDialogs';
+import { useWorkingProgress } from './hooks/useWorkingProgress';
 
-type ThemeMode = 'system' | 'light' | 'dark';
-type WorkbenchId = 'chat' | 'work' | 'workflows' | 'agents' | 'fleet' | 'settings';
+type ThemeMode = ShellThemeMode;
+type WorkbenchId = ShellWorkbenchId;
 
 function readInitialTheme(): ThemeMode {
   try {
@@ -143,12 +124,9 @@ export function App() {
     } catch { /* ignore */ }
     return new Set([agentTreeKey('general-assistant')]);
   });
-  const treeExpandedInitRef = useRef(false);
   const [quickAgentModal, setQuickAgentModal] = useState<{ mode: 'create' | 'edit' | 'memory'; agentId?: string } | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [openGroupMembersNonce, setOpenGroupMembersNonce] = useState(0);
-  const [sseDisconnectedBanner, setSseDisconnectedBanner] = useState(false);
-  const wasSseConnectedRef = useRef(false);
   const changeUiMode = useCallback((next: DashboardUiMode, opts?: { silent?: boolean }) => {
     setUiMode(next);
     persistUiMode(next);
@@ -191,56 +169,125 @@ export function App() {
   const [activeWorkflowRunDetailId, setActiveWorkflowRunDetailId] = useState<string | null>(null);
   const [activeTaskRunDetailId, setActiveTaskRunDetailId] = useState<string | null>(null);
 
-  const [auth, setAuth] = useState<AuthSessionState | null>(null);
-  const [authError, setAuthError] = useState('');
-  const [status, setStatus] = useState<StatusSnapshot | null>(null);
-  const [nodes, setNodes] = useState<NodeSummary[]>([]);
-  const [agents, setAgents] = useState<AgentSummary[]>([]);
-  const [teams, setTeams] = useState<TeamSummary[]>([]);
-  const [roleGroups, setRoleGroups] = useState<RoleGroupSummary[]>([]);
-  const [skills, setSkills] = useState<SharedSkillSummary[]>([]);
-  const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
-  const [schedules, setSchedules] = useState<ScheduleSummary[]>([]);
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [pendingWriterTasks, setPendingWriterTasks] = useState<TaskSummary[]>([]);
-  const [workflows, setWorkflows] = useState<WorkflowCatalogSummary[]>([]);
-  const [runs, setRuns] = useState<WorkflowRunSummary[]>([]);
-  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
-  const [openIncidents, setOpenIncidents] = useState<IncidentSummary[]>([]);
-  const [modelReadiness, setModelReadiness] = useState<ModelReadinessState | null>(null);
-  const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
-  const threadsRef = useRef<ChatThreadSummary[]>([]);
-  threadsRef.current = threads;
   const [threadQuery, setThreadQuery] = useState('');
-  const [archivedThreads, setArchivedThreads] = useState<ChatThreadSummary[]>([]);
   const [showArchivedThreads, setShowArchivedThreads] = useState(false);
-  const [deleteThreadTarget, setDeleteThreadTarget] = useState<ChatThreadSummary | null>(null);
-  const [deleteMode, setDeleteMode] = useState<ChatThreadDeleteMode>('chat_only');
-  const [deletePreview, setDeletePreview] = useState<ChatThreadDeletionPreviewView | null>(null);
-  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [threadActionBusy, setThreadActionBusy] = useState(false);
-  const [projectDialog, setProjectDialog] = useState<{ mode: 'link' | 'convert'; thread: ChatThreadSummary } | null>(null);
-  const [projDlgSelectedId, setProjDlgSelectedId] = useState('');
-  const [projDlgName, setProjDlgName] = useState('');
-  const [projDlgPath, setProjDlgPath] = useState('');
-  const [projDlgError, setProjDlgError] = useState<string | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [hasEarlierMessages, setHasEarlierMessages] = useState(false);
   const [nextBeforeId, setNextBeforeId] = useState<number | null>(null);
   const [loadingEarlierMessages, setLoadingEarlierMessages] = useState(false);
-  const [loadingMoreThreads, setLoadingMoreThreads] = useState(false);
-  const [subagentProposals, setSubagentProposals] = useState<SubagentProposalView[]>([]);
-  const [subagentBusyId, setSubagentBusyId] = useState<string | null>(null);
-  const [subagentSessionGrants, setSubagentSessionGrants] = useState<Array<{ category: string }>>([]);
-  const subagentSigRef = useRef<string>('');
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   activeThreadIdRef.current = activeThreadId;
-  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [composerMode, setComposerMode] = useState<ComposerMode>('agent');
   const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [arenaTeamIds, setArenaTeamIds] = useState<string[]>([]);
+  const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
+  const [sending, setSending] = useState(false);
+  const workingThreadRef = useRef<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+
+  const {
+    auth,
+    authError,
+    status,
+    nodes,
+    agents,
+    teams,
+    roleGroups,
+    skills,
+    mcpServers,
+    schedules,
+    projects,
+    setProjects,
+    pendingWriterTasks,
+    workflows,
+    runs,
+    pendingApprovals,
+    openIncidents,
+    modelReadiness,
+    threads,
+    setThreads,
+    threadsRef,
+    archivedThreads,
+    loadingMoreThreads,
+    sseConnected,
+    sseDisconnectedBanner,
+    refreshAll,
+    checkSession,
+    refreshThreadLists,
+    loadMoreThreads,
+  } = useDashboardCatalogs({
+    showArchivedThreads,
+    setSelectedAgentId,
+    setExpandedTreeKeys,
+  });
+
+  const {
+    subagentProposals,
+    setSubagentProposals,
+    subagentBusyId,
+    subagentSessionGrants,
+    refreshSubagentProposals,
+    refreshSubagentGrants,
+    handleSubagentProposalDecision,
+  } = useSubagentProposals({
+    activeThreadId,
+    activeThreadIdRef,
+    setMessages,
+    setSendError,
+  });
+
+  const { workingProgress, setWorkingProgress } = useWorkingProgress({
+    sending,
+    lang,
+    activeThreadId,
+    activeThreadIdRef,
+    workingThreadRef,
+    threadsRef,
+    messages,
+    setMessages,
+    setHasEarlierMessages,
+    setNextBeforeId,
+  });
+
+  const {
+    deleteThreadTarget,
+    setDeleteThreadTarget,
+    deleteMode,
+    setDeleteMode,
+    deletePreview,
+    deletePreviewLoading,
+    deleteError,
+    setDeleteError,
+    threadActionBusy,
+    projectDialog,
+    setProjectDialog,
+    projDlgSelectedId,
+    setProjDlgSelectedId,
+    projDlgName,
+    setProjDlgName,
+    projDlgPath,
+    setProjDlgPath,
+    projDlgError,
+    handleThreadMenuAction,
+    cancelBackgroundForDelete,
+    executeDeleteThread,
+    submitProjectDialog,
+  } = useThreadDialogs({
+    lang,
+    projects,
+    setProjects,
+    activeThreadId,
+    setActiveThreadId,
+    setMessages,
+    setHasEarlierMessages,
+    setNextBeforeId,
+    setSubagentProposals,
+    setSendError,
+    refreshThreadLists,
+  });
+
   const activeChatThreadSummary = [...threads, ...archivedThreads].find((t) => t.threadId === activeThreadId);
   const isGroupChatView = composerMode === 'team' || activeChatThreadSummary?.targetKind === 'team';
   const groupChatTeamId =
@@ -274,12 +321,6 @@ export function App() {
       await refreshAll();
     },
   });
-  const [selectedNodeId, setSelectedNodeId] = useState<string>('auto');
-  const [sending, setSending] = useState(false);
-  const [workingProgress, setWorkingProgress] = useState<{ info: ToolProgressInfo; actor?: string } | null>(null);
-  const workingThreadRef = useRef<string | null>(null);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [sseConnected, setSseConnected] = useState(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -313,275 +354,6 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    try {
-      const [st, nd, ag, tm, rg, sk, mc, sc, pr, tk, wf, wr, pa, inc, th, bk] = await Promise.allSettled([
-        api.getStatus(),
-        api.getNodes(),
-        api.getAgentsCatalog(),
-        api.getTeams(),
-        api.getRoleGroups(),
-        api.getSkills(),
-        api.getMcpServers(),
-        api.getSchedules(),
-        api.getProjects(),
-        api.getTasks({ limit: 200, approvalStatus: 'pending_approval' }),
-        api.getWorkflows(),
-        api.getWorkflowRuns(),
-        api.getPendingWorkflowApprovals(),
-        api.getOpenIncidents(),
-        api.getChatThreads('active', { limit: 500 }),
-        api.getBackends(false),
-      ]);
-      const nextStatus = st.status === 'fulfilled' ? normalizeStatusSnapshot(st.value) : null;
-      if (nextStatus) setStatus(nextStatus);
-      if (nd.status === 'fulfilled') {
-        setNodes(normalizeNodesResponse(nd.value, nextStatus ?? undefined));
-      }
-      if (ag.status === 'fulfilled') {
-        const list = ag.value.agents ?? [];
-        setAgents(list);
-        setSelectedAgentId((current) => pickDefaultChatAgentId(current, list));
-        if (!treeExpandedInitRef.current) {
-          treeExpandedInitRef.current = true;
-          setExpandedTreeKeys((prev) => (prev.size > 0 ? prev : defaultExpandedTreeKeys(list)));
-        }
-      }
-      if (tm.status === 'fulfilled') setTeams(normalizeTeamSummaries(tm.value.teams));
-      if (rg.status === 'fulfilled') setRoleGroups(rg.value.groups ?? []);
-      if (sk.status === 'fulfilled') setSkills(sk.value.skills ?? []);
-      if (mc.status === 'fulfilled') setMcpServers(mc.value.servers ?? []);
-      if (sc.status === 'fulfilled') setSchedules(sc.value.schedules ?? []);
-      if (pr.status === 'fulfilled') setProjects(pr.value.projects ?? []);
-      if (tk.status === 'fulfilled') setPendingWriterTasks(tk.value.tasks ?? []);
-      if (wf.status === 'fulfilled') setWorkflows(wf.value.workflows ?? []);
-      if (wr.status === 'fulfilled') setRuns(wr.value.runs ?? []);
-      if (pa.status === 'fulfilled') setPendingApprovals(pa.value.approvals ?? []);
-      if (inc.status === 'fulfilled') setOpenIncidents(inc.value.incidents ?? []);
-      if (th.status === 'fulfilled') setThreads(th.value.threads ?? []);
-      if (bk.status === 'fulfilled') {
-        setModelReadiness(computeModelReadiness(bk.value.backends, bk.value.capability_bindings));
-      }
-    } catch {
-      // non-fatal poll refresh
-    }
-  }, [selectedAgentId]);
-
-  const checkSession = useCallback(async () => {
-    try {
-      const s = await api.getSession();
-      setAuth(s);
-      if (s.authenticated) void refreshAll();
-    } catch (err) {
-      setAuth({ authenticated: false, mode: 'remote' });
-      setAuthError(err instanceof Error ? err.message : 'Unable to verify session');
-    }
-  }, [refreshAll]);
-
-  useEffect(() => {
-    void checkSession();
-  }, [checkSession]);
-
-  // Real SSE live stream (/api/stream) with fine-grained status & workflow updates
-  useEffect(() => {
-    if (!auth?.authenticated) return;
-    let es: EventSource | null = null;
-    let unsubscribeSnapshots: (() => void) | null = null;
-    let disconnectTimer: number | null = null;
-    let lastRefreshAt = 0;
-    const markConnected = () => {
-      if (disconnectTimer !== null) {
-        window.clearTimeout(disconnectTimer);
-        disconnectTimer = null;
-      }
-      const recovered = wasSseConnectedRef.current && sseDisconnectedBanner;
-      wasSseConnectedRef.current = true;
-      setSseConnected(true);
-      setSseDisconnectedBanner(false);
-      if (recovered) void refreshAll();
-    };
-    const markDisconnected = () => {
-      setSseConnected(false);
-      if (disconnectTimer === null) {
-        disconnectTimer = window.setTimeout(() => {
-          setSseDisconnectedBanner(true);
-        }, 3500);
-      }
-    };
-    try {
-      es = new EventSource('/api/stream');
-      es.onopen = markConnected;
-      es.onerror = markDisconnected;
-      unsubscribeSnapshots = subscribeStatusSnapshots(es, (data) => {
-        markConnected();
-        if (data.status) setStatus((current) => mergeStatusSnapshot(current, data.status!));
-
-          const now = Date.now();
-          if (now - lastRefreshAt > 8000) {
-            lastRefreshAt = now;
-            void Promise.allSettled([
-              api.getWorkflowRuns(),
-              api.getPendingWorkflowApprovals(),
-              api.getTasks({ limit: 200, approvalStatus: 'pending_approval' }),
-            ]).then(([wr, pa, wt]) => {
-              if (wr.status === 'fulfilled') setRuns(wr.value.runs ?? []);
-              if (pa.status === 'fulfilled') setPendingApprovals(pa.value.approvals ?? []);
-              if (wt.status === 'fulfilled') setPendingWriterTasks(wt.value.tasks ?? []);
-            });
-          }
-      });
-    } catch {
-      markDisconnected();
-    }
-    const timer = window.setInterval(() => void refreshAll(), 20000);
-    return () => {
-      if (disconnectTimer !== null) window.clearTimeout(disconnectTimer);
-      unsubscribeSnapshots?.();
-      es?.close();
-      window.clearInterval(timer);
-    };
-  }, [auth?.authenticated, refreshAll]);
-
-  // Sync workbench / subTab / activeThreadId / chatTarget with URL Hash so refresh & browser Back/Forward preserve location
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const chatTarget = workbench === 'chat' && !activeThreadId
-      ? (composerMode === 'team' && groupChatTeamId
-        ? { kind: 'group' as const, id: groupChatTeamId }
-        : selectedAgentId
-          ? { kind: 'agent' as const, id: selectedAgentId }
-          : null)
-      : null;
-    const desired = formatHashRoute({
-      workbench,
-      subTab: workbench === 'chat' ? null : (subTabs[workbench] ?? null),
-      threadId: workbench === 'chat' ? activeThreadId : null,
-      chatTarget,
-    });
-    if (window.location.hash !== desired) {
-      window.history.replaceState(null, '', desired);
-    }
-  }, [workbench, subTabs, activeThreadId, composerMode, groupChatTeamId, selectedAgentId]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onHash = () => {
-      const parsed = parseHashRoute(window.location.hash);
-      if (!parsed) return;
-      if (shouldAutoElevateUiModeForHash(parsed)) {
-        setUiMode('pro');
-        persistUiMode('pro');
-      }
-      setWorkbench(parsed.workbench);
-      if (parsed.workbench !== 'chat' && parsed.subTab) {
-        setSubTabs((prev) => ({ ...prev, [parsed.workbench]: parsed.subTab! }));
-      } else if (parsed.workbench === 'chat' && parsed.threadId && parsed.threadId !== activeThreadIdRef.current) {
-        void selectThread(parsed.threadId);
-      } else if (parsed.workbench === 'chat' && parsed.chatTarget) {
-        if (parsed.chatTarget.kind === 'agent') openNewAgentThread(parsed.chatTarget.id);
-        else openNewGroupThread(parsed.chatTarget.id);
-      }
-    };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, [threads, archivedThreads]);
-
-  // Restore initial #/chat/<threadId> or #/chat/agent|group/<id> once authenticated
-  useEffect(() => {
-    if (!auth?.authenticated) return;
-    const tid = pendingHashThreadRef.current;
-    if (tid) {
-      pendingHashThreadRef.current = null;
-      void selectThread(tid);
-      return;
-    }
-    const ct = pendingHashChatTargetRef.current;
-    if (ct) {
-      pendingHashChatTargetRef.current = null;
-      if (ct.kind === 'agent') openNewAgentThread(ct.id);
-      else openNewGroupThread(ct.id);
-    }
-  }, [auth?.authenticated]);
-
-  const openWorkflowRunId = drawer?.kind === 'workflow_run' ? drawer.run.runId : null;
-  useEffect(() => {
-    if (!openWorkflowRunId) return;
-    let cancelled = false;
-    const tick = async () => {
-      try {
-        const res = await api.getWorkflowRun(openWorkflowRunId);
-        if (cancelled || !res.run) return;
-        const nextRun = res.run;
-        setDrawer((prev) =>
-          prev?.kind === 'workflow_run' && prev.run.runId === openWorkflowRunId ? { ...prev, run: nextRun } : prev,
-        );
-      } catch { /* keep last snapshot on transient error */ }
-    };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 2000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [openWorkflowRunId]);
-
-  useEffect(() => {
-    if (!sending) {
-      setWorkingProgress(null);
-      return;
-    }
-    let cancelled = false;
-    const tick = async () => {
-      try {
-        const nextThreads = threadsRef.current;
-        const tid = workingThreadRef.current ?? activeThreadIdRef.current;
-        if (!tid) return;
-        const boundSession = nextThreads.find((t) => t.threadId === tid)?.sessionId;
-        const tkRes = await api.getTasks({ limit: 200 });
-        if (cancelled) return;
-        const activeTasks = (tkRes.tasks ?? []).filter((tk) => {
-          if (tk.status !== 'running' && tk.status !== 'preparing' && tk.status !== 'queued') return false;
-          const ac = (tk.audit_context ?? {}) as Record<string, unknown>;
-          const taskSession = (tk as unknown as Record<string, unknown>)['session_id'];
-          return ac['chatThreadId'] === tid || (Boolean(boundSession) && taskSession === boundSession);
-        });
-        if (activeTasks.length === 0) return;
-        const opsChild = activeTasks.find((t) => t.agent_id === 'ops-assistant');
-        const targetTask = opsChild ?? activeTasks.find((t) => t.status === 'running') ?? activeTasks[activeTasks.length - 1]!;
-        const evRes = await api.getTaskEvents(targetTask.run_id, 300);
-        if (cancelled) return;
-        setWorkingProgress({
-          info: extractToolProgressFromEvents(evRes.events ?? []),
-          ...(opsChild ? { actor: lang === 'zh' ? '运维管家' : 'Ops Specialist' } : {}),
-        });
-      } catch { /* best-effort live progress */ }
-    };
-    void tick();
-    const timer = window.setInterval(() => void tick(), 2500);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [sending, lang]);
-
-  const hasPendingTaskCompletion = useMemo(
-    () => messages.some((m) => m.metadata?.pendingTaskCompletion === true),
-    [messages],
-  );
-  useEffect(() => {
-    if (!activeThreadId || !hasPendingTaskCompletion) return;
-    let cancelled = false;
-    const tid = activeThreadId;
-    const timer = window.setInterval(async () => {
-      try {
-        const res = await api.getChatMessages(tid, { limit: 200 });
-        if (cancelled || activeThreadIdRef.current !== tid) return;
-        if (res.messages) {
-          setMessages(normalizeChatMessages(res.messages));
-          if (res.hasMore !== undefined) {
-            setHasEarlierMessages(Boolean(res.hasMore));
-            setNextBeforeId(res.nextBeforeId ?? null);
-          }
-        }
-      } catch { /* best-effort poll */ }
-    }, 3000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [activeThreadId, hasPendingTaskCompletion]);
-
   async function loadEarlierMessages() {
     if (!activeThreadId || !nextBeforeId || loadingEarlierMessages) return;
     const tid = activeThreadId;
@@ -599,28 +371,6 @@ export function App() {
       setNextBeforeId(res.nextBeforeId ?? null);
     } catch { /* keep current messages */ } finally {
       setLoadingEarlierMessages(false);
-    }
-  }
-
-  async function loadMoreThreads() {
-    const list = showArchivedThreads ? archivedThreads : threads;
-    const pageSize = showArchivedThreads ? 200 : 500;
-    if (loadingMoreThreads || list.length === 0 || list.length % pageSize !== 0) return;
-    setLoadingMoreThreads(true);
-    try {
-      const res = await api.getChatThreads(showArchivedThreads ? 'archived' : 'active', {
-        limit: pageSize,
-        offset: list.length,
-      });
-      const incoming = res.threads ?? [];
-      const apply = (prev: ChatThreadSummary[]) => {
-        const seen = new Set(prev.map((t) => t.threadId));
-        return [...prev, ...incoming.filter((t) => !seen.has(t.threadId))];
-      };
-      if (showArchivedThreads) setArchivedThreads(apply);
-      else setThreads(apply);
-    } catch { /* keep current threads */ } finally {
-      setLoadingMoreThreads(false);
     }
   }
 
@@ -658,293 +408,101 @@ export function App() {
     [agents, teams, threads, archivedThreads, showArchivedThreads, threadQuery],
   );
 
-  const persistExpandedKeys = useCallback((next: Set<string>) => {
-    try {
-      localStorage.setItem('kestreldock_chat_tree_expanded', JSON.stringify(Array.from(next)));
-    } catch { /* ignore */ }
-  }, []);
+  const {
+    toggleTreeExpand,
+    ensureTreeExpanded,
+    openNewAgentThread,
+    openAgentNode,
+    openNewGroupThread,
+    openGroupNode,
+    handleAgentNodeMenuAction,
+    handleGroupNodeMenuAction,
+  } = useChatTreeActions({
+    lang,
+    agents,
+    teams,
+    threads,
+    composerMode,
+    selectedAgentId,
+    groupChatTeamId,
+    activeThreadId,
+    activeThreadIdRef,
+    setExpandedTreeKeys,
+    setWorkbench,
+    setComposerMode,
+    setSelectedAgentId,
+    setSelectedTeamId,
+    setActiveThreadId,
+    setMessages,
+    setHasEarlierMessages,
+    setNextBeforeId,
+    setSendError,
+    setQuickAgentModal,
+    setOpenGroupMembersNonce,
+    selectThread,
+    refreshAll,
+  });
 
-  const toggleTreeExpand = useCallback((key: string) => {
-    setExpandedTreeKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      persistExpandedKeys(next);
-      return next;
+  useHashRouteSync({
+    auth,
+    workbench,
+    subTabs,
+    activeThreadId,
+    activeThreadIdRef,
+    composerMode,
+    groupChatTeamId,
+    selectedAgentId,
+    threads,
+    archivedThreads,
+    pendingHashThreadRef,
+    pendingHashChatTargetRef,
+    drawer,
+    setDrawer,
+    setUiMode,
+    setWorkbench,
+    setSubTabs,
+    selectThread,
+    openNewAgentThread,
+    openNewGroupThread,
+  });
+
+  const handleDistillActiveThread = useCallback(async () => {
+    if (!activeThreadId || messages.length === 0) return;
+    const res = await api.distillThreadToWorkflow(activeThreadId, { save_draft: true });
+    if (res.savedDraft?.saved) {
+      showToast(
+        'ok',
+        lang === 'zh'
+          ? `已提炼并保存工作流草稿：${res.workflowId}@${res.savedDraft.version}（${res.extractedStepCount} 阶段）`
+          : `Distilled workflow draft: ${res.workflowId}@${res.savedDraft.version} (${res.extractedStepCount} stages)`,
+      );
+    } else {
+      const errDetail = res.savedDraft?.error ? `：${res.savedDraft.error}` : '';
+      showToast(
+        'err',
+        lang === 'zh'
+          ? `工作流草稿保存失败（${res.workflowId}）${errDetail}`
+          : `Failed to save distilled workflow (${res.workflowId})${errDetail}`,
+      );
+    }
+    void refreshAll();
+  }, [activeThreadId, lang, messages.length, refreshAll]);
+
+  const handleCaptureActiveEvalCase = useCallback(async () => {
+    if (!activeThreadId || messages.length === 0) return;
+    const res = await api.captureThreadToEval('golden-default', {
+      thread_id: activeThreadId,
+      suite_name: 'Default Golden Suite',
+      title: activeChatThreadSummary?.title || undefined,
     });
-  }, [persistExpandedKeys]);
-
-  const ensureTreeExpanded = useCallback((key: string | null) => {
-    if (!key) return;
-    setExpandedTreeKeys((prev) => {
-      if (prev.has(key)) return prev;
-      const next = new Set(prev);
-      next.add(key);
-      persistExpandedKeys(next);
-      return next;
-    });
-  }, [persistExpandedKeys]);
-
-  function openNewAgentThread(agentId: string) {
-    setWorkbench('chat');
-    setComposerMode('agent');
-    setSelectedAgentId(agentId);
-    setActiveThreadId(null);
-    activeThreadIdRef.current = null;
-    setMessages([]);
-    setHasEarlierMessages(false);
-    setNextBeforeId(null);
-    setSendError(null);
-    ensureTreeExpanded(agentTreeKey(agentId));
-  }
-
-  function openAgentNode(agentId: string) {
-    setWorkbench('chat');
-    ensureTreeExpanded(agentTreeKey(agentId));
-    if (composerMode === 'agent' && selectedAgentId === agentId && activeThreadId) {
-      return;
-    }
-    openNewAgentThread(agentId);
-  }
-
-  function openNewGroupThread(groupId: string) {
-    setWorkbench('chat');
-    setComposerMode('team');
-    setSelectedTeamId(groupId);
-    setActiveThreadId(null);
-    activeThreadIdRef.current = null;
-    setMessages([]);
-    setHasEarlierMessages(false);
-    setNextBeforeId(null);
-    setSendError(null);
-    ensureTreeExpanded(groupTreeKey(groupId));
-  }
-
-  function openGroupNode(groupId: string) {
-    setWorkbench('chat');
-    ensureTreeExpanded(groupTreeKey(groupId));
-    const groupThreads = threads.filter((t) => !t.archived && t.targetKind === 'team' && t.targetId === groupId);
-    if (groupThreads.length === 1) {
-      void selectThread(groupThreads[0]!.threadId);
-      return;
-    }
-    if (composerMode === 'team' && groupChatTeamId === groupId && activeThreadId) {
-      return;
-    }
-    openNewGroupThread(groupId);
-  }
-
-  async function handleAgentNodeMenuAction(agentId: string, action: NodeMenuAction) {
-    if (action === 'new_thread') {
-      openNewAgentThread(agentId);
-      return;
-    }
-    if (action === 'edit') {
-      setQuickAgentModal({ mode: 'edit', agentId });
-      return;
-    }
-    if (action === 'memory') {
-      setQuickAgentModal({ mode: 'memory', agentId });
-      return;
-    }
-    if (action === 'toggle_pin') {
-      const ag = agents.find((a) => a.id === agentId);
-      const label = ag?.nickname || ag?.name || ag?.description || agentId;
-      const nextPinned = ag?.chat_pinned === false;
-      try {
-        await api.updateAgentPersona(agentId, { chat_pinned: nextPinned });
-        showToast(
-          'ok',
-          nextPinned
-            ? (lang === 'zh' ? `已恢复常驻到助手列表：${label}` : `Pinned to sidebar: ${label}`)
-            : (lang === 'zh' ? `已隐藏助手：${label}（可在底部「已隐藏/非常驻助手」中恢复）` : `Hidden from sidebar: ${label}`),
-        );
-        await refreshAll();
-      } catch (err) {
-        showToast('err', err instanceof Error ? err.message : String(err));
-      }
-      return;
-    }
-    if (action === 'delete') {
-      const ag = agents.find((a) => a.id === agentId);
-      const label = ag?.name || ag?.description || agentId;
-      const ok = await confirmAction({
-        title: lang === 'zh' ? '删除自定义 Agent' : 'Delete Custom Agent',
-        message: lang === 'zh'
-          ? `确定删除自定义 Agent「${label}」？该 Agent 的历史聊天记录将保留在「竞技场与历史记录」中。`
-          : `Delete custom agent "${label}"? Historical chats will remain accessible under legacy history.`,
-        danger: true,
-        confirmLabel: lang === 'zh' ? '删除' : 'Delete',
-      });
-      if (!ok) return;
-      try {
-        await api.deleteAgent(agentId);
-        showToast('ok', lang === 'zh' ? `已删除 Agent：${label}` : `Deleted agent: ${label}`);
-        if (selectedAgentId === agentId) {
-          const fallback = pickDefaultChatAgentId('', agents.filter((a) => a.id !== agentId));
-          if (fallback) openNewAgentThread(fallback);
-        }
-        await refreshAll();
-      } catch (err) {
-        showToast('err', err instanceof Error ? err.message : String(err));
-      }
-    }
-  }
-
-  async function handleGroupNodeMenuAction(groupId: string, action: NodeMenuAction) {
-    if (action === 'new_thread') {
-      openNewGroupThread(groupId);
-      return;
-    }
-    if (action === 'edit') {
-      openGroupNode(groupId);
-      setOpenGroupMembersNonce((n) => n + 1);
-      return;
-    }
-    if (action === 'delete') {
-      const tm = teams.find((x) => x.id === groupId);
-      const label = tm?.name || groupId;
-      const ok = await confirmAction({
-        title: lang === 'zh' ? '删除 Agent 群聊' : 'Delete Agent Group',
-        message: lang === 'zh'
-          ? `确定删除群聊「${label}」？群内历史聊天记录仍会保留在底部历史记录中。`
-          : `Delete group "${label}"? Past conversation logs will remain in legacy history.`,
-        danger: true,
-        confirmLabel: lang === 'zh' ? '删除群聊' : 'Delete group',
-      });
-      if (!ok) return;
-      try {
-        await api.deleteTeam(groupId);
-        showToast('ok', lang === 'zh' ? `已删除群聊：${label}` : `Deleted group: ${label}`);
-        if (composerMode === 'team' && groupChatTeamId === groupId) {
-          const fallback = pickDefaultChatAgentId('', agents);
-          if (fallback) openNewAgentThread(fallback);
-        }
-        await refreshAll();
-      } catch (err) {
-        showToast('err', err instanceof Error ? err.message : String(err));
-      }
-    }
-  }
-
-  useEffect(() => {
-    void api.getChatThreads('archived')
-      .then((r) => setArchivedThreads(r.threads ?? []))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (!showArchivedThreads) return;
-    void api.getChatThreads('archived')
-      .then((r) => setArchivedThreads(r.threads ?? []))
-      .catch(() => {});
-  }, [showArchivedThreads]);
-
-  async function refreshSubagentProposals(threadId: string | null) {
-    if (!threadId) {
-      setSubagentProposals([]);
-      subagentSigRef.current = '';
-      return;
-    }
-    try {
-      const res = await api.getSubagentProposals(threadId);
-      if (activeThreadIdRef.current !== threadId) return;
-      const next = res.proposals ?? [];
-      subagentSigRef.current = subagentProposalSignature(next);
-      setSubagentProposals(next);
-    } catch { /* proposal polling is best-effort */ }
-  }
-
-  const hasRunningSubagentProposal = shouldPollSubagentProposals(subagentProposals);
-  async function refreshSubagentGrants(threadId: string | null) {
-    if (!threadId) {
-      setSubagentSessionGrants([]);
-      return;
-    }
-    try {
-      const res = await api.getThreadSubagentGrants(threadId);
-      if (activeThreadIdRef.current !== threadId) return;
-      setSubagentSessionGrants(res.grants ?? []);
-    } catch { /* best-effort */ }
-  }
-
-  useEffect(() => {
-    if (!activeThreadId) {
-      subagentSigRef.current = '';
-      setSubagentProposals([]);
-      setSubagentSessionGrants([]);
-      return;
-    }
-    void refreshSubagentGrants(activeThreadId);
-  }, [activeThreadId]);
-
-  useEffect(() => {
-    if (!activeThreadId || !hasRunningSubagentProposal) return;
-    let cancelled = false;
-    const timer = setInterval(() => {
-      void (async () => {
-        try {
-          const res = await api.getSubagentProposals(activeThreadId);
-          if (cancelled || activeThreadIdRef.current !== activeThreadId) return;
-          const next = res.proposals ?? [];
-          const nextSig = subagentProposalSignature(next);
-          const changed = subagentSigRef.current !== nextSig;
-          subagentSigRef.current = nextSig;
-          setSubagentProposals(next);
-          if (changed) {
-            const mres = await api.getChatMessages(activeThreadId);
-            if (!cancelled && activeThreadIdRef.current === activeThreadId && mres.messages) setMessages(normalizeChatMessages(mres.messages));
-          }
-        } catch { /* keep polling while proposal is running */ }
-      })();
-    }, 2000);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [activeThreadId, hasRunningSubagentProposal]);
-
-  async function handleSubagentProposalDecision(proposalId: string, decision: 'approve' | 'inline' | 'cancel', selectedItemIds?: string[], rememberSession?: boolean) {
-    setSubagentBusyId(proposalId);
-    setSendError(null);
-    try {
-      const res = await api.decideSubagentProposal(proposalId, {
-        decision,
-        ...(selectedItemIds !== undefined ? { selected_item_ids: selectedItemIds } : {}),
-        ...(rememberSession ? { remember_session: true } : {}),
-      });
-      const tid = activeThreadId;
-      if (tid && decision !== 'cancel' && res.started !== false) {
-        const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-        for (let i = 0; i < 80; i += 1) {
-          const [pres, mres] = await Promise.all([
-            api.getSubagentProposals(tid).catch(() => null),
-            api.getChatMessages(tid).catch(() => null),
-          ]);
-          if (activeThreadIdRef.current !== tid) return;
-          const list = pres?.proposals ?? [];
-          if (pres) {
-            subagentSigRef.current = subagentProposalSignature(list);
-            setSubagentProposals(list);
-          }
-          const msgs = mres?.messages;
-          if (msgs) setMessages(normalizeChatMessages(msgs));
-          const p = list.find((x) => x.proposalId === proposalId);
-          const terminal = Boolean(p && p.status !== 'pending' && p.status !== 'running');
-          if (terminal && (!msgs || hasProposalCompletionMessage(proposalId, msgs))) break;
-          await sleep(700);
-        }
-        await refreshSubagentGrants(tid);
-      } else {
-        await Promise.all([refreshSubagentProposals(tid), refreshSubagentGrants(tid)]);
-        if (tid && activeThreadIdRef.current === tid) {
-          const reloaded = await api.getChatMessages(tid);
-          if (reloaded.messages && activeThreadIdRef.current === tid) setMessages(normalizeChatMessages(reloaded.messages));
-        }
-      }
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Subagent decision failed');
-    } finally {
-      setSubagentBusyId(null);
-    }
-  }
+    const caseId = String(res.capturedCase?.['caseId'] ?? '');
+    showToast(
+      'ok',
+      lang === 'zh'
+        ? `已录制 Golden Eval 用例：${caseId || activeThreadId}（套件 golden-default）`
+        : `Captured Golden Eval case: ${caseId || activeThreadId} (suite golden-default)`,
+    );
+  }, [activeChatThreadSummary?.title, activeThreadId, lang, messages.length]);
 
   async function selectThread(threadId: string) {
     setWorkbench('chat');
@@ -971,148 +529,6 @@ export function App() {
       }
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Failed to load messages');
-    }
-  }
-
-  async function refreshThreadLists() {
-    const [act, arch] = await Promise.all([api.getChatThreads('active', { limit: 500 }), api.getChatThreads('archived')]);
-    setThreads(act.threads ?? []);
-    setArchivedThreads(arch.threads ?? []);
-  }
-
-  async function handleThreadMenuAction(th: ChatThreadSummary, action: ThreadMenuAction, title?: string) {
-    try {
-      if (action === 'rename') {
-        if (!title?.trim()) return;
-        await api.updateChatThread(th.threadId, { title: title.trim() });
-        await refreshThreadLists();
-        return;
-      }
-      if (action === 'archive' || action === 'unarchive') {
-        await api.updateChatThread(th.threadId, { archived: action === 'archive' });
-        await refreshThreadLists();
-        return;
-      }
-      if (action === 'unlink_project') {
-        await api.updateChatThread(th.threadId, { project_id: null });
-        await refreshThreadLists();
-        return;
-      }
-      if (action === 'link_project' || action === 'convert_project') {
-        const nonArchivedProjects = projects.filter((p) => !(p as { archived?: boolean }).archived);
-        const linked = th.projectId ? nonArchivedProjects.find((p) => p.id === th.projectId) : undefined;
-        setProjDlgSelectedId(linked?.id ?? th.projectId ?? nonArchivedProjects[0]?.id ?? '');
-        setProjDlgName((th.title ?? '').slice(0, 60));
-        setProjDlgPath(th.lastWorkspace || linked?.root_path || nonArchivedProjects[0]?.root_path || '');
-        setProjDlgError(null);
-        setProjectDialog({ mode: action === 'link_project' ? 'link' : 'convert', thread: th });
-        return;
-      }
-      if (action === 'delete') {
-        openDeleteDialog(th);
-      }
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Failed to update conversation');
-    }
-  }
-
-  async function loadDeletePreview(threadId: string) {
-    setDeletePreviewLoading(true);
-    try {
-      const p = await api.getChatThreadDeletionPreview(threadId, 'cleanup');
-      setDeletePreview(p);
-      setDeleteError(null);
-    } catch (err) {
-      setDeletePreview(null);
-      setDeleteError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDeletePreviewLoading(false);
-    }
-  }
-
-  function openDeleteDialog(th: ChatThreadSummary) {
-    setDeleteMode('chat_only');
-    setDeleteError(null);
-    setDeletePreview(null);
-    setDeleteThreadTarget(th);
-    void loadDeletePreview(th.threadId);
-  }
-
-  async function cancelBackgroundForDelete() {
-    if (!deleteThreadTarget || threadActionBusy) return;
-    setThreadActionBusy(true);
-    try {
-      await api.cancelChatThreadTasks(deleteThreadTarget.threadId);
-      await loadDeletePreview(deleteThreadTarget.threadId);
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setThreadActionBusy(false);
-    }
-  }
-
-  async function executeDeleteThread() {
-    if (!deleteThreadTarget || threadActionBusy) return;
-    setThreadActionBusy(true);
-    setDeleteError(null);
-    try {
-      await api.deleteChatThread(deleteThreadTarget.threadId, {
-        mode: deleteMode,
-      });
-      if (activeThreadId === deleteThreadTarget.threadId) {
-        setActiveThreadId(null);
-        setMessages([]);
-        setHasEarlierMessages(false);
-        setNextBeforeId(null);
-        setSubagentProposals([]);
-      }
-      setDeleteThreadTarget(null);
-      await refreshThreadLists();
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : '删除失败');
-      await loadDeletePreview(deleteThreadTarget.threadId);
-    } finally {
-      setThreadActionBusy(false);
-    }
-  }
-
-  async function submitProjectDialog() {
-    if (!projectDialog || threadActionBusy) return;
-    setProjDlgError(null);
-    setThreadActionBusy(true);
-    try {
-      if (projectDialog.mode === 'link') {
-        if (!projDlgSelectedId) {
-          setProjDlgError(lang === 'zh' ? '请选择要关联的项目' : 'Choose a project');
-          return;
-        }
-        await api.updateChatThread(projectDialog.thread.threadId, { project_id: projDlgSelectedId });
-      } else {
-        const name = projDlgName.trim();
-        const path = projDlgPath.trim();
-        if (!name || !path) {
-          setProjDlgError(lang === 'zh' ? '项目名称与目录路径均不能为空' : 'Project name and path are required');
-          return;
-        }
-        const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'project';
-        const newId = `${baseSlug}-${Date.now().toString(36).slice(-5)}`;
-        const created = (await api.createProject({
-          id: newId,
-          title: name,
-          path,
-          action: 'attach',
-        })) as { project?: { id?: string } };
-        const createdId = created.project?.id ?? newId;
-        await api.updateChatThread(projectDialog.thread.threadId, { project_id: createdId });
-        const pres = await api.getProjects();
-        setProjects(pres.projects ?? []);
-      }
-      setProjectDialog(null);
-      await refreshThreadLists();
-    } catch (err) {
-      setProjDlgError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setThreadActionBusy(false);
     }
   }
 
@@ -1386,102 +802,33 @@ export function App() {
     });
   }, [openIncidents, pendingApprovals, pendingWriterTasks]);
 
-  const commandActions = useMemo<CommandPaletteAction[]>(() => {
-    const base: CommandPaletteAction[] = [
-      {
-        id: 'act-new-chat',
-        label: lang === 'zh' ? '在当前 Agent/群聊下新建会话' : 'New chat under current Agent/Group',
-        group: 'Action',
-        onSelect: () => {
-          if (composerMode === 'team' && groupChatTeamId) openNewGroupThread(groupChatTeamId);
-          else openNewAgentThread(selectedAgentId || 'general-assistant');
-        },
-      },
-      {
-        id: 'act-create-agent',
-        label: lang === 'zh' ? '添加自定义 Agent 助手' : 'Add Custom Agent',
-        group: 'Action',
-        onSelect: () => setQuickAgentModal({ mode: 'create' }),
-      },
-      {
-        id: 'act-create-group',
-        label: lang === 'zh' ? '创建 Agent 群聊' : 'Create Agent Group',
-        group: 'Action',
-        onSelect: () => setCreateGroupOpen(true),
-      },
-      {
-        id: 'act-inbox',
-        label: `${t(lang, 'inbox')} (${inboxCount})`,
-        group: 'Action',
-        onSelect: openInboxDrawer,
-      },
-      { id: 'nav-work', label: t(lang, 'wbWork'), group: 'Workbench', onSelect: () => navigateTo('work') },
-      { id: 'nav-wf', label: t(lang, 'wbWorkflows'), group: 'Workbench', onSelect: () => navigateTo('workflows') },
-      { id: 'nav-ag', label: t(lang, 'wbAgents'), group: 'Workbench', onSelect: () => navigateTo('agents') },
-      { id: 'nav-fl', label: t(lang, 'wbFleet'), group: 'Workbench', onSelect: () => navigateTo('fleet') },
-      { id: 'nav-st', label: t(lang, 'wbSettings'), group: 'Workbench', onSelect: () => navigateTo('settings') },
-      { id: 'sub-upgrade', label: lang === 'zh' ? '节点升级与同步' : 'Node Upgrades & Sync', sub: 'Fleet', group: 'Quick Jump', onSelect: () => navigateTo('fleet', 'upgrade') },
-      { id: 'sub-storage', label: lang === 'zh' ? '资源监控与磁盘清理' : 'Resource Monitor & Disk Cleanup', sub: 'Fleet', group: 'Quick Jump', onSelect: () => navigateTo('fleet', 'storage') },
-      { id: 'sub-ops', label: lang === 'zh' ? '运维自动化与白名单' : 'Ops Automation & Whitelist', sub: 'Fleet', group: 'Quick Jump', onSelect: () => navigateTo('fleet', 'ops_automation') },
-      { id: 'sub-sched', label: lang === 'zh' ? '定时任务管理' : 'Schedules', sub: 'Agents', group: 'Quick Jump', onSelect: () => navigateTo('agents', 'schedules') },
-      { id: 'sub-teams', label: lang === 'zh' ? '团队与群聊配置' : 'Teams & Group Chat', sub: 'Agents', group: 'Quick Jump', onSelect: () => navigateTo('agents', 'teams') },
-      { id: 'sub-models', label: lang === 'zh' ? '默认模型与后端（基础设置）' : 'Default Model & Backends', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'models') },
-      { id: 'sub-routing', label: lang === 'zh' ? '能力槽位路由与探活（高级）' : 'Capability Routing & Probing', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'routing') },
-      { id: 'sub-roles', label: lang === 'zh' ? '角色权限蓝图（高级）' : 'Role Blueprints', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'roles') },
-      { id: 'sub-workers', label: lang === 'zh' ? '外部执行器 (Workers)' : 'External Workers', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'workers') },
-      { id: 'sub-mcp', label: lang === 'zh' ? 'MCP 服务管理' : 'MCP Servers', sub: 'Settings', group: 'Quick Jump', onSelect: () => navigateTo('settings', 'mcp') },
-      { id: 'sub-sessions', label: lang === 'zh' ? '会话管理' : 'Sessions', sub: 'Work', group: 'Quick Jump', onSelect: () => navigateTo('work', 'sessions') },
-      { id: 'sub-projects', label: lang === 'zh' ? '项目工作区管理' : 'Projects', sub: 'Work', group: 'Quick Jump', onSelect: () => navigateTo('work', 'projects') },
-      {
-        id: 'act-ui-mode',
-        label: uiMode === 'simple'
-          ? (lang === 'zh' ? '界面模式：切换到专业模式（展开全部工作台与高级设置）' : 'UI Mode: Switch to Pro Mode')
-          : (lang === 'zh' ? '界面模式：切换到简洁模式（聚焦日常对话与基础设置）' : 'UI Mode: Switch to Simple Mode'),
-        group: 'Preference',
-        onSelect: () => changeUiMode(uiMode === 'simple' ? 'pro' : 'simple'),
-      },
-      {
-        id: 'act-theme',
-        label: `Theme: ${theme === 'dark' ? 'Light' : 'Dark'}`,
-        group: 'Preference',
-        onSelect: () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark')),
-      },
-      {
-        id: 'act-lang',
-        label: `Language: ${lang === 'zh' ? 'English' : '简体中文'}`,
-        group: 'Preference',
-        onSelect: () => setLang((prev) => (prev === 'zh' ? 'en' : 'zh')),
-      },
-    ];
-    for (const wf of workflows.slice(0, 6)) {
-      base.push({
-        id: `wf-${wf.workflowId}`,
-        label: wf.name || wf.workflowId,
-        sub: `Workflow · v${wf.latestPublishedVersion ?? wf.latestVersion ?? '-'}`,
-        group: 'Workflow',
-        onSelect: () => setWorkbench('workflows'),
-      });
-    }
-    for (const ag of chatAgents.slice(0, 8)) {
-      base.push({
-        id: `ag-${ag.id}`,
-        label: ag.name || ag.id,
-        sub: `Agent · ${ag.role ?? ''}`,
-        group: 'Agent',
-        onSelect: () => openAgentNode(ag.id),
-      });
-    }
-    for (const tm of teams.slice(0, 8)) {
-      base.push({
-        id: `grp-${tm.id}`,
-        label: tm.name || tm.id,
-        sub: `${lang === 'zh' ? '群聊' : 'Group'} · ${tm.members?.length ?? 0}`,
-        group: lang === 'zh' ? '群聊' : 'Group',
-        onSelect: () => openGroupNode(tm.id),
-      });
-    }
-    return base;
-  }, [chatAgents, teams, inboxCount, lang, openInboxDrawer, theme, uiMode, changeUiMode, workflows, composerMode, groupChatTeamId, selectedAgentId]);
+  const commandActions = useMemo(
+    () => buildCommandPaletteActions({
+      lang,
+      theme,
+      uiMode,
+      inboxCount,
+      composerMode,
+      groupChatTeamId,
+      selectedAgentId,
+      workflows,
+      chatAgents,
+      teams,
+      openNewGroupThread,
+      openNewAgentThread,
+      openCreateAgent: () => setQuickAgentModal({ mode: 'create' }),
+      openCreateGroup: () => setCreateGroupOpen(true),
+      openInboxDrawer,
+      navigateTo,
+      setWorkbench,
+      changeUiMode,
+      toggleTheme: () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark')),
+      toggleLang: () => setLang((prev) => (prev === 'zh' ? 'en' : 'zh')),
+      openAgentNode,
+      openGroupNode,
+    }),
+    [chatAgents, teams, inboxCount, lang, openInboxDrawer, theme, uiMode, changeUiMode, navigateTo, workflows, composerMode, groupChatTeamId, selectedAgentId],
+  );
 
   if (auth && !auth.authenticated) {
     return (
@@ -1831,40 +1178,8 @@ export function App() {
                       setMessages(normalizeChatMessages(reloaded.messages));
                     }
                   } : undefined}
-                  onDistillWorkflow={activeThreadId && messages.length > 0 ? async () => {
-                    const res = await api.distillThreadToWorkflow(activeThreadId, { save_draft: true });
-                    if (res.savedDraft?.saved) {
-                      showToast(
-                        'ok',
-                        lang === 'zh'
-                          ? `已提炼并保存工作流草稿：${res.workflowId}@${res.savedDraft.version}（${res.extractedStepCount} 阶段）`
-                          : `Distilled workflow draft: ${res.workflowId}@${res.savedDraft.version} (${res.extractedStepCount} stages)`,
-                      );
-                    } else {
-                      const errDetail = res.savedDraft?.error ? `：${res.savedDraft.error}` : '';
-                      showToast(
-                        'err',
-                        lang === 'zh'
-                          ? `工作流草稿保存失败（${res.workflowId}）${errDetail}`
-                          : `Failed to save distilled workflow (${res.workflowId})${errDetail}`,
-                      );
-                    }
-                    void refreshAll();
-                  } : undefined}
-                  onCaptureEvalCase={activeThreadId && messages.length > 0 ? async () => {
-                    const res = await api.captureThreadToEval('golden-default', {
-                      thread_id: activeThreadId,
-                      suite_name: 'Default Golden Suite',
-                      title: activeChatThreadSummary?.title || undefined,
-                    });
-                    const caseId = String(res.capturedCase?.['caseId'] ?? '');
-                    showToast(
-                      'ok',
-                      lang === 'zh'
-                        ? `已录制 Golden Eval 用例：${caseId || activeThreadId}（套件 golden-default）`
-                        : `Captured Golden Eval case: ${caseId || activeThreadId} (suite golden-default)`,
-                    );
-                  } : undefined}
+                  onDistillWorkflow={activeThreadId && messages.length > 0 ? handleDistillActiveThread : undefined}
+                  onCaptureEvalCase={activeThreadId && messages.length > 0 ? handleCaptureActiveEvalCase : undefined}
                   onNotify={(tone, text) => { if (tone === 'err') setSendError(text); else showToast(tone, text); }}
                 />
               ) : composerMode !== 'arena' ? (() => {
@@ -1884,40 +1199,8 @@ export function App() {
                     onNewThread={() => openNewAgentThread(activeAgentObj?.id || selectedAgentId || 'general-assistant')}
                     onEditAgent={activeAgentObj ? () => setQuickAgentModal({ mode: 'edit', agentId: activeAgentObj.id }) : undefined}
                     onOpenMemory={activeAgentObj ? () => setQuickAgentModal({ mode: 'memory', agentId: activeAgentObj.id }) : undefined}
-                    onDistillWorkflow={activeThreadId && messages.length > 0 ? async () => {
-                      const res = await api.distillThreadToWorkflow(activeThreadId, { save_draft: true });
-                      if (res.savedDraft?.saved) {
-                        showToast(
-                          'ok',
-                          lang === 'zh'
-                            ? `已提炼并保存工作流草稿：${res.workflowId}@${res.savedDraft.version}（${res.extractedStepCount} 阶段）`
-                            : `Distilled workflow draft: ${res.workflowId}@${res.savedDraft.version} (${res.extractedStepCount} stages)`,
-                        );
-                      } else {
-                        const errDetail = res.savedDraft?.error ? `：${res.savedDraft.error}` : '';
-                        showToast(
-                          'err',
-                          lang === 'zh'
-                            ? `工作流草稿保存失败（${res.workflowId}）${errDetail}`
-                            : `Failed to save distilled workflow (${res.workflowId})${errDetail}`,
-                        );
-                      }
-                      void refreshAll();
-                    } : undefined}
-                    onCaptureEvalCase={activeThreadId && messages.length > 0 ? async () => {
-                      const res = await api.captureThreadToEval('golden-default', {
-                        thread_id: activeThreadId,
-                        suite_name: 'Default Golden Suite',
-                        title: activeChatThreadSummary?.title || undefined,
-                      });
-                      const caseId = String(res.capturedCase?.['caseId'] ?? '');
-                      showToast(
-                        'ok',
-                        lang === 'zh'
-                          ? `已录制 Golden Eval 用例：${caseId || activeThreadId}（套件 golden-default）`
-                          : `Captured Golden Eval case: ${caseId || activeThreadId} (suite golden-default)`,
-                      );
-                    } : undefined}
+                    onDistillWorkflow={activeThreadId && messages.length > 0 ? handleDistillActiveThread : undefined}
+                    onCaptureEvalCase={activeThreadId && messages.length > 0 ? handleCaptureActiveEvalCase : undefined}
                     onNotify={(tone, text) => { if (tone === 'err') setSendError(text); else showToast(tone, text); }}
                   />
                 );
@@ -2130,151 +1413,37 @@ export function App() {
       )}
 
       {deleteThreadTarget && (
-        <div
-          class="kdk-modal-backdrop"
-          data-delete-thread-modal={deleteThreadTarget.threadId}
-          onClick={(e) => { if (e.target === e.currentTarget && !threadActionBusy) setDeleteThreadTarget(null); }}
-        >
-          <div class="kdk-modal-card" role="dialog" aria-modal="true" style={{ inlineSize: 'min(500px, 94vw)' }}>
-            <h3 style={{ margin: '0 0 10px', fontSize: '15px' }}>{lang === 'zh' ? '删除对话与数据' : 'Delete conversation & data'}</h3>
-            <p style={{ margin: '0 0 10px', fontSize: '13px', color: 'var(--text-secondary)' }}>
-              {deleteThreadTarget.title ?? deleteThreadTarget.threadId}
-            </p>
-
-            {deletePreview && (
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '8px' }}>
-                {lang === 'zh' ? '可归属本对话的执行任务数' : 'Attributable tasks'}：{deletePreview.attributable_task_count}
-                {deletePreview.bound ? (lang === 'zh' ? ' · 已绑定专属执行会话' : ' · Bound session') : ''}
-              </div>
-            )}
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12.5px' }}>
-              <label style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', cursor: 'pointer' }}>
-                <input type="radio" name="chat-del-mode" data-delete-mode-option="chat_only" checked={deleteMode === 'chat_only'} onChange={() => { setDeleteMode('chat_only'); setDeleteError(null); }} />
-                <span>
-                  <strong>{lang === 'zh' ? '仅删除聊天记录（默认）' : 'Delete chat messages only (default)'}</strong>
-                  <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{lang === 'zh' ? '保留执行会话、任务审计记录和本地文件；会自动停止仍在运行的子代理任务并防止后台回复重新写入。' : 'Keeps task runs and files; stops running subagents and prevents late replies.'}</div>
-                </span>
-              </label>
-
-              <label style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', cursor: 'pointer' }}>
-                <input type="radio" name="chat-del-mode" data-delete-mode-option="cleanup" disabled={(deletePreview?.blockers?.length ?? 0) > 0} checked={deleteMode === 'cleanup'} onChange={() => { setDeleteMode('cleanup'); setDeleteError(null); }} />
-                <span>
-                  <strong>{lang === 'zh' ? '删除聊天并清理运行产物（安全隔离）' : 'Delete chat & quarantine run files'}</strong>
-                  <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{lang === 'zh' ? '运行文件移入隔离区（可恢复），删除绑定会话并保留任务审计记录；绝不触碰其它聊天的任务。' : 'Run files quarantined (recoverable); task audit rows kept.'}</div>
-                </span>
-              </label>
-
-              <label style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', cursor: 'pointer' }}>
-                <input type="radio" name="chat-del-mode" data-delete-mode-option="all" disabled={(deletePreview?.blockers?.length ?? 0) > 0} checked={deleteMode === 'all'} onChange={() => { setDeleteMode('all'); setDeleteError(null); }} />
-                <span>
-                  <strong style={{ color: 'var(--err)' }}>{lang === 'zh' ? '永久删除聊天与全部运行数据（不可恢复）' : 'Permanently delete all data'}</strong>
-                  <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>{lang === 'zh' ? '在清理文件同时物理删除关联任务记录、指标与上下文数据。' : 'Permanently removes task rows, metrics, and context data.'}</div>
-                </span>
-              </label>
-            </div>
-
-            {deletePreviewLoading && <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--text-muted)' }}>{lang === 'zh' ? '正在读取删除预览…' : 'Loading preview…'}</div>}
-
-            {(deletePreview?.blockers?.length ?? 0) > 0 && (
-              <div data-chat-delete-blockers class="status-chip warn" style={{ display: 'block', marginTop: '10px', whiteSpace: 'normal' }}>
-                <div>{lang === 'zh' ? `检测到 ${deletePreview!.blockers.length} 个运行中/待审批任务，清理产物前需先处理（仍可直接选「仅删除聊天记录」）：` : 'Active tasks block file cleanup (chat-only delete is still available).'}</div>
-                <button type="button" class="pill-btn" data-cancel-bg-tasks style={{ marginTop: '6px' }} disabled={threadActionBusy} onClick={() => void cancelBackgroundForDelete()}>
-                  {lang === 'zh' ? '先取消后台任务并刷新预览' : 'Cancel background tasks & refresh'}
-                </button>
-              </div>
-            )}
-
-            {deleteMode === 'all' && (
-              <div data-chat-all-warning class="status-chip err" style={{ display: 'block', marginTop: '10px', whiteSpace: 'normal' }}>
-                {lang === 'zh' ? '此操作不可恢复：将永久删除关联任务记录、指标与上下文数据并移除聊天记录（文件移入隔离区）。' : 'Irreversible: removes task rows, metrics, context and chat records.'}
-              </div>
-            )}
-
-            {deleteError && <div data-chat-delete-error class="status-chip err" style={{ display: 'block', marginTop: '10px', whiteSpace: 'normal' }}>{deleteError}</div>}
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
-              <button type="button" class="pill-btn" disabled={threadActionBusy} onClick={() => setDeleteThreadTarget(null)}>
-                {lang === 'zh' ? '取消' : 'Cancel'}
-              </button>
-              <button
-                type="button"
-                class="pill-btn"
-                data-delete-thread-confirm
-                disabled={!canConfirmChatThreadDeletion({ mode: deleteMode, preview: deletePreview, previewLoading: deletePreviewLoading, busy: threadActionBusy })}
-                style={{ background: '#dc2626', color: '#fff', borderColor: '#dc2626' }}
-                onClick={() => void executeDeleteThread()}
-              >
-                {threadActionBusy ? (lang === 'zh' ? '处理中…' : 'Working…') : (deleteMode === 'chat_only' ? (lang === 'zh' ? '删除聊天记录' : 'Delete chat') : (deleteMode === 'cleanup' ? (lang === 'zh' ? '清理并删除' : 'Clean & delete') : (lang === 'zh' ? '永久删除' : 'Delete permanently')))}
-              </button>
-            </div>
-          </div>
-        </div>
+        <DeleteThreadModal
+          lang={lang}
+          target={deleteThreadTarget}
+          deleteMode={deleteMode}
+          deletePreview={deletePreview}
+          deletePreviewLoading={deletePreviewLoading}
+          deleteError={deleteError}
+          busy={threadActionBusy}
+          onSelectMode={(mode) => { setDeleteMode(mode); setDeleteError(null); }}
+          onCancelBackground={() => void cancelBackgroundForDelete()}
+          onConfirm={() => void executeDeleteThread()}
+          onClose={() => setDeleteThreadTarget(null)}
+        />
       )}
 
       {projectDialog && (
-        <div
-          class="kdk-modal-backdrop"
-          onClick={(e) => { if (e.target === e.currentTarget && !threadActionBusy) setProjectDialog(null); }}
-        >
-          <div class="kdk-modal-card" role="dialog" aria-modal="true" data-project-modal={projectDialog.mode} style={{ inlineSize: 'min(460px, 94vw)' }}>
-            <h3 style={{ margin: '0 0 12px', fontSize: '15px' }}>
-              {projectDialog.mode === 'link'
-                ? (lang === 'zh' ? '关联到已有项目' : 'Move to project')
-                : (lang === 'zh' ? '将会话转为新项目' : 'Convert to new project')}
-            </h3>
-
-            {projectDialog.mode === 'link' ? (
-              projects.filter((p) => !(p as { archived?: boolean }).archived).length > 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <label class="field-label">{lang === 'zh' ? '选择项目' : 'Select project'}</label>
-                  <select
-                    class="field-input"
-                    data-project-link-select
-                    value={projDlgSelectedId}
-                    onChange={(e) => setProjDlgSelectedId((e.currentTarget as HTMLSelectElement).value)}
-                  >
-                    {projects.filter((p) => !(p as { archived?: boolean }).archived).map((p) => (
-                      <option key={p.id} value={p.id}>{p.title || p.name || p.id}</option>
-                    ))}
-                  </select>
-                  <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    {lang === 'zh' ? '关联后在该会话发送消息且未手动指定工作区时，会默认使用项目目录。' : 'New messages in this thread default to the project workspace unless overridden.'}
-                  </div>
-                </div>
-              ) : (
-                <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{lang === 'zh' ? '暂无可用项目，请先选择「转为新项目」。' : 'No projects yet; convert to a new project instead.'}</div>
-              )
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label class="field-label">{lang === 'zh' ? '项目名称' : 'Project name'}</label>
-                  <input class="field-input" data-convert-name type="text" value={projDlgName} onInput={(e) => setProjDlgName((e.currentTarget as HTMLInputElement).value)} />
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label class="field-label">{lang === 'zh' ? '项目目录（须已存在且在允许工作区范围内）' : 'Project directory'}</label>
-                  <input class="field-input mono" data-convert-path type="text" value={projDlgPath} onInput={(e) => setProjDlgPath((e.currentTarget as HTMLInputElement).value)} placeholder="/path/to/project" />
-                </div>
-                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                  {lang === 'zh' ? '将挂载该目录为一个新的 KestrelDock 项目，并把当前会话关联到该项目。' : 'Attaches this directory as a KestrelDock project and links the conversation to it.'}
-                </div>
-              </div>
-            )}
-
-            {projDlgError && (
-              <div data-project-error style={{ marginTop: '10px', fontSize: '12px', color: 'var(--err)' }}>{projDlgError}</div>
-            )}
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
-              <button type="button" class="pill-btn" disabled={threadActionBusy} onClick={() => setProjectDialog(null)}>
-                {lang === 'zh' ? '取消' : 'Cancel'}
-              </button>
-              <button type="button" class="pill-btn primary" data-project-confirm disabled={threadActionBusy} onClick={() => void submitProjectDialog()}>
-                {threadActionBusy ? (lang === 'zh' ? '处理中…' : 'Working…') : (lang === 'zh' ? '确定' : 'Confirm')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ThreadProjectDialog
+          lang={lang}
+          mode={projectDialog.mode}
+          projects={projects}
+          selectedId={projDlgSelectedId}
+          name={projDlgName}
+          path={projDlgPath}
+          error={projDlgError}
+          busy={threadActionBusy}
+          onChangeSelectedId={setProjDlgSelectedId}
+          onChangeName={setProjDlgName}
+          onChangePath={setProjDlgPath}
+          onConfirm={() => void submitProjectDialog()}
+          onClose={() => setProjectDialog(null)}
+        />
       )}
 
       {quickAgentModal && (

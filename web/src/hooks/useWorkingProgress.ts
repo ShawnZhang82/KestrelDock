@@ -1,0 +1,103 @@
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { api, type ChatMessageItem, type ChatThreadSummary } from '../lib/api';
+import { extractToolProgressFromEvents, type ToolProgressInfo } from '../lib/chat-workflow-launch';
+import { normalizeChatMessages } from '../lib/domain-normalizers';
+import type { Lang } from '../lib/i18n';
+
+export interface UseWorkingProgressParams {
+  sending: boolean;
+  lang: Lang;
+  activeThreadId: string | null;
+  activeThreadIdRef: { current: string | null };
+  workingThreadRef: { current: string | null };
+  threadsRef: { current: ChatThreadSummary[] };
+  messages: ChatMessageItem[];
+  setMessages: (next: ChatMessageItem[] | ((prev: ChatMessageItem[]) => ChatMessageItem[])) => void;
+  setHasEarlierMessages: (next: boolean) => void;
+  setNextBeforeId: (next: number | null) => void;
+}
+
+/**
+ * Polls live active-task tool events while a chat message is in-flight,
+ * and polls pendingTaskCompletion background messages until reconciled.
+ */
+export function useWorkingProgress({
+  sending,
+  lang,
+  activeThreadId,
+  activeThreadIdRef,
+  workingThreadRef,
+  threadsRef,
+  messages,
+  setMessages,
+  setHasEarlierMessages,
+  setNextBeforeId,
+}: UseWorkingProgressParams) {
+  const [workingProgress, setWorkingProgress] = useState<{ info: ToolProgressInfo; actor?: string } | null>(null);
+
+  useEffect(() => {
+    if (!sending) {
+      setWorkingProgress(null);
+      return;
+    }
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const nextThreads = threadsRef.current;
+        const tid = workingThreadRef.current ?? activeThreadIdRef.current;
+        if (!tid) return;
+        const boundSession = nextThreads.find((t) => t.threadId === tid)?.sessionId;
+        const tkRes = await api.getTasks({ limit: 200 });
+        if (cancelled) return;
+        const activeTasks = (tkRes.tasks ?? []).filter((tk) => {
+          if (tk.status !== 'running' && tk.status !== 'preparing' && tk.status !== 'queued') return false;
+          const ac = (tk.audit_context ?? {}) as Record<string, unknown>;
+          const taskSession = (tk as unknown as Record<string, unknown>)['session_id'];
+          return ac['chatThreadId'] === tid || (Boolean(boundSession) && taskSession === boundSession);
+        });
+        if (activeTasks.length === 0) return;
+        const opsChild = activeTasks.find((t) => t.agent_id === 'ops-assistant');
+        const targetTask = opsChild ?? activeTasks.find((t) => t.status === 'running') ?? activeTasks[activeTasks.length - 1]!;
+        const evRes = await api.getTaskEvents(targetTask.run_id, 300);
+        if (cancelled) return;
+        setWorkingProgress({
+          info: extractToolProgressFromEvents(evRes.events ?? []),
+          ...(opsChild ? { actor: lang === 'zh' ? '运维管家' : 'Ops Specialist' } : {}),
+        });
+      } catch { /* best-effort live progress */ }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2500);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [sending, lang, activeThreadIdRef, threadsRef, workingThreadRef]);
+
+  const hasPendingTaskCompletion = useMemo(
+    () => messages.some((m) => m.metadata?.pendingTaskCompletion === true),
+    [messages],
+  );
+
+  useEffect(() => {
+    if (!activeThreadId || !hasPendingTaskCompletion) return;
+    let cancelled = false;
+    const tid = activeThreadId;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.getChatMessages(tid, { limit: 200 });
+        if (cancelled || activeThreadIdRef.current !== tid) return;
+        if (res.messages) {
+          setMessages(normalizeChatMessages(res.messages));
+          if (res.hasMore !== undefined) {
+            setHasEarlierMessages(Boolean(res.hasMore));
+            setNextBeforeId(res.nextBeforeId ?? null);
+          }
+        }
+      } catch { /* best-effort poll */ }
+    }, 3000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [activeThreadId, activeThreadIdRef, hasPendingTaskCompletion, setHasEarlierMessages, setMessages, setNextBeforeId]);
+
+  return {
+    workingProgress,
+    setWorkingProgress,
+  };
+}

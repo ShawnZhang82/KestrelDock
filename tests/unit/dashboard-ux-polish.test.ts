@@ -66,7 +66,9 @@ test('UX-02/UX-03/UX-08/UX-10: App shell wires ErrorBoundary, GlobalFeedbackHost
   assert.ok(app.includes('<GlobalFeedbackHost'), 'App mounts GlobalFeedbackHost for ConfirmDialog & Toast');
   assert.ok(app.includes('data-sse-reconnect-banner'), 'App renders SSE disconnect banner');
   assert.ok(app.includes('handleCancelSending'), 'App exposes single-agent chat stop handler');
-  assert.ok(app.includes("id: 'sub-storage'") && app.includes("id: 'sub-upgrade'"), 'Cmd+K includes quick sub-tab jumps');
+  const cmdActions = read('web/src/lib/command-actions.ts');
+  assert.ok(app.includes('buildCommandPaletteActions'), 'App delegates Cmd+K action list to command-actions');
+  assert.ok(cmdActions.includes("id: 'sub-storage'") && cmdActions.includes("id: 'sub-upgrade'"), 'Cmd+K includes quick sub-tab jumps');
 
   const composer = read('web/src/features/chat/OmniComposer.tsx');
   assert.ok(composer.includes('e.isComposing'), 'Enter-to-send respects IME composition');
