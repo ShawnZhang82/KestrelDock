@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'preact/compat';
 import { useEffect, useState } from 'preact/hooks';
-import type { AgentSummary, RoleGroupSummary } from '../../lib/api';
-import { groupMemberColor, groupPolicyLabel, groupTurnStageLabel, type GroupConfigView, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
+import { api, type AgentSummary, type RoleGroupSummary, type ThreadAnalyticsLedger } from '../../lib/api';
+import { groupMemberColor, groupPolicyLabel, groupTurnStageLabel, type GroupConfigView, type GroupMemberView, type GroupResponsePolicyValue, type GroupTurnBudgetSetting } from './group-chat-model';
 
 const GroupMembersModal = lazy(() =>
   import('./GroupMembersModal').then((m) => ({ default: m.GroupMembersModal })),
@@ -10,6 +10,7 @@ const GroupMembersModal = lazy(() =>
 interface GroupChatBarProps {
   zh: boolean;
   teamName: string;
+  activeThreadId?: string | null;
   activeThreadTitle?: string | null;
   group: GroupConfigView;
   isRunning: boolean;
@@ -17,16 +18,22 @@ interface GroupChatBarProps {
   agents: AgentSummary[];
   openMembersNonce?: number;
   onNewTopic?: () => void;
-  onApplyConfig: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean; discussionRounds?: number }) => Promise<void>;
+  onApplyConfig: (
+    members: GroupMemberView[],
+    policy: GroupResponsePolicyValue,
+    opts?: { syncToTeam?: boolean; discussionRounds?: number; budget?: GroupTurnBudgetSetting | null },
+  ) => Promise<void>;
   onCancelTurn: () => Promise<void>;
   onSteerTurn?: (instruction: string) => Promise<void>;
   onDistillWorkflow?: () => Promise<void>;
+  onCaptureEvalCase?: () => Promise<void>;
   onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
 }
 
 export function GroupChatBar({
   zh,
   teamName,
+  activeThreadId,
   activeThreadTitle,
   group,
   isRunning,
@@ -38,13 +45,24 @@ export function GroupChatBar({
   onCancelTurn,
   onSteerTurn,
   onDistillWorkflow,
+  onCaptureEvalCase,
   onNotify,
 }: GroupChatBarProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [steerText, setSteerText] = useState('');
   const [steerBusy, setSteerBusy] = useState(false);
+  const [ledger, setLedger] = useState<ThreadAnalyticsLedger | null>(null);
   const coordinator = group.members.find((m) => m.isCoordinator) ?? group.members[0];
+
+  useEffect(() => {
+    if (!activeThreadId || isRunning) return;
+    let alive = true;
+    api.getThreadAnalytics(activeThreadId)
+      .then((res) => { if (alive) setLedger(res.ledger ?? null); })
+      .catch(() => { if (alive) setLedger(null); });
+    return () => { alive = false; };
+  }, [activeThreadId, isRunning]);
 
   async function submitSteer() {
     const clean = steerText.trim();
@@ -136,6 +154,21 @@ export function GroupChatBar({
               ⚡ {zh ? '提炼工作流' : 'Distill'}
             </button>
           )}
+          {onCaptureEvalCase && (
+            <button
+              type="button"
+              class="pill-btn"
+              data-group-capture-eval
+              disabled={isRunning || busy}
+              title={zh ? '将本对话录制为 Golden Eval 回归评测用例' : 'Capture this thread as a Golden Eval regression case'}
+              onClick={async () => {
+                setBusy(true);
+                try { await onCaptureEvalCase(); } catch (err) { onNotify('err', err instanceof Error ? err.message : String(err)); } finally { setBusy(false); }
+              }}
+            >
+              📌 {zh ? '录为评测' : 'Save Eval'}
+            </button>
+          )}
           <button type="button" class="pill-btn primary" data-open-group-members disabled={isRunning} onClick={() => setModalOpen(true)}>
             {zh ? `群成员（${group.members.length}）` : `Members (${group.members.length})`}
           </button>
@@ -150,6 +183,20 @@ export function GroupChatBar({
         <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginLeft: '4px' }}>
           {zh ? '输入 @成员昵称 可点名回答；未点名按上方策略处理' : 'Use @name to mention a member'}
         </span>
+        {ledger && (ledger.totalTokens > 0 || ledger.reworkBubbles > 0 || ledger.verifiedPasses > 0 || ledger.steeringCount > 0) && (
+          <span
+            class="status-chip"
+            data-group-cost-ledger
+            style={{ fontSize: '10.5px', marginLeft: 'auto' }}
+            title={zh
+              ? `返工成本账本：总计 ${ledger.totalTokens.toLocaleString()} tok · 返工 ${ledger.reworkBubbles} 次（浪费率 ${Math.round(ledger.reworkWasteRatio * 100)}%）· 纠偏 ${ledger.steeringCount} 次 · 验收通过 ${ledger.verifiedPasses}/${ledger.verifiedPasses + ledger.verifiedFailures}`
+              : `Cost ledger: ${ledger.totalTokens.toLocaleString()} tok · rework ${ledger.reworkBubbles} (${Math.round(ledger.reworkWasteRatio * 100)}% waste) · steering ${ledger.steeringCount}`}
+          >
+            {ledger.totalTokens > 0 ? `${ledger.totalTokens.toLocaleString()} tok` : ''}
+            {ledger.reworkBubbles > 0 ? ` · ${zh ? '返工' : 'rework'} ${Math.round(ledger.reworkWasteRatio * 100)}%` : ''}
+            {ledger.steeringCount > 0 ? ` · 🎯${ledger.steeringCount}` : ''}
+          </span>
+        )}
       </div>
 
       {isRunning && onSteerTurn && (
@@ -190,6 +237,7 @@ export function GroupChatBar({
             initialMembers={group.members}
             initialPolicy={group.policy}
             initialDiscussionRounds={group.discussionRounds ?? 2}
+            initialBudget={group.budget ?? null}
             roleGroups={roleGroups}
             agents={agents}
             onClose={() => setModalOpen(false)}

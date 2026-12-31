@@ -306,6 +306,17 @@ export function NodesGatewaySection({
                   {n.enabled === false && <span class="status-chip warn">{zh ? '已停用' : 'Disabled'}</span>}
                   {n.readonly_only && <span class="status-chip">{zh ? '只读' : 'Read-only'}</span>}
                   <span class="status-chip accent">{n.trust_zone || 'private_lan'}</span>
+                  {n.quality && (n.quality.circuitOpen || n.quality.successRate !== null) && (
+                    <span
+                      class={`status-chip ${n.quality.circuitOpen ? 'err' : (n.quality.scoreAdjustment >= 0 ? 'ok' : 'warn')}`}
+                      data-node-quality-chip={n.id}
+                      title={`reason=${n.quality.reasonCode}, scoreAdj=${n.quality.scoreAdjustment}`}
+                    >
+                      {n.quality.circuitOpen
+                        ? (zh ? '质量熔断' : 'Quality circuit open')
+                        : `${zh ? '质量 ' : 'Quality '}${Math.round((n.quality.successRate ?? 1) * 100)}%${n.quality.emaLatencyMs !== null ? ` · ${n.quality.emaLatencyMs}ms` : ''}`}
+                    </span>
+                  )}
                 </div>
                 <label style={{ display: 'flex', gap: '4px', alignItems: 'center', fontSize: '11.5px' }}>
                   <input type="checkbox" checked={n.enabled !== false} disabled={busyKey !== null} onChange={() => void handleToggleNode(n)} />

@@ -4,6 +4,7 @@ import {
   captureGoldenEvalCaseFromThread,
   compareGoldenEvalRuns,
   GoldenEvalStore,
+  runGoldenEvalSuite,
   type GoldenEvalRunReport,
 } from '../../core/golden-eval-harness.js';
 import {
@@ -90,6 +91,96 @@ export async function handleP55EvalDistillRoutes(ctx: WebRouteContext): Promise<
       } else {
         sendJson(res, 400, { error: { code: 'capture_eval_failed', message: err instanceof Error ? err.message : String(err) } });
       }
+    }
+    return true;
+  }
+
+  const runsListMatch = pathname.match(/^\/api\/evals\/suites\/([^/]+)\/runs$/);
+  if ((method === 'GET' || method === 'HEAD') && runsListMatch?.[1]) {
+    const suiteId = safeDecodePathSegment(runsListMatch[1]);
+    const runs = evalStore.listRunReports(suiteId, 20);
+    sendJson(res, 200, { suiteId, runs });
+    return true;
+  }
+
+  const runSuiteMatch = pathname.match(/^\/api\/evals\/suites\/([^/]+)\/run$/);
+  if (method === 'POST' && runSuiteMatch?.[1]) {
+    const suiteId = safeDecodePathSegment(runSuiteMatch[1]);
+    const suite = evalStore.getSuite(suiteId);
+    if (!suite) {
+      sendJson(res, 404, { error: { code: 'eval_suite_not_found', message: `Eval suite not found: ${suiteId}` } });
+      return true;
+    }
+    if (suite.cases.length === 0) {
+      sendJson(res, 400, { error: { code: 'empty_eval_suite', message: 'Eval suite has no cases to execute' } });
+      return true;
+    }
+    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const label = typeof body['label'] === 'string' && body['label'].trim() ? body['label'].trim().slice(0, 80) : 'candidate';
+    const maxCases = Math.min(20, Math.max(1, typeof body['max_cases'] === 'number' ? Math.floor(body['max_cases']) : 10));
+    const waitSeconds = Math.min(180, Math.max(5, typeof body['wait_seconds'] === 'number' ? Math.floor(body['wait_seconds']) : 60));
+    const targetNode = typeof body['target_node'] === 'string' && body['target_node'].trim() ? body['target_node'].trim() : undefined;
+    const compareToRunId = typeof body['compare_to_run_id'] === 'string' ? body['compare_to_run_id'].trim() : '';
+    const prevRuns = evalStore.listRunReports(suiteId, 20);
+    const baselineReport = compareToRunId
+      ? prevRuns.find((r) => r.runId === compareToRunId) ?? null
+      : (prevRuns[0] ?? null);
+
+    try {
+      const slicedSuite = { ...suite, cases: suite.cases.slice(0, maxCases) };
+      const report = await runGoldenEvalSuite(
+        slicedSuite,
+        async (evalCase) => {
+          const startedAt = Date.now();
+          const dispatchReq: Record<string, unknown> = {
+            task: evalCase.prompt,
+            wait_seconds: waitSeconds,
+            ...(targetNode ? { target_node: targetNode } : {}),
+            ...(evalCase.workspaceFixture ? { inputs: { workspace: evalCase.workspaceFixture } } : {}),
+          };
+          if (evalCase.targetKind === 'agent') {
+            dispatchReq['agent_id'] = evalCase.targetId;
+          } else {
+            dispatchReq['role'] = 'general/researcher';
+          }
+          try {
+            const view = await dispatcher.dispatchTask(dispatchReq, {
+              auditContext: {
+                ...(tenantId ? { tenantId } : {}),
+              },
+            });
+            const row = dispatcher.stateStore.getTask(view.run_id);
+            const tokensUsed = extractTokensFromMetricsJson(row?.metricsJson);
+            const summaryText =
+              typeof view.summary === 'string' && view.summary.trim()
+                ? view.summary
+                : (typeof (view.result as Record<string, unknown> | null)?.['summary'] === 'string'
+                    ? String((view.result as Record<string, unknown>)['summary'])
+                    : JSON.stringify(view.result ?? ''));
+            return {
+              outputText: summaryText,
+              durationMs: Date.now() - startedAt,
+              tokensUsed,
+              workspaceDir: evalCase.workspaceFixture ?? null,
+              status: view.status,
+            };
+          } catch (err) {
+            return {
+              outputText: err instanceof Error ? err.message : String(err),
+              durationMs: Date.now() - startedAt,
+              tokensUsed: 0,
+              workspaceDir: evalCase.workspaceFixture ?? null,
+              status: 'failed',
+            };
+          }
+        },
+        label,
+      );
+      evalStore.saveRunReport(report);
+      const comparison = baselineReport ? compareGoldenEvalRuns(baselineReport, report) : null;
+      sendJson(res, 200, { report, ...(comparison ? { comparison } : {}) });
+    } catch (err) {
+      sendJson(res, 400, { error: { code: 'eval_run_failed', message: err instanceof Error ? err.message : String(err) } });
     }
     return true;
   }

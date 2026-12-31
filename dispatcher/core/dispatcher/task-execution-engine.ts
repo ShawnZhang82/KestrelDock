@@ -910,11 +910,27 @@ export class TaskExecutionEngine {
     if (typeof remotePayload['task'] === 'string' && remotePayload['task'].trim()) {
       const overlaySections: string[] = [];
       if (selectedAgent) {
+        const queryHint = String(remotePayload['task'] ?? '').slice(0, 400);
         const memEntries = selectedAgent.memory_namespace
-          ? this.stateStore.listAgentMemoryEntries(selectedAgent.memory_namespace, {
-              tenantId: auditContext?.tenantId ?? undefined,
-              limit: 12,
-            })
+          ? (() => {
+              const searched = this.stateStore
+                .searchAgentMemory(selectedAgent.memory_namespace, {
+                  query: queryHint,
+                  includeProposed: false,
+                  tenantId: auditContext?.tenantId ?? undefined,
+                  limit: 12,
+                })
+                .map((h) => h.entry);
+              const activeRules = this.stateStore
+                .listAgentMemoryEntries(selectedAgent.memory_namespace, {
+                  kind: 'rule',
+                  tenantId: auditContext?.tenantId ?? undefined,
+                  limit: 6,
+                })
+                .filter((e) => e.status === 'active');
+              const seenKeys = new Set(activeRules.map((r) => r.entryKey));
+              return [...activeRules, ...searched.filter((e) => !seenKeys.has(e.entryKey))].slice(0, 12);
+            })()
           : [];
         if (selectedAgent.soul?.trim()) {
           overlaySections.push(
@@ -2613,13 +2629,30 @@ export class TaskExecutionEngine {
       const resultSchema = isIndependentAssistantChat ? undefined : this.getRegistry().getSchema(role.id);
       const extractor = resultSchema ? this.resolveExtractor(role) : undefined;
 
-      // P36.1: Inject tighten-only Agent cognitive profile & persistent memory into context
+      // P36.1 + P53.4: Inject tighten-only Agent cognitive profile & FTS5-recalled persistent memory (active rules prioritized, proposed rules excluded)
       if (execAgent) {
+        const queryHint = String(request.task ?? '').slice(0, 400);
         const memEntries = execAgent.memory_namespace
-          ? this.stateStore.listAgentMemoryEntries(execAgent.memory_namespace, {
-              tenantId: taskRecordForSession?.auditContext?.tenantId ?? undefined,
-              limit: 12,
-            })
+          ? (() => {
+              const tenantIdForMem = taskRecordForSession?.auditContext?.tenantId ?? undefined;
+              const searched = this.stateStore
+                .searchAgentMemory(execAgent.memory_namespace, {
+                  query: queryHint,
+                  includeProposed: false,
+                  tenantId: tenantIdForMem,
+                  limit: 12,
+                })
+                .map((h) => h.entry);
+              const activeRules = this.stateStore
+                .listAgentMemoryEntries(execAgent.memory_namespace, {
+                  kind: 'rule',
+                  tenantId: tenantIdForMem,
+                  limit: 6,
+                })
+                .filter((e) => e.status === 'active');
+              const seenKeys = new Set(activeRules.map((r) => r.entryKey));
+              return [...activeRules, ...searched.filter((e) => !seenKeys.has(e.entryKey))].slice(0, 12);
+            })()
           : [];
         const profileBlock = buildAgentProfileOverlayText(execAgent, memEntries);
         if (profileBlock) {

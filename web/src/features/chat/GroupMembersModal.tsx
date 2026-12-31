@@ -2,24 +2,32 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type AgentSummary, type FederatedAgentCardView, type FederatedPeerAgentsSummaryView, type NodeSummary, type RoleGroupSummary, type WorkerSummary } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
 import { defaultGroupMemberLabel } from '../../lib/domain-normalizers';
-import { groupPolicyLabel, type GroupMemberView, type GroupResponsePolicyValue } from './group-chat-model';
+import { groupPolicyLabel, type GroupMemberView, type GroupResponsePolicyValue, type GroupTurnBudgetSetting } from './group-chat-model';
 
 interface GroupMembersModalProps {
   zh: boolean;
   initialMembers: GroupMemberView[];
   initialPolicy: GroupResponsePolicyValue;
   initialDiscussionRounds?: number;
+  initialBudget?: GroupTurnBudgetSetting | null;
   roleGroups: RoleGroupSummary[];
   agents: AgentSummary[];
   onClose: () => void;
-  onSave: (members: GroupMemberView[], policy: GroupResponsePolicyValue, opts?: { syncToTeam?: boolean; discussionRounds?: number }) => Promise<void>;
+  onSave: (
+    members: GroupMemberView[],
+    policy: GroupResponsePolicyValue,
+    opts?: { syncToTeam?: boolean; discussionRounds?: number; budget?: GroupTurnBudgetSetting | null },
+  ) => Promise<void>;
   onNotify: (tone: 'ok' | 'err' | 'accent', text: string) => void;
 }
 
-export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDiscussionRounds = 2, roleGroups, agents, onClose, onSave, onNotify }: GroupMembersModalProps) {
+export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDiscussionRounds = 2, initialBudget = null, roleGroups, agents, onClose, onSave, onNotify }: GroupMembersModalProps) {
   const [members, setMembers] = useState<GroupMemberView[]>(() => initialMembers.map((m, i) => ({ ...m, sortOrder: i })));
   const [policy, setPolicy] = useState<GroupResponsePolicyValue>(initialPolicy);
   const [discussionRounds, setDiscussionRounds] = useState<number>(initialDiscussionRounds);
+  const [maxMinutes, setMaxMinutes] = useState<string>(() => initialBudget?.maxWallClockMs ? String(Math.round(initialBudget.maxWallClockMs / 60_000)) : '20');
+  const [maxTokens, setMaxTokens] = useState<string>(() => initialBudget?.maxTotalTokens ? String(initialBudget.maxTotalTokens) : '180000');
+  const [earlyStop, setEarlyStop] = useState<boolean>(initialBudget?.earlyStopOnConvergence !== false);
   const [syncToTeam, setSyncToTeam] = useState(true);
   const availableAgents = useMemo(() => agents.filter((a) => a.effective_enabled !== false), [agents]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(() => availableAgents[0]?.id ?? '');
@@ -153,7 +161,14 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDi
     setBusy(true);
     setError(null);
     try {
-      await onSave(members.map((m, i) => ({ ...m, sortOrder: i })), policy, { syncToTeam, discussionRounds });
+      const parsedMins = Number.parseInt(maxMinutes, 10);
+      const parsedToks = Number.parseInt(maxTokens, 10);
+      const budget: GroupTurnBudgetSetting = {
+        ...(Number.isFinite(parsedMins) && parsedMins >= 1 ? { maxWallClockMs: Math.min(120, parsedMins) * 60_000 } : {}),
+        ...(Number.isFinite(parsedToks) && parsedToks >= 2000 ? { maxTotalTokens: Math.min(2_000_000, parsedToks) } : {}),
+        earlyStopOnConvergence: earlyStop,
+      };
+      await onSave(members.map((m, i) => ({ ...m, sortOrder: i })), policy, { syncToTeam, discussionRounds, budget });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -269,6 +284,23 @@ export function GroupMembersModal({ zh, initialMembers, initialPolicy, initialDi
             </span>
           </div>
         )}
+        <div class="inline-card" data-group-budget-section style={{ padding: '8px 10px', gap: '8px' }}>
+          <strong style={{ fontSize: '12px' }}>{zh ? '⏱ 本轮预算与收敛早停（P52.3）' : '⏱ Turn Budget & Early-Stop (P52.3)'}</strong>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', fontSize: '12px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+              <span>{zh ? '耗时上限(分)' : 'Max min'}</span>
+              <input type="number" min={1} max={120} class="field-input mono" data-group-budget-minutes style={{ width: '74px', padding: '3px 6px' }} value={maxMinutes} onInput={(e) => setMaxMinutes((e.currentTarget as HTMLInputElement).value)} />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+              <span>{zh ? 'Token 上限' : 'Max tokens'}</span>
+              <input type="number" min={2000} max={2000000} step={10000} class="field-input mono" data-group-budget-tokens style={{ width: '105px', padding: '3px 6px' }} value={maxTokens} onInput={(e) => setMaxTokens((e.currentTarget as HTMLInputElement).value)} />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
+              <input type="checkbox" data-group-budget-early-stop checked={earlyStop} onChange={(e) => setEarlyStop((e.currentTarget as HTMLInputElement).checked)} />
+              <span>{zh ? '讨论收敛时自动早停' : 'Early-stop on convergence'}</span>
+            </label>
+          </div>
+        </div>
         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
           {zh
             ? '提示：智能主持会在无人被点名时自动判断直接回答还是分派成员；「执行节点」可将不同成员放到不同在线节点并行协作（仅当前群会话生效，远端仍按本机角色权限与策略执行）。'

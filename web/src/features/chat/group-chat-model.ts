@@ -22,10 +22,17 @@ export interface GroupTurnView {
   error?: string | null;
 }
 
+export interface GroupTurnBudgetSetting {
+  maxWallClockMs?: number;
+  maxTotalTokens?: number;
+  earlyStopOnConvergence?: boolean;
+}
+
 export interface GroupConfigView {
   members: GroupMemberView[];
   policy: GroupResponsePolicyValue;
   discussionRounds?: number;
+  budget?: GroupTurnBudgetSetting | null;
   activeArtifact?: { path: string; version: number; stage: string } | null;
   activeTurn?: GroupTurnView | null;
   latestTurn?: GroupTurnView | null;

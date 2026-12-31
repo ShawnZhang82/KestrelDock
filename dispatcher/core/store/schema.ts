@@ -903,6 +903,7 @@ export function initializeStateStoreSchema(db: DatabaseSync): void {
       ['active_artifact_version', 'INTEGER'],
       ['artifact_stage', 'TEXT'],
       ['active_artifact_workspace', 'TEXT'],
+      ['budget_json', 'TEXT'],
     ] as const) {
       if (threadMetaColsForGroup.length > 0 && !threadMetaColsForGroup.some((c) => c.name === colName)) {
         db.exec(`ALTER TABLE agent_chat_thread_meta ADD COLUMN ${colName} ${colType}`);

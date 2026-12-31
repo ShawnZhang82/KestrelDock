@@ -786,6 +786,12 @@ export class StateStore {
   public setDiscussionRounds(...args: Parameters<TeamRepository['setDiscussionRounds']>): ReturnType<TeamRepository['setDiscussionRounds']> {
     return this.teamRepo.setDiscussionRounds(...args);
   }
+  public getGroupBudget(...args: Parameters<TeamRepository['getGroupBudget']>): ReturnType<TeamRepository['getGroupBudget']> {
+    return this.teamRepo.getGroupBudget(...args);
+  }
+  public setGroupBudget(...args: Parameters<TeamRepository['setGroupBudget']>): ReturnType<TeamRepository['setGroupBudget']> {
+    return this.teamRepo.setGroupBudget(...args);
+  }
   public getThreadArtifact(...args: Parameters<TeamRepository['getThreadArtifact']>): ReturnType<TeamRepository['getThreadArtifact']> {
     return this.teamRepo.getThreadArtifact(...args);
   }

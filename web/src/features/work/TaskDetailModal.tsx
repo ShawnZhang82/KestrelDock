@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api, artifactDownloadUrl, type TaskSummary } from '../../lib/api';
+import { api, artifactDownloadUrl, type TaskSummary, type TaskTraceTimelineView } from '../../lib/api';
 import { ColoredDiff } from '../../components/InspectorDrawer';
 import { confirmAction } from '../../components/GlobalFeedbackHost';
 import {
@@ -38,6 +38,7 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
   const [diffRes, setDiffRes] = useState<Record<string, unknown> | null>(null);
   const [logText, setLogText] = useState('');
   const [logError, setLogError] = useState(false);
+  const [serverTimeline, setServerTimeline] = useState<TaskTraceTimelineView | null>(null);
   const [artifactPreview, setArtifactPreview] = useState<{ name: string; text: string } | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('overview');
   const [note, setNote] = useState('');
@@ -63,6 +64,7 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
     setTask(null);
     setLiveEvents([]);
     setLiveLog('');
+    setServerTimeline(null);
     setArtifactPreview(null);
     setNotice(null);
     void loadDetail();
@@ -97,6 +99,10 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
       api.getTaskArtifactText(runId, 'worker.log', 65536)
         .then((res) => { if (alive) setLogText(res.content ?? res.text ?? ''); })
         .catch(() => { if (alive) setLogError(true); });
+    } else if (detailTab === 'events') {
+      api.getTaskTimeline(runId)
+        .then((res) => { if (alive && res.timeline) setServerTimeline(res.timeline); })
+        .catch(() => {});
     }
     return () => { alive = false; };
   }, [runId, detailTab]);
@@ -306,8 +312,19 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
                   <div class="inline-card" data-task-trace-timeline style={{ padding: '8px 10px', gap: '4px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: 'var(--text-secondary)' }}>
                       <strong>{zh ? '⏱ 执行时间线（Trace Timeline）' : '⏱ Trace Timeline'}</strong>
-                      <span class="mono">{Math.round(totalSpanMs)} ms · {pts.length} {zh ? '事件' : 'events'}</span>
+                      <span class="mono">{Math.round(serverTimeline?.totalMs ?? totalSpanMs)} ms · {pts.length} {zh ? '事件' : 'events'}</span>
                     </div>
+                    {serverTimeline && (
+                      <div data-task-timeline-categories style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginTop: '4px' }}>
+                        {(['llm', 'tool', 'mcp', 'remote', 'queue', 'other'] as const)
+                          .filter((k) => (serverTimeline.byCategoryMs[k] ?? 0) > 0)
+                          .map((k) => (
+                            <span key={k} class="status-chip mono" style={{ fontSize: '10.5px' }}>
+                              {k}: {serverTimeline.byCategoryMs[k]}ms
+                            </span>
+                          ))}
+                      </div>
+                    )}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', marginTop: '4px' }}>
                       {pts.slice(0, 24).map((p, idx) => {
                         const nextTs = idx + 1 < pts.length ? pts[idx + 1]!.tsMs : maxTs;

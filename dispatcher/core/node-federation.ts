@@ -2111,7 +2111,15 @@ export class NodeFederationManager {
       }
 
       if (trackQuality) {
-        this.qualityLedger.recordOutcome(nodeId, true, { roleId: roleHint, latencyMs: Date.now() - callStartedMs });
+        const resStatus = parsed && typeof parsed === 'object' && 'status' in parsed
+          ? String((parsed as Record<string, unknown>)['status'] ?? '')
+          : '';
+        // Only score synchronous terminal results here; async queued/running dispatches are scored on terminal completion.
+        if (resStatus === 'succeeded' || !resStatus) {
+          this.qualityLedger.recordOutcome(nodeId, true, { roleId: roleHint, latencyMs: Date.now() - callStartedMs });
+        } else if (resStatus === 'failed' || resStatus === 'timed_out') {
+          this.qualityLedger.recordOutcome(nodeId, false, { roleId: roleHint, latencyMs: Date.now() - callStartedMs });
+        }
       }
       return parsed as T;
     } catch (err) {

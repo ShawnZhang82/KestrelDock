@@ -70,6 +70,14 @@ export interface AgentTeamServiceDeps {
     runId: string,
     auditContext?: Partial<TaskAuditContext>,
   ) => Promise<ScheduledTaskView | null>;
+  subscribeRemoteTaskStream?: (params: {
+    nodeId: string;
+    remoteRunId: string;
+    afterId?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    onFrame: (frame: { event: string; data: unknown }) => void;
+  }) => Promise<{ completed: boolean; finalStatus?: string }>;
   verifyRemoteWorkspaceFile?: (params: {
     nodeId: string;
     remoteRunId: string;
@@ -435,7 +443,13 @@ export class AgentTeamService {
 
   public saveGroupConfig(
     threadId: string,
-    input: { members?: GroupMemberInputItem[]; policy?: GroupResponsePolicy; discussionRounds?: number; syncToTeam?: boolean },
+    input: {
+      members?: GroupMemberInputItem[];
+      policy?: GroupResponsePolicy;
+      discussionRounds?: number;
+      budget?: { maxWallClockMs?: number; maxTotalTokens?: number; earlyStopOnConvergence?: boolean } | null;
+      syncToTeam?: boolean;
+    },
     tenantId?: string,
   ) {
     this.assertThreadOwnedByTenant(threadId, tenantId);
@@ -448,6 +462,9 @@ export class AgentTeamService {
     }
     if (input.discussionRounds !== undefined) {
       this.deps.stateStore.setDiscussionRounds(threadId, input.discussionRounds, tenantId ?? null);
+    }
+    if (input.budget !== undefined) {
+      this.deps.stateStore.setGroupBudget(threadId, input.budget, tenantId ?? null);
     }
     if (input.syncToTeam) {
       const th = this.deps.stateStore.getChatThread(threadId, tenantId);
@@ -581,9 +598,16 @@ export class AgentTeamService {
         tenantId: input.tenantId ?? null,
         maxReworkRounds: 1,
         discussionRounds: cfg.discussionRounds,
-        ...(input.maxWallClockMs !== undefined ? { maxWallClockMs: input.maxWallClockMs } : {}),
-        ...(input.maxTotalTokens !== undefined ? { maxTotalTokens: input.maxTotalTokens } : {}),
-        ...(input.earlyStopOnConvergence !== undefined ? { earlyStopOnConvergence: input.earlyStopOnConvergence } : {}),
+        ...(() => {
+          const effMs = input.maxWallClockMs ?? cfg.budget?.maxWallClockMs;
+          const effTok = input.maxTotalTokens ?? cfg.budget?.maxTotalTokens;
+          const effEs = input.earlyStopOnConvergence ?? cfg.budget?.earlyStopOnConvergence;
+          return {
+            ...(effMs !== undefined ? { maxWallClockMs: effMs } : {}),
+            ...(effTok !== undefined ? { maxTotalTokens: effTok } : {}),
+            ...(effEs !== undefined ? { earlyStopOnConvergence: effEs } : {}),
+          };
+        })(),
         ...(input.workspace
           ? { artifactWorkspaceDir: input.workspace }
           : (() => {
@@ -754,6 +778,40 @@ export class AgentTeamService {
       ? Math.min(3_600_000, Math.max(this.memberPollTimeoutMs, taskTimeoutSec * 1000 + 60_000))
       : this.memberPollTimeoutMs;
     const deadline = Date.now() + pollBudgetMs;
+    // P54.1: Prefer low-latency peer SSE stream for federated tasks, falling back cleanly to 800ms polling.
+    const fedRef = parseFederatedRunId(res.run_id);
+    if (
+      fedRef
+      && !TERMINAL_TASK_STATUSES.has(res.status as never)
+      && this.deps.subscribeRemoteTaskStream
+    ) {
+      const remainingMs = Math.max(2_000, deadline - Date.now());
+      const abortCtrl = new AbortController();
+      const cancelWatch = params.isCancelled
+        ? setInterval(() => {
+            if (params.isCancelled?.()) abortCtrl.abort();
+          }, 400)
+        : null;
+      cancelWatch?.unref?.();
+      try {
+        await this.deps.subscribeRemoteTaskStream({
+          nodeId: fedRef.nodeId,
+          remoteRunId: fedRef.remoteRunId,
+          timeoutMs: remainingMs,
+          signal: abortCtrl.signal,
+          onFrame: () => {},
+        });
+        if (!params.isCancelled?.()) {
+          const refreshed = await this.deps.getTaskAsync(res.run_id, auditContext);
+          if (refreshed) res = refreshed;
+        }
+      } catch {
+        // Older peers without /federation/tasks/:runId/stream or interrupted streams fall through to polling below.
+      } finally {
+        if (cancelWatch) clearInterval(cancelWatch);
+      }
+    }
+
     while (!TERMINAL_TASK_STATUSES.has(res.status as never) && Date.now() < deadline) {
       if (params.isCancelled?.()) {
         if (this.deps.cancelTask) {

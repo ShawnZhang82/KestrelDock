@@ -896,10 +896,34 @@ async function runFreshDiscussion(
       plan: parsed.assignments,
       discussionRoundsCompleted: disc.completedRounds,
     });
-    const exec = await executeAssignments(ctx, parsed.assignments, confirmedPlanContext, { contractHeader: buildContractHeader(turnContract, ctx.prompt) });
+    const contractHeader = buildContractHeader(turnContract, ctx.prompt);
+    const execStartedAtMs = Date.now() - 1000;
+    const exec = await executeAssignments(ctx, parsed.assignments, confirmedPlanContext, { contractHeader });
     if (ctx.isCancelled()) return;
     const targetName = sanitizeTargetFileName(planJson?.['targetFileName'], ctx.prompt);
-    const snap = trySnapshotLocalTarget(ctx, ws, targetName, nextVer);
+    let targetRel: string | null = null;
+    let verification: (HtmlArtifactVerification & { reworked?: boolean }) | undefined;
+    let deliverableReport: (DeliverableVerificationReport & { reworked?: boolean; escalatedReasoningMode?: ReasoningMode }) | undefined;
+    if (exec.failedCount < parsed.assignments.length) {
+      const foundRel = pickTargetRelFile(ctx, ws, targetName, execStartedAtMs);
+      if (foundRel) {
+        const vr = await verifyAndReworkTargetIfNeeded(
+          ctx,
+          ws,
+          foundRel,
+          turnContract,
+          ctx.memberByKey.get(parsed.assignments[0]!.memberKey) ?? pickPrimaryWriter(ctx),
+          contractHeader,
+        );
+        if (ctx.isCancelled()) return;
+        targetRel = vr.targetRel;
+        verification = vr.verification;
+        deliverableReport = vr.deliverableReport;
+      }
+    }
+    const snap = exec.failedCount < parsed.assignments.length && targetRel
+      ? trySnapshotLocalTarget(ctx, ws, targetRel, nextVer, execStartedAtMs)
+      : trySnapshotLocalTarget(ctx, ws, targetName, nextVer, execStartedAtMs);
     const cards: ChatFileAttachment[] = [];
     if (snap) cards.push(snap.card);
     addUniqueFiles(cards, exec.execFiles);
@@ -909,7 +933,15 @@ async function runFreshDiscussion(
       const out = exec.outByKey.get(a.memberKey);
       return `### ${ctx.memberByKey.get(a.memberKey)?.label ?? a.memberKey}\n结果：${(out?.summary ?? '').slice(0, 2000)}`;
     }).join('\n\n');
-    const sumRes = await ctx.run(ctx.coordinator, `你是群聊协调者「${ctx.coordinator.label}」。团队已完成方案讨论与最终交付执行。请输出简洁清晰的交付总结（只基于实际执行结果，含文件路径与验证情况）。\n\n## 定稿方案要点\n${confirmedPlanContext}\n\n## 实际交付结果\n${execDigest}\n\n只输出总结正文。`, 'summary');
+    const summarySteering = ctx.getSteeringBlock?.() ?? '';
+    const sumRes = await ctx.run(ctx.coordinator, [
+      `你是群聊协调者「${ctx.coordinator.label}」。团队已完成方案讨论与最终交付执行。请输出简洁清晰的交付总结（只基于实际执行结果，含文件路径与验证情况；未通过或未执行的验证不得声称已通过）。`,
+      summarySteering,
+      `## 定稿方案要点\n${confirmedPlanContext}`,
+      `## 实际交付结果\n${execDigest}`,
+      ...(verification ? [`## 浏览器实测验收结果\n${JSON.stringify(verification)}`] : []),
+      '只输出总结正文。',
+    ].filter(Boolean).join('\n\n'), 'summary');
     const finalCards = ensureAtLeastOneCard(ctx, ws, cards, sumRes.summary, nextVer);
     if (snap) {
       ctx.store.setThreadArtifact(ctx.threadId, { path: snap.relPath, version: nextVer, stage: 'delivery', workspaceDir: ws }, ctx.tenantId);
@@ -919,6 +951,20 @@ async function runFreshDiscussion(
       discussionRoundsRequested: ctx.maxDiscussionRounds,
       discussionRoundsCompleted: disc.completedRounds,
       consensusReached: disc.consensusReached,
+      ...(verification ? { animationVerification: verification } : {}),
+      ...(deliverableReport
+        ? {
+            deliverableVerification: {
+              ok: deliverableReport.ok,
+              verifiers: deliverableReport.verifiers,
+              blockingCount: deliverableReport.blockingCount,
+              findingCount: deliverableReport.findings.length,
+              summary: deliverableReport.summary,
+              reworked: Boolean(deliverableReport.reworked),
+              ...(deliverableReport.escalatedReasoningMode ? { escalatedReasoningMode: deliverableReport.escalatedReasoningMode } : {}),
+            },
+          }
+        : {}),
       ...(ctx.budget ? { turnBudget: ctx.budget.snapshot() } : {}),
       ...(snap ? { artifactVersion: nextVer, artifactStage: 'delivery', artifactPath: snap.relPath } : {}),
       files: finalCards,

@@ -110,12 +110,21 @@ export function useGroupChatController(opts: UseGroupChatControllerOptions) {
   }, [enabled, threadId, settledSig]);
 
   const applyConfig = useCallback(
-    async (members: GroupMemberView[], policy: GroupResponsePolicyValue, options?: { syncToTeam?: boolean; discussionRounds?: number }) => {
+    async (
+      members: GroupMemberView[],
+      policy: GroupResponsePolicyValue,
+      options?: {
+        syncToTeam?: boolean;
+        discussionRounds?: number;
+        budget?: { maxWallClockMs?: number; maxTotalTokens?: number; earlyStopOnConvergence?: boolean } | null;
+      },
+    ) => {
       const syncToTeam = options?.syncToTeam === true;
       if (threadId) {
         const res = await api.saveGroupConfig(threadId, {
           policy,
           ...(options?.discussionRounds !== undefined ? { discussion_rounds: options.discussionRounds } : {}),
+          ...(options?.budget !== undefined ? { budget: options.budget } : {}),
           ...(syncToTeam ? { sync_to_team: true } : {}),
           members: members.map((m) => ({
             memberKey: m.memberKey,

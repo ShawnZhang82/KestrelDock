@@ -674,6 +674,7 @@ export class TeamRepository {
     members: GroupChatMemberRecord[];
     policy: GroupResponsePolicy;
     discussionRounds: number;
+    budget: { maxWallClockMs?: number; maxTotalTokens?: number; earlyStopOnConvergence?: boolean } | null;
     activeArtifact: { path: string; version: number; stage: 'discussion' | 'delivery' } | null;
   } {
     const art = this.getThreadArtifact(threadId);
@@ -681,8 +682,66 @@ export class TeamRepository {
       members: this.listGroupMembers(threadId),
       policy: this.getGroupPolicy(threadId),
       discussionRounds: this.getDiscussionRounds(threadId),
+      budget: this.getGroupBudget(threadId),
       activeArtifact: art ? { path: art.path, version: art.version, stage: art.stage } : null,
     };
+  }
+
+  public getGroupBudget(threadId: string): {
+    maxWallClockMs?: number;
+    maxTotalTokens?: number;
+    earlyStopOnConvergence?: boolean;
+  } | null {
+    const meta = this.readThreadMetaRow(threadId);
+    const raw = typeof meta?.['budget_json'] === 'string' ? meta['budget_json'] : '';
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const out: { maxWallClockMs?: number; maxTotalTokens?: number; earlyStopOnConvergence?: boolean } = {};
+      if (typeof parsed['maxWallClockMs'] === 'number' && Number.isFinite(parsed['maxWallClockMs']) && parsed['maxWallClockMs'] > 0) {
+        out.maxWallClockMs = Math.round(parsed['maxWallClockMs']);
+      }
+      if (typeof parsed['maxTotalTokens'] === 'number' && Number.isFinite(parsed['maxTotalTokens']) && parsed['maxTotalTokens'] > 0) {
+        out.maxTotalTokens = Math.round(parsed['maxTotalTokens']);
+      }
+      if (typeof parsed['earlyStopOnConvergence'] === 'boolean') {
+        out.earlyStopOnConvergence = parsed['earlyStopOnConvergence'];
+      }
+      return Object.keys(out).length > 0 ? out : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public setGroupBudget(
+    threadId: string,
+    budget: { maxWallClockMs?: number; maxTotalTokens?: number; earlyStopOnConvergence?: boolean } | null,
+    tenantId?: string | null,
+  ): void {
+    const now = new Date().toISOString();
+    const meta = this.readThreadMetaRow(threadId);
+    const tenant = tenantId !== undefined ? tenantId : (typeof meta?.['tenant_id'] === 'string' ? meta['tenant_id'] : null);
+    const clean: Record<string, unknown> = {};
+    if (budget) {
+      if (typeof budget.maxWallClockMs === 'number' && Number.isFinite(budget.maxWallClockMs) && budget.maxWallClockMs >= 10_000) {
+        clean['maxWallClockMs'] = Math.min(2 * 60 * 60_000, Math.round(budget.maxWallClockMs));
+      }
+      if (typeof budget.maxTotalTokens === 'number' && Number.isFinite(budget.maxTotalTokens) && budget.maxTotalTokens >= 2_000) {
+        clean['maxTotalTokens'] = Math.min(2_000_000, Math.round(budget.maxTotalTokens));
+      }
+      if (typeof budget.earlyStopOnConvergence === 'boolean') {
+        clean['earlyStopOnConvergence'] = budget.earlyStopOnConvergence;
+      }
+    }
+    const serialized = Object.keys(clean).length > 0 ? JSON.stringify(clean) : null;
+    this.db
+      .prepare(
+        `INSERT INTO agent_chat_thread_meta (thread_id, tenant_id, budget_json, updated_at, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET budget_json = excluded.budget_json, updated_at = excluded.updated_at`,
+      )
+      .run(threadId, tenant, serialized, now, now);
   }
 
   public getThreadArtifact(threadId: string): {
@@ -823,7 +882,7 @@ export class TeamRepository {
       discussionRounds?: number;
       tenantId?: string | null;
     },
-  ): { members: GroupChatMemberRecord[]; policy: GroupResponsePolicy; discussionRounds: number; activeArtifact: { path: string; version: number; stage: 'discussion' | 'delivery' } | null } {
+  ): ReturnType<TeamRepository['getGroupConfig']> {
     if (input.discussionRounds !== undefined) assertValidDiscussionRounds(input.discussionRounds);
     if (!Array.isArray(input.members) || input.members.length < 1) {
       throw new Error('Group chat requires at least 1 member');

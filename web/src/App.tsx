@@ -1813,6 +1813,7 @@ export function App() {
                 <GroupChatBar
                   zh={lang === 'zh'}
                   teamName={groupChatTeamObj?.name || groupChatTeamId}
+                  activeThreadId={activeThreadId}
                   activeThreadTitle={activeChatThreadSummary?.title ?? null}
                   group={groupChat.group}
                   isRunning={groupChat.isRunning}
@@ -1849,6 +1850,20 @@ export function App() {
                       );
                     }
                     void refreshAll();
+                  } : undefined}
+                  onCaptureEvalCase={activeThreadId && messages.length > 0 ? async () => {
+                    const res = await api.captureThreadToEval('golden-default', {
+                      thread_id: activeThreadId,
+                      suite_name: 'Default Golden Suite',
+                      title: activeChatThreadSummary?.title || undefined,
+                    });
+                    const caseId = String(res.capturedCase?.['caseId'] ?? '');
+                    showToast(
+                      'ok',
+                      lang === 'zh'
+                        ? `已录制 Golden Eval 用例：${caseId || activeThreadId}（套件 golden-default）`
+                        : `Captured Golden Eval case: ${caseId || activeThreadId} (suite golden-default)`,
+                    );
                   } : undefined}
                   onNotify={(tone, text) => { if (tone === 'err') setSendError(text); else showToast(tone, text); }}
                 />

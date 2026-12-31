@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { collectWorkflowBindingIssues, type WorkflowBindingPreflightDeps } from './workflow-binding-preflight.js';
+import { runDeliverableVerification } from './deliverable-verifiers.js';
 import { normalizeLimit } from './store/sqlite-helpers.js';
 /**
  * Core-owned P15 Workflow Platform Coordinator (P15.1–P15.5).
@@ -2801,6 +2802,83 @@ export class WorkflowPlatformCoordinator {
             }
           }
         }
+      }
+
+      // P52/P55 bridge: when a quality_gate declares built-in 'deliverable_deterministic_check'
+      // and no upstream stage emitted a formal verificationResult, run deterministic deliverable
+      // verification directly on upstream summaries/workspace so distilled workflows execute end-to-end.
+      if (
+        !technicalDecision
+        && Array.isArray(node.qualityGateValidatorIds)
+        && node.qualityGateValidatorIds.includes('deliverable_deterministic_check')
+      ) {
+        const upstreamTexts: string[] = [];
+        for (const depId of node.dependsOn) {
+          const st = run.stages[depId];
+          if (!st) continue;
+          const outSum = typeof st.output?.['summary'] === 'string' ? st.output['summary'] : '';
+          const stageSum = typeof st.summary === 'string' ? st.summary : '';
+          const text = (outSum || stageSum).trim();
+          if (text) upstreamTexts.push(text);
+        }
+        const combinedText = upstreamTexts.join('\n\n').trim();
+        const wsInput = typeof run.inputs?.['workspace'] === 'string' && run.inputs['workspace'].trim()
+          ? run.inputs['workspace'].trim()
+          : null;
+        const detReport = runDeliverableVerification({
+          workspaceDir: wsInput,
+          reportText: combinedText,
+          checkProjectContract: false,
+        });
+        const blockingFindings = detReport.findings.filter((f) => f.severity === 'critical' || f.severity === 'high');
+        const failedChecks = [
+          ...(combinedText ? [] : ['empty_upstream_output']),
+          ...blockingFindings.map((f) => `${f.id}:${f.location}`),
+        ];
+        const accepted = detReport.ok && combinedText.length > 0;
+        const decisionHash = crypto
+          .createHash('sha256')
+          .update(JSON.stringify({ runId: run.runId, stageId: node.id, accepted, failedChecks }))
+          .digest('hex');
+        technicalDecision = {
+          schemaVersion: 1,
+          decisionScope: 'per_run_acceptance',
+          contractId: 'deliverable_deterministic_check',
+          runId: run.runId,
+          accepted,
+          outcome: accepted ? 'accepted' : 'rejected',
+          agentDeclaredSuccess: true,
+          selfDeclarationOverridden: !accepted,
+          evidence: [
+            ...detReport.passedChecks.map((chk, idx) => ({
+              evidenceId: `det_pass_${idx + 1}`,
+              kind: 'deterministic' as const,
+              checkId: chk,
+              required: true,
+              passed: true,
+              summary: chk,
+              recordedAt: now,
+            })),
+            ...blockingFindings.map((f, idx) => ({
+              evidenceId: `det_fail_${idx + 1}`,
+              kind: 'deterministic' as const,
+              checkId: f.id,
+              required: true,
+              passed: false,
+              summary: `[${f.location}] ${f.observed}`,
+              recordedAt: now,
+            })),
+          ],
+          failedChecks,
+          uncoveredCriteria: [],
+          qualityMetricsIsolation: {
+            separatedFromHistoricalQualityMetrics: true,
+            mutatesHistoricalMetrics: false,
+            historicalMetricsUsedForAcceptance: false,
+          },
+          decidedAt: now,
+          decisionHash,
+        };
       }
 
       const humanApproval: WorkflowHumanApprovalInput | null = stageState.approvalDecision

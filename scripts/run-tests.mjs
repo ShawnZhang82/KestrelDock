@@ -261,6 +261,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p54-federation-streaming-quality-and-failover.test.js',
   'unit/p55-eval-distill-and-analytics.test.js',
   'unit/review-v014-p55-hardening.test.js',
+  'unit/functional-closure-p52-p55.test.js',
 ]);
 
 /**

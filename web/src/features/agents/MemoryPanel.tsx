@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api, type AgentMemoryEntry } from '../../lib/api';
+import { api, type AgentMemoryEntry, type AgentMemorySearchHit } from '../../lib/api';
 import { PaginationControls, usePagination } from '../../components/PaginationBar';
 import { JsonViewer } from '../../components/JsonViewer';
 import { confirmAction } from '../../components/GlobalFeedbackHost';
@@ -12,15 +12,20 @@ interface MemoryPanelProps {
 
 export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
   const [entries, setEntries] = useState<AgentMemoryEntry[]>([]);
-  const [kindFilter, setKindFilter] = useState<'all' | 'episodic' | 'semantic' | 'cursor'>('all');
+  const [kindFilter, setKindFilter] = useState<'all' | 'rule' | 'episodic' | 'semantic' | 'cursor'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<AgentMemorySearchHit[] | null>(null);
+  const [searching, setSearching] = useState(false);
   const [newKey, setNewKey] = useState('');
-  const [newKind, setNewKind] = useState<'episodic' | 'semantic' | 'cursor'>('semantic');
+  const [newKind, setNewKind] = useState<'rule' | 'episodic' | 'semantic' | 'cursor'>('semantic');
   const [newValue, setNewValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const ns = namespace.trim();
+    setSearchHits(null);
+    setSearchQuery('');
     if (!ns) {
       setEntries([]);
       return;
@@ -39,6 +44,50 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
     if (!ns) return;
     const res = await api.getAgentMemory(ns);
     setEntries(res.entries ?? []);
+    if (searchQuery.trim()) {
+      const s = await api.searchAgentMemory(ns, searchQuery.trim(), { includeProposed: true, limit: 30 });
+      setSearchHits(s.hits ?? []);
+    }
+  }
+
+  async function runSearch() {
+    const ns = namespace.trim();
+    const q = searchQuery.trim();
+    if (!ns) return;
+    if (!q) {
+      setSearchHits(null);
+      return;
+    }
+    setSearching(true);
+    setError(null);
+    try {
+      const res = await api.searchAgentMemory(ns, q, {
+        ...(kindFilter !== 'all' ? { kind: kindFilter } : {}),
+        includeProposed: true,
+        limit: 30,
+      });
+      setSearchHits(res.hits ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function confirmRule(entryKey: string) {
+    const ns = namespace.trim();
+    if (!ns) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.confirmAgentRule(ns, entryKey);
+      await reload();
+      onNotice?.('ok', zh ? `规则 ${entryKey} 已确认生效` : `Rule ${entryKey} confirmed`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function addEntry() {
@@ -91,8 +140,12 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
     }
   }
 
-  const shown = kindFilter === 'all' ? entries : entries.filter((m) => m.kind === kindFilter);
-  const pg = usePagination(shown, 10, [kindFilter, namespace]);
+  const displayedEntries: Array<{ entry: AgentMemoryEntry; score?: number; matchSource?: string }> = searchHits !== null
+    ? searchHits
+        .filter((h) => kindFilter === 'all' || h.entry.kind === kindFilter)
+        .map((h) => ({ entry: h.entry, score: h.score, matchSource: h.matchSource }))
+    : (kindFilter === 'all' ? entries : entries.filter((m) => m.kind === kindFilter)).map((entry) => ({ entry }));
+  const pg = usePagination(displayedEntries, 10, [kindFilter, namespace, searchHits !== null ? searchQuery : '']);
 
   if (!namespace.trim()) {
     return <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{zh ? '未填写记忆命名空间（自动记忆沉淀已关闭）' : 'No memory namespace set (auto-consolidation disabled)'}</div>;
@@ -101,25 +154,50 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
   return (
     <div class="field-stack">
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-        {(['all', 'episodic', 'semantic', 'cursor'] as const).map((k) => (
+        {(['all', 'rule', 'semantic', 'episodic', 'cursor'] as const).map((k) => (
           <button
             key={k}
             type="button"
             class={`pill-btn${kindFilter === k ? ' primary' : ''}`}
             onClick={() => setKindFilter(k)}
           >
-            {k}
+            {k === 'rule' ? (zh ? 'rule (规则)' : 'rule') : k}
           </button>
         ))}
-        <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{shown.length} / {entries.length}</span>
+        <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{displayedEntries.length} / {entries.length}</span>
         <button type="button" class="pill-btn" disabled={busy} onClick={() => void clearAll()}>
           {zh ? '清空空间' : 'Clear all'}
         </button>
       </div>
+      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <input
+          type="search"
+          class="field-input"
+          data-memory-search-input
+          style={{ flex: '1 1 200px' }}
+          value={searchQuery}
+          onInput={(e) => {
+            const v = (e.currentTarget as HTMLInputElement).value;
+            setSearchQuery(v);
+            if (!v.trim()) setSearchHits(null);
+          }}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void runSearch(); } }}
+          placeholder={zh ? 'FTS5 语义/关键词检索记忆与规则…' : 'Search memory & rules with FTS5…'}
+        />
+        <button type="button" class="pill-btn" data-memory-search-btn disabled={searching} onClick={() => void runSearch()}>
+          {searching ? (zh ? '检索中…' : 'Searching…') : (zh ? '检索' : 'Search')}
+        </button>
+        {searchHits !== null && (
+          <button type="button" class="pill-btn" onClick={() => { setSearchQuery(''); setSearchHits(null); }}>
+            {zh ? '清除检索' : 'Clear'}
+          </button>
+        )}
+      </div>
       {error && <div class="status-chip" style={{ color: 'var(--err)' }}>{error}</div>}
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
         <input class="field-input mono" style={{ flex: '1 1 120px' }} value={newKey} onInput={(e) => setNewKey((e.currentTarget as HTMLInputElement).value)} placeholder="entry_key" />
-        <select class="field-select" style={{ width: 'auto' }} value={newKind} onChange={(e) => setNewKind((e.currentTarget as HTMLSelectElement).value as 'semantic' | 'episodic' | 'cursor')}>
+        <select class="field-select" style={{ width: 'auto' }} value={newKind} onChange={(e) => setNewKind((e.currentTarget as HTMLSelectElement).value as 'rule' | 'semantic' | 'episodic' | 'cursor')}>
+          <option value="rule">rule</option>
           <option value="semantic">semantic</option>
           <option value="episodic">episodic</option>
           <option value="cursor">cursor</option>
@@ -129,11 +207,21 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
           + {zh ? '写入' : 'Put'}
         </button>
       </div>
-      {pg.rows.map((m) => (
+      {pg.rows.map(({ entry: m, score, matchSource }) => (
         <div key={m.entryKey} class="node-health-row">
           <div style={{ minWidth: 0, flex: 1 }}>
             <span class="mono" style={{ fontWeight: 600 }}>{m.entryKey}</span>
-            <span class="status-chip" style={{ marginLeft: '6px' }}>{m.kind}</span>
+            <span class={`status-chip${m.kind === 'rule' ? ' accent' : ''}`} style={{ marginLeft: '6px' }}>{m.kind}</span>
+            {m.status === 'proposed' && (
+              <span class="status-chip warn" data-memory-proposed-badge style={{ marginLeft: '6px' }}>
+                {zh ? '待确认' : 'Proposed'}
+              </span>
+            )}
+            {score !== undefined && (
+              <span class="status-chip" style={{ marginLeft: '6px', fontSize: '10.5px' }}>
+                {matchSource ?? 'fts5'} · {score}
+              </span>
+            )}
             <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px', wordBreak: 'break-word' }}>
               {m.summary || (typeof m.value === 'string' ? m.value.slice(0, 160) : JSON.stringify(m.value).slice(0, 160))}
             </div>
@@ -144,6 +232,17 @@ export function MemoryPanel({ namespace, zh, onNotice }: MemoryPanelProps) {
               </details>
             )}
           </div>
+          {m.status === 'proposed' && (
+            <button
+              type="button"
+              class="pill-btn primary"
+              data-confirm-memory-rule={m.entryKey}
+              disabled={busy}
+              onClick={() => void confirmRule(m.entryKey)}
+            >
+              {zh ? '确认生效' : 'Confirm'}
+            </button>
+          )}
           <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => void removeEntry(m.entryKey)}>✕</button>
         </div>
       ))}

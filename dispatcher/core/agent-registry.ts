@@ -260,15 +260,18 @@ export function buildAgentProfileOverlayText(
   memoryEntries: ReadonlyArray<{
     entryKey: string;
     kind: string;
+    status?: string;
     value: unknown;
     summary?: string | null;
   }> = [],
 ): string {
+  // P53.4 safety invariant: unconfirmed 'proposed' rules must NEVER be injected into prompts.
+  const activeMemories = memoryEntries.filter((e) => e.status !== 'proposed');
   const hasProfile =
     Boolean(agent.persona_overlay) ||
     Boolean(agent.reasoning_style) ||
     Boolean(agent.focus_bias && agent.focus_bias.length > 0) ||
-    memoryEntries.length > 0;
+    activeMemories.length > 0;
   if (!hasProfile) return '';
 
   const lines: string[] = [
@@ -287,13 +290,26 @@ export function buildAgentProfileOverlayText(
     lines.push('### Persona Guidance');
     lines.push(agent.persona_overlay);
   }
-  if (memoryEntries.length > 0) {
-    lines.push(`### Persistent Memory (${agent.memory_namespace ?? agent.id})`);
-    for (const entry of memoryEntries.slice(0, 12)) {
-      const rendered =
-        entry.summary ??
-        (typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value));
-      lines.push(`- [${entry.kind}] **${entry.entryKey}**: ${rendered.slice(0, 260)}`);
+  if (activeMemories.length > 0) {
+    const confirmedRules = activeMemories.filter((e) => e.kind === 'rule');
+    const otherMemories = activeMemories.filter((e) => e.kind !== 'rule');
+    if (confirmedRules.length > 0) {
+      lines.push(`### Confirmed Rules (${agent.memory_namespace ?? agent.id})`);
+      for (const entry of confirmedRules.slice(0, 6)) {
+        const rendered =
+          entry.summary ??
+          (typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value));
+        lines.push(`- [rule] **${entry.entryKey}**: ${rendered.slice(0, 260)}`);
+      }
+    }
+    if (otherMemories.length > 0) {
+      lines.push(`### Persistent Memory (${agent.memory_namespace ?? agent.id})`);
+      for (const entry of otherMemories.slice(0, 12)) {
+        const rendered =
+          entry.summary ??
+          (typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value));
+        lines.push(`- [${entry.kind}] **${entry.entryKey}**: ${rendered.slice(0, 260)}`);
+      }
     }
   }
   const combined = lines.join('\n');

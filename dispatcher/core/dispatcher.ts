@@ -316,6 +316,7 @@ export class KestrelDockDispatcher {
   public readonly subagentProposals: SubagentProposalService;
   public readonly chatSessionSync: ChatSessionSyncService;
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
+  private readonly recordedRemoteTerminalRunIds = new Set<string>();
   private chatCompletionTimer: NodeJS.Timeout | null = null;
   private fleetDeploymentService?: FleetDeploymentService;
   private agentOperationsService?: AgentOperationsService;
@@ -783,6 +784,7 @@ export class KestrelDockDispatcher {
       },
       dispatchTask: (rawRequest, opts) => this.dispatchTask(rawRequest, opts),
       getTaskAsync: (runId, auditContext) => this.getTaskAsync(runId, auditContext),
+      subscribeRemoteTaskStream: (params) => this.nodeFederation.subscribeRemoteTaskStream(params),
       verifyRemoteWorkspaceFile: async ({ nodeId, remoteRunId, path: relPath }) => {
         try {
           return await this.nodeFederation.statRemoteTaskFile({
@@ -2533,11 +2535,28 @@ export class KestrelDockDispatcher {
         { run_id: fed.remoteRunId, verbose: true },
         { auditContext },
       );
-      return {
+      const view: TaskSummaryView = {
         ...remoteView,
         run_id: encodeFederatedRunId(fed.nodeId, remoteView.run_id),
         node_id: fed.nodeId,
       };
+      // P54.2: Feed async remote terminal outcomes back into NodeQualityLedger exactly once per run.
+      if (
+        (view.status === 'succeeded' || view.status === 'failed' || view.status === 'timed_out')
+        && !this.recordedRemoteTerminalRunIds.has(view.run_id)
+      ) {
+        if (this.recordedRemoteTerminalRunIds.size >= 5000) {
+          const oldest = this.recordedRemoteTerminalRunIds.values().next().value;
+          if (oldest) this.recordedRemoteTerminalRunIds.delete(oldest);
+        }
+        this.recordedRemoteTerminalRunIds.add(view.run_id);
+        const totalMs = typeof view.metrics?.totalMs === 'number' ? view.metrics.totalMs : undefined;
+        this.nodeFederation.qualityLedger.recordOutcome(fed.nodeId, view.status === 'succeeded', {
+          roleId: view.role ?? null,
+          ...(totalMs !== undefined ? { latencyMs: totalMs } : {}),
+        });
+      }
+      return view;
     } catch (err) {
       if (err instanceof PolicyViolationError && err.code === 'not_found') {
         return null;
@@ -2577,6 +2596,7 @@ export class KestrelDockDispatcher {
       latency_ms: number;
       error?: string;
       info?: NodeProbeResult['info'];
+      quality?: ReturnType<NodeFederationManager['qualityLedger']['evaluate']>;
     }>;
   }> {
     const stats = this.scheduler.getStats();
@@ -2595,20 +2615,24 @@ export class KestrelDockDispatcher {
         capabilities: Object.keys(this.config.capabilityBindings),
         enabled_roles_count: this.registry.listAll({ enabledOnly: true }).length,
       },
-      nodes: probes.map((p) => ({
-        id: p.node.id,
-        title: p.node.title,
-        url: p.node.url,
-        enabled: p.node.enabled,
-        readonly_only: p.node.readonly_only,
-        trust_zone: p.node.trust_zone,
-        priority: p.node.priority,
-        tags: p.node.tags,
-        online: p.online,
-        latency_ms: p.latencyMs,
-        ...(p.error ? { error: p.error } : {}),
-        ...(p.info ? { info: p.info } : {}),
-      })),
+      nodes: probes.map((p) => {
+        const quality = this.nodeFederation.qualityLedger.evaluate(p.node.id);
+        return {
+          id: p.node.id,
+          title: p.node.title,
+          url: p.node.url,
+          enabled: p.node.enabled,
+          readonly_only: p.node.readonly_only,
+          trust_zone: p.node.trust_zone,
+          priority: p.node.priority,
+          tags: p.node.tags,
+          online: p.online,
+          latency_ms: p.latencyMs,
+          quality,
+          ...(p.error ? { error: p.error } : {}),
+          ...(p.info ? { info: p.info } : {}),
+        };
+      }),
     };
   }
 

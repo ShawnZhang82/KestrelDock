@@ -16,6 +16,7 @@ import {
   GroupTurnBudgetTracker,
   resolveReworkEscalatedReasoningMode,
 } from './group-turn-budget.js';
+import { parseFederatedRunId } from './node-federation.js';
 import { redactSensitiveText } from './secret-hygiene.js';
 import type { ReasoningMode } from './types.js';
 import type {
@@ -938,13 +939,21 @@ export class GroupChatOrchestrator {
         ].join('\n\n');
       };
 
+      const isRemoteExecution = (member: GroupChatMemberRecord | undefined, taskRunId: string | null | undefined): boolean => {
+        if (taskRunId && parseFederatedRunId(taskRunId)) return true;
+        const nid = member?.nodeId?.trim();
+        return Boolean(nid && nid !== 'local' && nid !== 'auto');
+      };
+
       store.updateGroupTurn(turnId, { stage: 'reviewing' });
       const detVerifyByKey = new Map<string, DeliverableVerificationReport>();
       for (const a of parsed.assignments) {
         const out = byKeyOut.get(a.memberKey);
         if (!out) continue;
+        const member = memberByKey.get(a.memberKey);
         const det = runDeliverableVerification({
-          workspaceDir: options.workspace ?? options.artifactWorkspaceDir ?? null,
+          // Skip local Hub filesystem citation existence checks when output came from a remote peer node
+          workspaceDir: isRemoteExecution(member, out.taskRunId) ? null : (options.workspace ?? options.artifactWorkspaceDir ?? null),
           reportText: out.summary,
           checkProjectContract: false,
         });
@@ -1033,7 +1042,7 @@ export class GroupChatOrchestrator {
               ...(escalatedMode ? { reasoningModeOverride: escalatedMode } : {}),
             });
             const reworkVerify = runDeliverableVerification({
-              workspaceDir: options.workspace ?? options.artifactWorkspaceDir ?? null,
+              workspaceDir: isRemoteExecution(m, res.taskRunId) ? null : (options.workspace ?? options.artifactWorkspaceDir ?? null),
               reportText: res.summary,
               checkProjectContract: false,
             });

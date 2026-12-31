@@ -312,4 +312,52 @@ export class GoldenEvalStore {
     fs.renameSync(tmpPath, filePath);
     return saved;
   }
+
+  private resolveRunsDir(suiteId: string): string {
+    if (!EVAL_ID_RE.test(suiteId)) {
+      throw new Error(`Invalid eval suiteId '${suiteId}'`);
+    }
+    const runsBase = path.resolve(this.dir, 'runs', suiteId);
+    fs.mkdirSync(runsBase, { recursive: true });
+    const realRoot = fs.realpathSync(this.dir);
+    const realRunsBase = fs.realpathSync(runsBase);
+    if (!realRunsBase.startsWith(realRoot + path.sep)) {
+      throw new Error('Eval runs directory escapes evals directory');
+    }
+    return realRunsBase;
+  }
+
+  public saveRunReport(report: GoldenEvalRunReport): GoldenEvalRunReport {
+    const runsDir = this.resolveRunsDir(report.suiteId);
+    const safeRunId = report.runId.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || `eval_${Date.now()}`;
+    const filePath = path.resolve(runsDir, `${safeRunId}.json`);
+    if (path.dirname(filePath) !== runsDir) {
+      throw new Error('Eval run report path escapes runs directory');
+    }
+    const tmpPath = `${filePath}.tmp.${process.pid}.${randomUUID().slice(0, 6)}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(report, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+    return report;
+  }
+
+  public listRunReports(suiteId: string, limit = 20): GoldenEvalRunReport[] {
+    if (!EVAL_ID_RE.test(suiteId)) return [];
+    const runsDir = path.resolve(this.dir, 'runs', suiteId);
+    if (!fs.existsSync(runsDir)) return [];
+    const cap = Math.min(100, Math.max(1, Math.floor(limit)));
+    const out: GoldenEvalRunReport[] = [];
+    for (const file of fs.readdirSync(runsDir)) {
+      if (!file.endsWith('.json')) continue;
+      const fullPath = path.join(runsDir, file);
+      try {
+        if (!fs.statSync(fullPath).isFile()) continue;
+        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8')) as GoldenEvalRunReport;
+        if (parsed && typeof parsed.runId === 'string' && Array.isArray(parsed.results)) {
+          out.push(parsed);
+        }
+      } catch { /* skip corrupt report */ }
+    }
+    out.sort((a, b) => String(b.recordedAt ?? '').localeCompare(String(a.recordedAt ?? '')));
+    return out.slice(0, cap);
+  }
 }

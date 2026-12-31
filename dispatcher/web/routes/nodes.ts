@@ -23,7 +23,8 @@ export async function handleNodesRoutes(ctx: WebRouteContext): Promise<boolean> 
       return true;
     }
     const circuit = dispatcher.nodeFederation.resetNodeCircuit(nodeId);
-    sendJson(res, 200, { node_id: nodeId, circuit });
+    const qualityBucketsCleared = dispatcher.nodeFederation.qualityLedger.resetNode(nodeId);
+    sendJson(res, 200, { node_id: nodeId, circuit, quality_buckets_cleared: qualityBucketsCleared });
     return true;
   }
 

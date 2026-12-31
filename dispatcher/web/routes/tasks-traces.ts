@@ -50,6 +50,19 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
   const streamMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/stream$/);
   if (method === 'GET' && streamMatch?.[1]) {
     const runId = safeDecodePathSegment(streamMatch[1]);
+    const fedStream = parseFederatedRunId(runId);
+    if (fedStream) {
+      const remoteTask = await dispatcher.getTaskAsync(runId);
+      if (
+        !remoteTask
+        || (apiPrincipal && !apiPrincipal.platformWide && (!apiPrincipal.tenantId || remoteTask.audit_context?.tenantId !== apiPrincipal.tenantId))
+      ) {
+        sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+        return true;
+      }
+      sse.handleRemoteTaskStreamSse(req, res, fedStream.nodeId, fedStream.remoteRunId);
+      return true;
+    }
     if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;

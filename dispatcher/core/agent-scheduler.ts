@@ -469,16 +469,21 @@ export class AgentScheduleService {
   // ---- Memory helpers ----
 
   public buildMemorySnapshot(namespace: string, tenantId?: string): ScheduleMemorySnapshot {
-    const entries = this.deps.stateStore.listAgentMemoryEntries(namespace, {
-      tenantId,
-      limit: 40,
-    });
+    const entries = this.deps.stateStore
+      .listAgentMemoryEntries(namespace, {
+        tenantId,
+        limit: 40,
+      })
+      .filter((e) => e.status !== 'proposed');
     const cursors: Record<string, unknown> = {};
+    const rules: ScheduleMemorySnapshot['semantic'] = [];
     const semantic: ScheduleMemorySnapshot['semantic'] = [];
     const episodic: ScheduleMemorySnapshot['episodic'] = [];
     for (const entry of entries) {
       if (entry.kind === 'cursor') {
         cursors[entry.entryKey] = entry.value;
+      } else if (entry.kind === 'rule') {
+        rules.push({ key: entry.entryKey, value: entry.value, summary: entry.summary });
       } else if (entry.kind === 'semantic') {
         semantic.push({ key: entry.entryKey, value: entry.value, summary: entry.summary });
       } else {
@@ -493,7 +498,7 @@ export class AgentScheduleService {
     return {
       namespace,
       cursors,
-      semantic: semantic.slice(0, 15),
+      semantic: [...rules, ...semantic].slice(0, 15),
       episodic: episodic.slice(0, 10),
     };
   }

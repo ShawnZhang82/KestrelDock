@@ -74,6 +74,14 @@ export interface NodeSummary {
   error?: string;
   info?: Record<string, unknown>;
   circuit?: { state?: string; open?: boolean; failures?: number } | null;
+  quality?: {
+    eligible: boolean;
+    reasonCode: string;
+    scoreAdjustment: number;
+    successRate: number | null;
+    emaLatencyMs: number | null;
+    circuitOpen: boolean;
+  } | null;
   active_model_workers?: number;
   effective_model_limit?: number;
   device?: {
@@ -600,10 +608,45 @@ export interface McpServerSummary {
 export interface AgentMemoryEntry {
   namespace: string;
   entryKey: string;
-  kind: 'episodic' | 'semantic' | 'cursor';
+  kind: 'episodic' | 'semantic' | 'cursor' | 'rule';
+  status?: 'active' | 'proposed';
   value: unknown;
   summary?: string | null;
   updatedAt?: string;
+}
+
+export interface AgentMemorySearchHit {
+  entry: AgentMemoryEntry;
+  score: number;
+  matchSource: 'fts5' | 'lexical';
+}
+
+export interface ThreadAnalyticsLedger {
+  threadId: string;
+  totalTokens: number;
+  reworkTokens: number;
+  reworkWasteRatio: number;
+  reworkBubbles: number;
+  earlyStoppedTurns: number;
+  steeringCount: number;
+  verifiedPasses: number;
+  verifiedFailures: number;
+  byStageCount: Record<string, number>;
+}
+
+export interface TaskTraceTimelineView {
+  runId: string;
+  totalMs: number;
+  byCategoryMs: Record<'llm' | 'tool' | 'mcp' | 'remote' | 'queue' | 'other', number>;
+  spans: Array<{
+    id: string;
+    category: 'llm' | 'tool' | 'mcp' | 'remote' | 'queue' | 'other';
+    label: string;
+    startMs: number;
+    durationMs: number;
+    offsetPct: number;
+    widthPct: number;
+  }>;
 }
 
 export interface TeamRunMemberResultView {
@@ -1646,10 +1689,36 @@ export const api = {
     ),
   getAgentMemory: (namespace: string) =>
     apiJson<{ entries?: AgentMemoryEntry[] }>(`/api/agent-memory/${encodeURIComponent(namespace)}`),
+  searchAgentMemory: (
+    namespace: string,
+    query: string,
+    opts: { kind?: AgentMemoryEntry['kind']; includeProposed?: boolean; limit?: number } = {},
+  ) => {
+    const qs = new URLSearchParams({ q: query });
+    if (opts.kind) qs.set('kind', opts.kind);
+    if (opts.includeProposed) qs.set('include_proposed', '1');
+    if (opts.limit) qs.set('limit', String(opts.limit));
+    return apiJson<{ namespace: string; query: string; hits: AgentMemorySearchHit[] }>(
+      `/api/agent-memory/${encodeURIComponent(namespace)}/search?${qs.toString()}`,
+    );
+  },
+  proposeAgentRule: (
+    namespace: string,
+    payload: { rule: string; entry_key?: string; source?: string; auto_confirm?: boolean },
+  ) =>
+    apiJson<{ entry: AgentMemoryEntry }>(
+      `/api/agent-memory/${encodeURIComponent(namespace)}/rules`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  confirmAgentRule: (namespace: string, entryKey: string) =>
+    apiJson<{ entry: AgentMemoryEntry }>(
+      `/api/agent-memory/${encodeURIComponent(namespace)}/rules/${encodeURIComponent(entryKey)}/confirm`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
   putAgentMemory: (
     namespace: string,
     entryKey: string,
-    payload: { kind: 'episodic' | 'semantic' | 'cursor'; value: unknown; summary?: string },
+    payload: { kind: 'episodic' | 'semantic' | 'cursor' | 'rule'; value: unknown; summary?: string },
   ) =>
     apiJson<{ entry: AgentMemoryEntry }>(
       `/api/agent-memory/${encodeURIComponent(namespace)}/${encodeURIComponent(entryKey)}`,
@@ -2276,7 +2345,13 @@ export const api = {
     ),
   saveGroupConfig: (
     threadId: string,
-    body: { members?: Array<Record<string, unknown>>; policy?: string; discussion_rounds?: number; sync_to_team?: boolean },
+    body: {
+      members?: Array<Record<string, unknown>>;
+      policy?: string;
+      discussion_rounds?: number;
+      budget?: { maxWallClockMs?: number; maxTotalTokens?: number; earlyStopOnConvergence?: boolean } | null;
+      sync_to_team?: boolean;
+    },
   ) =>
     apiJson<{ group: import('../features/chat/group-chat-model').GroupConfigView }>(
       `/api/agent-chat/threads/${encodeURIComponent(threadId)}/group`,
@@ -2320,6 +2395,44 @@ export const api = {
       `/api/agent-chat/threads/${encodeURIComponent(threadId)}/distill-workflow`,
       { method: 'POST', body: JSON.stringify(opts) },
       15000,
+    ),
+  getThreadAnalytics: (threadId: string) =>
+    apiJson<{ ledger: ThreadAnalyticsLedger }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/analytics`,
+      undefined,
+      8000,
+    ),
+  getTaskTimeline: (runId: string) =>
+    apiJson<{ timeline: TaskTraceTimelineView }>(
+      `/api/tasks/${encodeURIComponent(runId)}/timeline`,
+      undefined,
+      8000,
+    ),
+  listEvalSuites: () =>
+    apiJson<{ suites: Array<Record<string, unknown>> }>('/api/evals/suites', undefined, 8000),
+  captureThreadToEval: (
+    suiteId: string,
+    body: { thread_id: string; suite_name?: string; title?: string; must_contain?: string[] },
+  ) =>
+    apiJson<{ suite: Record<string, unknown>; capturedCase: Record<string, unknown> }>(
+      `/api/evals/suites/${encodeURIComponent(suiteId)}/capture-thread`,
+      { method: 'POST', body: JSON.stringify(body) },
+      12000,
+    ),
+  runEvalSuite: (
+    suiteId: string,
+    body: { label?: string; max_cases?: number; wait_seconds?: number; target_node?: string } = {},
+  ) =>
+    apiJson<{ report: Record<string, unknown>; comparison?: Record<string, unknown> }>(
+      `/api/evals/suites/${encodeURIComponent(suiteId)}/run`,
+      { method: 'POST', body: JSON.stringify(body) },
+      180000,
+    ),
+  listEvalSuiteRuns: (suiteId: string) =>
+    apiJson<{ suiteId: string; runs: Array<Record<string, unknown>> }>(
+      `/api/evals/suites/${encodeURIComponent(suiteId)}/runs`,
+      undefined,
+      8000,
     ),
 
   sendChatMessage: (payload: {

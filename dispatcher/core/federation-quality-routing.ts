@@ -173,6 +173,19 @@ export class NodeQualityLedger {
     };
   }
 
+  public resetNode(nodeId: string): number {
+    const clean = nodeId.trim();
+    if (!clean) return 0;
+    let removed = 0;
+    for (const [k, b] of this.buckets.entries()) {
+      if (b.nodeId === clean) {
+        this.buckets.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   public snapshotAll(): NodeQualityBucket[] {
     const now = this.nowFn();
     return Array.from(this.buckets.values())

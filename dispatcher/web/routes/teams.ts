@@ -519,10 +519,27 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
           return true;
         }
         const syncToTeam = body['sync_to_team'] === true || body['syncToTeam'] === true;
+        const rawBudget = body['budget'];
+        const budget = rawBudget === null
+          ? null
+          : (rawBudget && typeof rawBudget === 'object' && !Array.isArray(rawBudget)
+              ? {
+                  ...(typeof (rawBudget as Record<string, unknown>)['maxWallClockMs'] === 'number'
+                    ? { maxWallClockMs: (rawBudget as Record<string, unknown>)['maxWallClockMs'] as number }
+                    : {}),
+                  ...(typeof (rawBudget as Record<string, unknown>)['maxTotalTokens'] === 'number'
+                    ? { maxTotalTokens: (rawBudget as Record<string, unknown>)['maxTotalTokens'] as number }
+                    : {}),
+                  ...(typeof (rawBudget as Record<string, unknown>)['earlyStopOnConvergence'] === 'boolean'
+                    ? { earlyStopOnConvergence: (rawBudget as Record<string, unknown>)['earlyStopOnConvergence'] as boolean }
+                    : {}),
+                }
+              : undefined);
         const group = dispatcher.agentTeams.saveGroupConfig(threadId, {
           ...(members ? { members } : {}),
           ...(policy ? { policy } : {}),
           ...(rawRounds !== undefined ? { discussionRounds: rawRounds as number } : {}),
+          ...(budget !== undefined ? { budget } : {}),
           ...(syncToTeam ? { syncToTeam: true } : {}),
         }, tenantId);
         sendJson(res, 200, { group });

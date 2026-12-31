@@ -230,4 +230,70 @@ export class SseStreamManager {
     res.once('close', cleanup);
     req.once('aborted', cleanup);
   }
+
+  /**
+   * P54.1: Relay a federated peer's SSE task stream directly to a Dashboard browser client.
+   */
+  public handleRemoteTaskStreamSse(
+    req: IncomingMessage,
+    res: ServerResponse,
+    nodeId: string,
+    remoteRunId: string,
+  ): void {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    res.write(': remote-task-stream-connected\n\n');
+
+    const abortCtrl = new AbortController();
+    let closed = false;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      abortCtrl.abort();
+      this.activeStreams.delete(cleanup);
+      try {
+        if (!res.writableEnded) res.end();
+      } catch { /* ignore */ }
+    };
+
+    this.activeStreams.add(cleanup);
+    res.once('close', cleanup);
+    req.once('aborted', cleanup);
+
+    void this.dispatcher.nodeFederation
+      .subscribeRemoteTaskStream({
+        nodeId,
+        remoteRunId,
+        timeoutMs: 30 * 60_000,
+        signal: abortCtrl.signal,
+        onFrame: (frame) => {
+          if (closed || res.writableEnded || res.destroyed) return;
+          try {
+            if (frame.event === 'task_event' && frame.data && typeof frame.data === 'object') {
+              const ev = frame.data as Record<string, unknown>;
+              const payload = ev['payload'] && typeof ev['payload'] === 'object' ? (ev['payload'] as Record<string, unknown>) : {};
+              const line = JSON.stringify({ ...payload, ts: ev['ts'], event: ev['eventType'] ?? 'task_event' });
+              res.write(`event: task_event\ndata: ${line}\n\n`);
+            } else {
+              res.write(`event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`);
+            }
+          } catch {
+            cleanup();
+          }
+        },
+      })
+      .catch(() => {
+        if (!closed && !res.writableEnded && !res.destroyed) {
+          try {
+            res.write('event: stream_error\ndata: {"error":"remote_stream_unavailable"}\n\n');
+          } catch { /* ignore */ }
+        }
+      })
+      .finally(() => {
+        cleanup();
+      });
+  }
 }
