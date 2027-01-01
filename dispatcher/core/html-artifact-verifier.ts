@@ -54,14 +54,16 @@ export function resolveChromeExecutable(explicitPath?: string): string | null {
       '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
     );
   } else if (process.platform === 'linux') {
-    candidates.push('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser');
+    // Prefer Playwright Chrome-for-Testing first (exempt from Snap confinement & desktop D-Bus stalls),
+    // then native google-chrome (.deb), and only fall back to chromium/chromium-browser (which may be Snap).
+    candidates.push(...discoverPlaywrightLinuxChromeCandidates());
     for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
       try {
         const found = execFileSync('which', [bin], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-        if (found) candidates.unshift(found);
+        if (found) candidates.push(found);
       } catch { /* ignore */ }
     }
-    candidates.push(...discoverPlaywrightLinuxChromeCandidates());
+    candidates.push('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser');
   }
   for (const c of candidates) {
     try { if (c && fs.existsSync(c)) return c; } catch { /* ignore */ }
@@ -200,15 +202,15 @@ export async function verifyHtmlArtifactInBrowser(
       TEMP: chromeTmpBase,
     };
     if (process.platform === 'linux') {
-      // Avoid Chrome --headless=new stalling on missing/invalid D-Bus session addresses in CI/VPS environments
-      chromeEnv['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=/dev/null';
-      chromeEnv['DBUS_SYSTEM_BUS_ADDRESS'] = 'unix:path=/dev/null';
+      // Remove invalid/disabled D-Bus env vars (e.g. GitHub Actions "disabled:") rather than pointing at /dev/null
+      delete chromeEnv['DBUS_SESSION_BUS_ADDRESS'];
+      delete chromeEnv['DBUS_SYSTEM_BUS_ADDRESS'];
     }
     chrome = spawn(
       chromePath,
       [
         '--headless=new',
-        ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+        ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] : []),
         '--disable-gpu',
         '--no-first-run',
         '--no-default-browser-check',
@@ -222,7 +224,6 @@ export async function verifyHtmlArtifactInBrowser(
         '--use-mock-keychain',
         '--mute-audio',
         `--user-data-dir=${profileDir}`,
-        '--remote-debugging-address=127.0.0.1',
         '--remote-debugging-port=0',
         '--window-size=1280,800',
         'about:blank',
@@ -248,7 +249,7 @@ export async function verifyHtmlArtifactInBrowser(
         else resolve(foundPort!);
       };
       const timer = setTimeout(
-        () => done(new Error('Chrome DevTools endpoint startup timeout: ' + stderr.slice(-300))),
+        () => done(new Error(`Chrome DevTools endpoint startup timeout (${chromePath}): ` + stderr.slice(-400))),
         startupTimeoutMs,
       );
       const portFilePoll = setInterval(() => {
