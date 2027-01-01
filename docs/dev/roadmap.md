@@ -178,7 +178,7 @@ For each completed item, record:
 | P55 | Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本 | **已完成（P55.1–P55.3，2026-12-31）**：`GoldenEvalStore` 评测套件持久化/线程录制/确定性校验与 A/B 对比裁决、`distillThreadToWorkflowDraft` 对话/群聊轨迹一键提炼可编辑 Workflow DAG 草案（含 `quality_gate`/`artifact`）+ Dashboard「⚡ 提炼工作流」按钮、`buildTaskTraceTimeline` + `computeReworkCostLedger` 返工损耗账本与任务详情 Trace 时间线可视化 | 下文 P53–P55 规划 |
 | P56 | 全链路功能闭环与运维自愈增强（Eval 控制台、单聊对齐、远端观测、自动规则沉淀、事件驱动自愈与质量账本持久化） | **已完成（P56.1–P56.7，2026-12-31）**：Golden Eval Web 控制台 + `team` 用例真实团队评测、单聊工作流提炼/评测录制/成本账本对齐、联邦远端任务 Trace Timeline 与线程成本统计、记忆自动沉淀与群聊纠偏自动提议 `proposed` 规则、内部关键生命周期事件（工作流终态/节点熔断）驱动事件日程自愈、`NodeQualityLedger` 磁盘持久化跨重启保留、远端联邦群成员产出物自动拉回 Hub 快照与 HTML 浏览器验收 | 下文 P56 任务拆解 |
 | P57 | 核心大文件模块化拆分（`BUG-020` 架构债务收敛） | **已完成（Wave 1–3c 全量收官，2026-12-31）**：四大超大核心文件全部完成无环模块化拆解与合理目录重构：① `workflow-coordinator.ts`（`5,518 → 1,466` 行，-73.4%）→ `dispatcher/core/workflow/` 5 模块；② `mcp-server.ts`（`3,618 → 128` 行，-96.5%）→ `dispatcher/core/mcp/` 四域 1:1 对称目录；③ `task-execution-engine.ts`（`3,716 → 1,042` 行，-72.0%）→ `dispatcher/core/dispatcher/execution/` 3 模块；④ `web/src/App.tsx`（`2,328 → 1,497` 行，-35.7%）→ `web/src/hooks/` 6 个自定义 Hooks + `ThreadDialogs.tsx` + `command-actions.ts`；全链路在 `module-boundaries.test.ts` 锁定无反向依赖、对称性与行数上限，`BUG-020` 正式 **Fixed** | 下文 P57 进展 / `architecture-map.md` |
-| P58 | `v0.15.0` 稳定发版与日常高频主路径打磨（流式过程、一键产物 Diff/回滚、IM/移动端审批、3 概念上手收敛） | **进行中（P58.0 收口就绪，2027-01-01）**：已完成 `set_role_concurrency` MCP 处理器补齐、`docs/dev/architecture-map.md` 架构导览图与 `v0.15.0` 发版准备；发版后进入日常真实业务收敛期，按需依次推进 P58.1–P58.4 | 下文 P58–P59 规划 |
+| P58 | `v0.15.0` 稳定发版与日常高频主路径打磨（流式过程、一键产物 Diff/回滚、IM/移动端审批、3 概念上手收敛） | **进行中（`v0.15.0` 已发布全网升级 + P58.1a/2a/4a 无感体验增强已落地，2027-01-01）**：已完成 P58.0 发版与 4 节点托管升级；已落地对话等待态实时耗时+执行节点+原生 `<details>` 实时轨迹折叠卡、消息附件卡抽屉一键预览（含 HTML 源码/浏览器双入口与多语言代码高亮）、空会话按角色定制的一键填入开场提示词；后续按需推进流式正文增量输出、交付物回滚与 IM 审批通道 | 下文 P58–P59 规划 |
 | P59 | `v0.16.0` 轻装演进：旧双轨兼容清理、`.kdk/` 项目级标准扩展契约与测试行为契约化 | **规划中（Next Minor）**：正式下线旧版 `agent_workflow` 双轨代码、将 `.kdk/` 标准化为项目级校验/工具/工作流/提示词契约、把脆弱的源码正则单测逐步替换为行为契约测试 | 下文 P58–P59 规划 |
 
 ---
@@ -499,10 +499,16 @@ For each completed item, record:
   - 补齐 `dispatcher/core/mcp/handlers/ops-telemetry.ts` 中缺失的 `set_role_concurrency` 工具处理器（复用 `getTrustedApprovalActor` 鉴权与 `dispatcher.setRoleConcurrency` + 操作审计事件），并在 `tests/unit/bug-hardening-131-134.test.ts` 补齐单测。
   - 新增一页纸架构与目录导览图 [`docs/dev/architecture-map.md`](./architecture-map.md)（并接入 `docs/dev/README.md`），反映 P57 拆分后的 `workflow/`、`mcp/`、`dispatcher/execution/`、`web/src/hooks/` 清晰目录边界与不变量。
   - 发布 `v0.15.0` GitHub Release 并执行 Hub 全网托管升级，进入 1–2 周稳定实跑期。
-- **P58.1 全链路实时流式过程与实时费用透出**：基于现有联邦 SSE、Trace Timeline 与成本账本，在单聊/群聊/工作流阶段实时渲染输出流、工具/子任务折叠卡与实时 Token/耗时预算。
-- **P58.2 交付物一等公民体验（一键 Diff / 预览 / 回滚）**：消息卡与交付抽屉内直接提供代码 Diff 对比、报告/HTML 预览与一键回滚到任务执行前快照。
+- **P58.1 全链路实时流式过程与实时费用透出（进行中 — P58.1a 已完成）**：
+  - *P58.1a（已完成，2027-01-01）*：`extractToolProgressFromEvents` 扩展记录最近 6 步结构化工具/轮次轨迹与完成计数，`useWorkingProgress` 透出运行 `runId`/`nodeId`，`ConversationStage` 等待气泡新增实时计时器（`tabular-nums`）、执行节点标签、直达运行轨迹按钮以及默认折叠的原生 `<details>` 实时轨迹卡（不打扰短问答、长任务随时展开看进度）。
+  - *P58.1b（待推进）*：基于联邦 SSE 增量流式渲染正文输出与实时 Token 费用估算。
+- **P58.2 交付物一等公民体验（进行中 — P58.2a 已完成）**：
+  - *P58.2a（已完成，2027-01-01）*：统一 `web/src/lib/artifact-preview.ts` 文件预览分类器，消息附件卡新增「抽屉预览 / 查看 Diff / 查看源码」按钮（不离开当前会话即可审阅代码、Markdown、JSON、Diff、图片与视频，HTML 同时保留浏览器打开与抽屉源码预览），`ArtifactPreviewDrawer` 扩展支持 `.tsx/.jsx/.css/.sql/.toml/.html/.svg` 等格式并增强键盘可滚动无障碍支持。
+  - *P58.2b（待推进）*：工作区代码修改任务一键回滚到执行前快照。
 - **P58.3 轻量级 IM / 移动端审批与通知通道**：接入 Telegram / 飞书 / 企微等 Webhook/Bot 通知及移动端友好极简审批页，实现节点掉线、长任务完成与审批门禁的离屏触达。
-- **P58.4 新手前 5 分钟 3 概念收敛与 3 个王牌场景**：简洁模式下收敛为「助手 / 群聊 / 流水线」三概念，重点打磨“本地隐私+云端混排私人助理”、“带自动验收的交付流水线”、“多机 VPS 无人值守巡检值班”三大高频闭环。
+- **P58.4 新手前 5 分钟 3 概念收敛与 3 个王牌场景（进行中 — P58.4a 已完成）**：
+  - *P58.4a（已完成，2027-01-01）*：新增 `web/src/lib/starter-prompts.ts`，在空会话欢迎卡片中按当前对象（通用助手 / 运维管家 / 自定义 Agent / 群聊）提供 3 条中英文定制开场提示词，点击仅填入输入框并聚焦、绝不自动发送，零打扰活跃会话。
+  - *P58.4b（待推进）*：简洁模式下外显概念收敛与 3 大高频闭环模板打磨。
 
 ---
 

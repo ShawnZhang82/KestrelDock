@@ -27,11 +27,31 @@ export function isTerminalWorkflowStatus(status: string | null | undefined): boo
   return status === 'succeeded' || status === 'failed' || status === 'cancelled' || status === 'canceled' || status === 'timed_out';
 }
 
+export interface ToolProgressStep {
+  id: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+  kind: 'tool' | 'turn';
+}
+
 export interface ToolProgressInfo {
   phase: 'tool' | 'thinking';
   tool: string | null;
   activeTools: number;
   turn: number | null;
+  completedTools: number;
+  recentSteps: ToolProgressStep[];
+}
+
+export function formatElapsedDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  if (safe < 60) return `${safe}s`;
+  const mins = Math.floor(safe / 60);
+  const remSec = safe % 60;
+  if (mins < 60) return `${mins}m ${String(remSec).padStart(2, '0')}s`;
+  const hours = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return `${hours}h ${String(remMin).padStart(2, '0')}m`;
 }
 
 export function extractToolProgressFromEvents(
@@ -39,7 +59,11 @@ export function extractToolProgressFromEvents(
 ): ToolProgressInfo {
   const active: string[] = [];
   const acpToolKeys: Array<{ key: string; label: string }> = [];
+  const steps: ToolProgressStep[] = [];
+  const seenTurns = new Set<number>();
   let lastLogTurn: number | null = null;
+  let completedTools = 0;
+  let toolSeq = 0;
 
   for (const ev of events) {
     const payload = (ev.payload ?? {}) as Record<string, unknown>;
@@ -49,12 +73,23 @@ export function extractToolProgressFromEvents(
       const key = typeof payload['toolCallId'] === 'string' && payload['toolCallId'] ? payload['toolCallId'] : label;
       if (!key || !label) continue;
       const st = typeof payload['status'] === 'string' ? payload['status'] : '';
+      const stepId = `acp:${key}`;
+      const existingStep = steps.find((s) => s.id === stepId);
       if (st === 'completed' || st === 'failed' || st === 'cancelled') {
         const idx = acpToolKeys.findIndex((t) => t.key === key);
         if (idx >= 0) {
           const [removed] = acpToolKeys.splice(idx, 1);
           const aIdx = active.indexOf(removed!.label);
           if (aIdx >= 0) active.splice(aIdx, 1);
+        }
+        const finalStatus: ToolProgressStep['status'] = st === 'completed' ? 'done' : 'error';
+        if (existingStep) {
+          if (existingStep.status === 'running') completedTools += 1;
+          existingStep.label = label;
+          existingStep.status = finalStatus;
+        } else {
+          completedTools += 1;
+          steps.push({ id: stepId, label, status: finalStatus, kind: 'tool' });
         }
       } else {
         const existing = acpToolKeys.find((t) => t.key === key);
@@ -66,6 +101,12 @@ export function extractToolProgressFromEvents(
           acpToolKeys.push({ key, label });
           active.push(label);
         }
+        if (existingStep) {
+          existingStep.label = label;
+          existingStep.status = 'running';
+        } else {
+          steps.push({ id: stepId, label, status: 'running', kind: 'tool' });
+        }
       }
       continue;
     }
@@ -75,32 +116,61 @@ export function extractToolProgressFromEvents(
       const isToolEvent = ev.eventType === 'tool_call_state_changed' || innerType === 'tool_call_state_changed';
       if (isToolEvent && details['state'] === 'waiting_tool' && typeof details['tool'] === 'string') {
         active.push(details['tool']);
+        toolSeq += 1;
+        steps.push({ id: `tool:${toolSeq}`, label: details['tool'], status: 'running', kind: 'tool' });
       }
       continue;
     }
     if (type === 'collaboration_tool_result' || payload['type'] === 'collaboration_tool_result') {
       const toolName = typeof payload['tool'] === 'string' ? payload['tool'] : null;
+      const resultStatus = typeof payload['status'] === 'string' ? payload['status'] : '';
+      const finalStatus: ToolProgressStep['status'] = resultStatus === 'failed' || resultStatus === 'error' ? 'error' : 'done';
       if (toolName) {
         const idx = active.lastIndexOf(toolName);
         if (idx >= 0) active.splice(idx, 1);
       } else if (active.length > 0) {
         active.pop();
       }
+      let matchedStep: ToolProgressStep | undefined;
+      for (let i = steps.length - 1; i >= 0; i -= 1) {
+        const s = steps[i]!;
+        if (s.kind === 'tool' && s.status === 'running' && (!toolName || s.label === toolName)) {
+          matchedStep = s;
+          break;
+        }
+      }
+      if (matchedStep) {
+        matchedStep.status = finalStatus;
+      } else if (toolName) {
+        toolSeq += 1;
+        steps.push({ id: `tool:${toolSeq}`, label: toolName, status: finalStatus, kind: 'tool' });
+      }
+      completedTools += 1;
       continue;
     }
     if (ev.eventType === 'worker_log' || payload['type'] === 'worker_log') {
       const msg = typeof payload['message'] === 'string' ? payload['message'] : '';
       const m = /turn=(\d+)\/\d+/.exec(msg);
-      if (m?.[1]) lastLogTurn = Number(m[1]);
+      if (m?.[1]) {
+        const turnNum = Number(m[1]);
+        lastLogTurn = turnNum;
+        if (!seenTurns.has(turnNum)) {
+          seenTurns.add(turnNum);
+          steps.push({ id: `turn:${turnNum}`, label: `Turn ${turnNum}`, status: 'done', kind: 'turn' });
+        }
+      }
     }
   }
 
+  const recentSteps = steps.slice(-6);
   if (active.length > 0) {
     return {
       phase: 'tool',
       tool: active[active.length - 1] ?? null,
       activeTools: active.length,
       turn: null,
+      completedTools,
+      recentSteps,
     };
   }
   return {
@@ -108,6 +178,8 @@ export function extractToolProgressFromEvents(
     tool: null,
     activeTools: 0,
     turn: lastLogTurn !== null ? lastLogTurn + 1 : 1,
+    completedTools,
+    recentSteps,
   };
 }
 

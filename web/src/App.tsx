@@ -1133,6 +1133,7 @@ export function App() {
               sending={sending || groupChat.isRunning}
               onCancelSending={() => void handleCancelSending()}
               workingProgressDetail={workingProgress ? formatWorkingProgressDetail(lang === 'zh' ? 'zh' : 'en', workingProgress.info, '', workingProgress.actor) : null}
+              workingProgress={workingProgress}
               sendError={sendError}
               onSelectAgent={setSelectedAgentId}
               onSelectNode={setSelectedNodeId}

@@ -4,28 +4,35 @@ import { type Lang, t } from '../../lib/i18n';
 import type { ArtifactPreviewTarget } from '../chat/InlineCards';
 import { JsonTextViewer } from '../../components/JsonViewer';
 import { looksLikeJsonText } from '../../lib/json-view-model';
+import { classifyArtifactPreviewKind } from '../../lib/artifact-preview';
 
 interface ArtifactPreviewDrawerProps {
   lang: Lang;
   artifact: ArtifactPreviewTarget;
 }
 
-function renderDiffOrText(text: string, isDiff: boolean) {
+function renderDiffOrText(text: string, isDiff: boolean, label: string) {
   if (!isDiff) {
-    return <pre class="diff-pre" style={{ whiteSpace: 'pre-wrap' }}>{text}</pre>;
+    return (
+      <pre class="diff-pre" tabIndex={0} role="region" aria-label={label} style={{ whiteSpace: 'pre-wrap' }}>
+        <code>{text}</code>
+      </pre>
+    );
   }
   return (
-    <pre class="diff-pre">
-      {text.split('\n').map((line, i) => {
-        const cls = line.startsWith('+') && !line.startsWith('+++')
-          ? 'diff-line add'
-          : line.startsWith('-') && !line.startsWith('---')
-            ? 'diff-line del'
-            : line.startsWith('@@')
-              ? 'diff-line hunk'
-              : 'diff-line';
-        return <span key={i} class={cls}>{line}</span>;
-      })}
+    <pre class="diff-pre" tabIndex={0} role="region" aria-label={label}>
+      <code>
+        {text.split('\n').map((line, i) => {
+          const cls = line.startsWith('+') && !line.startsWith('+++')
+            ? 'diff-line add'
+            : line.startsWith('-') && !line.startsWith('---')
+              ? 'diff-line del'
+              : line.startsWith('@@')
+                ? 'diff-line hunk'
+                : 'diff-line';
+          return <span key={i} class={cls}>{line}</span>;
+        })}
+      </code>
     </pre>
   );
 }
@@ -36,11 +43,12 @@ export function ArtifactPreviewBody({ lang, artifact }: ArtifactPreviewDrawerPro
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const lower = artifact.name.toLowerCase();
-  const isVideo = /\.(mp4|webm)$/.test(lower);
-  const isImage = /\.(png|jpg|jpeg|webp)$/.test(lower);
-  const isText = /\.(md|txt|json|srt|vtt|diff|log|yaml|yml|py|ts|js|sh)$/.test(lower);
-  const isDiff = lower.endsWith('.diff');
+  const previewKind = classifyArtifactPreviewKind(artifact.name);
+  const isVideo = previewKind === 'video';
+  const isImage = previewKind === 'image';
+  const isDiff = previewKind === 'diff';
+  const isHtml = previewKind === 'html';
+  const isText = previewKind === 'text' || isDiff || isHtml;
 
   const downloadHref = artifactDownloadUrl(artifact.taskRunId, artifact.name, false);
   const inlineHref = artifactDownloadUrl(artifact.taskRunId, artifact.name, true);
@@ -88,7 +96,12 @@ export function ArtifactPreviewBody({ lang, artifact }: ArtifactPreviewDrawerPro
       <div class="inline-card">
         <div class="inline-card-head">
           <strong class="mono" style={{ fontSize: '12.5px' }}>{artifact.name}</strong>
-          <div style={{ display: 'flex', gap: '6px' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {isHtml && (
+              <a class="pill-btn" href={inlineHref} target="_blank" rel="noopener noreferrer">
+                ↗ {lang === 'zh' ? '在浏览器打开' : 'Open in browser'}
+              </a>
+            )}
             {textContent && (
               <button type="button" class="pill-btn" onClick={() => void copyText()}>
                 {copied ? t(lang, 'copied') : t(lang, 'copyContent')}
@@ -120,7 +133,7 @@ export function ArtifactPreviewBody({ lang, artifact }: ArtifactPreviewDrawerPro
         <div style={{ fontSize: '12.5px', color: 'var(--err)' }}>{error}</div>
       )}
 
-      {isText && textContent !== null && (!isDiff && looksLikeJsonText(textContent) ? <JsonTextViewer text={textContent} zh={lang === 'zh'} maxHeight={620} /> : renderDiffOrText(textContent, isDiff))}
+      {isText && textContent !== null && (!isDiff && !isHtml && looksLikeJsonText(textContent) ? <JsonTextViewer text={textContent} zh={lang === 'zh'} maxHeight={620} /> : renderDiffOrText(textContent, isDiff, artifact.name))}
 
       {!isVideo && !isImage && !isText && (
         <div class="inline-card" style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>

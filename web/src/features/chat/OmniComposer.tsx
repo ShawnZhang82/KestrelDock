@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
   AgentSummary,
   NodeSummary,
@@ -49,6 +49,7 @@ interface OmniComposerProps {
   arenaTeamIds: string[];
   onArenaTeamsChange: (ids: string[]) => void;
   groupMembers?: Array<{ memberKey: string; label: string }>;
+  prefillRequest?: { nonce: number; text: string } | null;
 }
 
 interface MentionOption {
@@ -77,6 +78,7 @@ export function OmniComposer({
   arenaTeamIds,
   onArenaTeamsChange,
   groupMembers = [],
+  prefillRequest = null,
 }: OmniComposerProps) {
   const zh = lang === 'zh';
   const [draft, setDraft] = useState('');
@@ -88,6 +90,18 @@ export function OmniComposer({
     normalizeReasoningModeSetting(typeof localStorage !== 'undefined' ? localStorage.getItem('kdk_composer_reasoning_mode') : null),
   );
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!prefillRequest || !prefillRequest.text) return;
+    setWorkflowActive(false);
+    setDraft(prefillRequest.text);
+    const el = textareaRef.current;
+    if (el) {
+      el.focus();
+      const end = prefillRequest.text.length;
+      try { el.setSelectionRange(end, end); } catch { /* ignore unsupported selection */ }
+    }
+  }, [prefillRequest]);
 
   const effectiveMode: ComposerMode = workflowActive ? 'workflow' : mode;
   const effectiveTeamId = teamId || teams[0]?.id || '';

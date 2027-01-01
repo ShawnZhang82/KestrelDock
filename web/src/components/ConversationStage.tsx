@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   type ArtifactPreviewTarget,
   WorkflowStepperCard,
@@ -30,6 +30,10 @@ import { InlineArenaChatCard, InlineWorkflowLinkedCard } from '../features/chat/
 import { SubagentProposalCard } from '../features/chat/SubagentProposalCard';
 import { partitionSubagentProposals, reasoningModeBadgeLabel } from '../lib/subagent-cards';
 import { filterWorkflowRunsForChatStage } from '../lib/chat-workflow-scope';
+import { formatElapsedDuration } from '../lib/chat-workflow-launch';
+import type { WorkingProgressSnapshot } from '../hooks/useWorkingProgress';
+import { canQuickPreviewInDrawer, classifyArtifactPreviewKind } from '../lib/artifact-preview';
+import { getStarterPrompts } from '../lib/starter-prompts';
 
 function formatAttachmentSize(bytes?: number): string | null {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return null;
@@ -54,6 +58,7 @@ interface ConversationStageProps {
   sending: boolean;
   onCancelSending?: () => void;
   workingProgressDetail?: string | null;
+  workingProgress?: WorkingProgressSnapshot | null;
   sendError: string | null;
   onSelectAgent: (id: string) => void;
   onSelectNode: (id: string) => void;
@@ -105,6 +110,7 @@ export function ConversationStage({
   sending,
   onCancelSending,
   workingProgressDetail,
+  workingProgress = null,
   sendError,
   onSelectAgent,
   onSelectNode,
@@ -144,6 +150,28 @@ export function ConversationStage({
   const working = getWorkingIndicatorText(lang, selectedAgent ? chatAgentLabel(selectedAgent) : selectedAgentId || 'Agent');
   const proposalPartition = partitionSubagentProposals(subagentProposals, messages);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [prefillRequest, setPrefillRequest] = useState<{ nonce: number; text: string } | null>(null);
+  const starterPrompts = getStarterPrompts({
+    lang: lang === 'zh' ? 'zh' : 'en',
+    mode: composerMode === 'team' ? 'team' : 'agent',
+    agentId: selectedAgent?.id ?? selectedAgentId,
+  });
+  const handlePrefillPrompt = (text: string) => {
+    setPrefillRequest({ nonce: Date.now() + Math.random(), text });
+  };
+  useEffect(() => {
+    if (!sending) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [sending]);
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const lastMessageKey = `${activeThreadId ?? ''}:${lastMessage?.id ?? messages.length}`;
   const activeProposalStateKey = subagentProposals.filter((p) => p.status === 'pending' || p.status === 'running').map((p) => `${p.proposalId}:${p.status}`).join(',');
@@ -230,6 +258,23 @@ export function ConversationStage({
                             ? `当前群内共 ${groupMembers?.length ?? activeTeam?.members?.length ?? 0} 位成员。直接发送议题，系统将按群策略自动调度协作，也可输入 @成员昵称 点名发言。`
                             : `${groupMembers?.length ?? activeTeam?.members?.length ?? 0} members ready. Send a topic or use @name to address specific members.`)}
                       </p>
+                      <div class="starter-prompts" data-starter-prompts>
+                        <span class="starter-prompts-label">{lang === 'zh' ? '一键填入常用开场（可编辑后再发送）' : 'Quick starter prompts (editable before sending)'}</span>
+                        <div class="starter-prompts-row">
+                          {starterPrompts.map((sp) => (
+                            <button
+                              key={sp.id}
+                              type="button"
+                              class="starter-prompt-btn"
+                              data-starter-prompt-id={sp.id}
+                              onClick={() => handlePrefillPrompt(sp.prompt)}
+                            >
+                              <span class="starter-prompt-badge">{sp.badge}</span>
+                              <span class="starter-prompt-title">{sp.title}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                       <div class="quick-chips">
                         <button type="button" class="quick-chip" onClick={() => onCreateGroup?.()}>
                           <span class="quick-chip-title">👥 {lang === 'zh' ? '新建另一个群聊' : 'Create another group'}</span>
@@ -267,6 +312,23 @@ export function ConversationStage({
                           ? '在下方输入需求即可开启新会话；每个话题独立管理上下文，也可在左侧添加自定义 Agent 或组建群聊。'
                           : 'Type below to start a focused conversation under this Agent, or add custom Agents and groups from the left tree.'))}
                   </p>
+                  <div class="starter-prompts" data-starter-prompts>
+                    <span class="starter-prompts-label">{lang === 'zh' ? '试试这些常用需求（点击填入输入框，不自动发送）' : 'Try a starter prompt (fills input without auto-sending)'}</span>
+                    <div class="starter-prompts-row">
+                      {starterPrompts.map((sp) => (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          class="starter-prompt-btn"
+                          data-starter-prompt-id={sp.id}
+                          onClick={() => handlePrefillPrompt(sp.prompt)}
+                        >
+                          <span class="starter-prompt-badge">{sp.badge}</span>
+                          <span class="starter-prompt-title">{sp.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <div class="quick-chips">
                     <button type="button" class="quick-chip" onClick={() => onCreateAgent ? onCreateAgent() : onSwitchWorkbench('agents')}>
                       <span class="quick-chip-title">＋ {lang === 'zh' ? '添加自定义 Agent' : 'Add Custom Agent'}</span>
@@ -428,6 +490,9 @@ export function ConversationStage({
                       <div class="chat-file-list" data-chat-file-list>
                         {msgFiles.map((f) => {
                           const sizeLabel = formatAttachmentSize(f.sizeBytes);
+                          const previewKind = classifyArtifactPreviewKind(f.name);
+                          const canDrawerPreview = Boolean(f.runId) && canQuickPreviewInDrawer(f.name);
+                          const isHtmlFile = previewKind === 'html';
                           return (
                             <div key={`${f.runId}:${f.downloadUrl}`} class="chat-file-card">
                               <div class="chat-file-info">
@@ -438,9 +503,23 @@ export function ConversationStage({
                                 </div>
                               </div>
                               <div class="chat-file-actions">
-                                {f.previewUrl && (
+                                {canDrawerPreview && (
+                                  <button
+                                    type="button"
+                                    class="pill-btn"
+                                    data-chat-file-drawer-preview
+                                    onClick={() => onPreviewArtifact({ taskRunId: f.runId, name: f.name })}
+                                  >
+                                    {isHtmlFile
+                                      ? (lang === 'zh' ? '查看源码' : 'View source')
+                                      : (previewKind === 'diff'
+                                        ? (lang === 'zh' ? '查看 Diff' : 'View diff')
+                                        : (lang === 'zh' ? '抽屉预览' : 'Quick preview'))}
+                                  </button>
+                                )}
+                                {f.previewUrl && (isHtmlFile || !canDrawerPreview) && (
                                   <a class="pill-btn" href={f.previewUrl} target="_blank" rel="noopener noreferrer">
-                                    {f.name.endsWith('.html') || f.name.endsWith('.htm') ? (lang === 'zh' ? '在浏览器打开' : 'Open in browser') : (lang === 'zh' ? '预览' : 'Preview')}
+                                    {isHtmlFile ? (lang === 'zh' ? '在浏览器打开' : 'Open in browser') : (lang === 'zh' ? '预览' : 'Preview')}
                                   </a>
                                 )}
                                 <a class="pill-btn primary" href={f.downloadUrl} download={f.name}>
@@ -526,23 +605,76 @@ export function ConversationStage({
 
           {sending && (
             <div class="msg-list" style={{ marginTop: '14px' }}>
-              <div class="msg-bubble assistant working-bubble" role="status" aria-live="polite" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                  <span class="working-spinner" aria-hidden="true" />
-                  <div>
-                    <strong>{working.title}</strong>
-                    <div class="msg-body">{workingProgressDetail || working.detail}</div>
+              <div class="msg-bubble assistant working-bubble" role="status" aria-live="polite" data-working-bubble>
+                <div class="working-bubble-top">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: '1 1 auto' }}>
+                    <span class="working-spinner" aria-hidden="true" />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <strong>{working.title}</strong>
+                        <span class="working-elapsed-pill mono" data-working-elapsed>
+                          {formatElapsedDuration(elapsedSec)}
+                        </span>
+                        {workingProgress?.nodeId && (
+                          <span class="status-chip" style={{ fontSize: '10.5px' }}>
+                            {workingProgress.nodeId}
+                          </span>
+                        )}
+                      </div>
+                      <div class="msg-body">{workingProgressDetail || working.detail}</div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                    {workingProgress?.runId && (
+                      <button
+                        type="button"
+                        class="pill-btn"
+                        data-working-inspect-run
+                        style={{ fontSize: '11.5px' }}
+                        onClick={() => onInspectRunById(workingProgress.runId!)}
+                      >
+                        {lang === 'zh' ? '查看轨迹' : 'Inspect'}
+                      </button>
+                    )}
+                    {onCancelSending && (
+                      <button
+                        type="button"
+                        class="pill-btn"
+                        style={{ borderColor: 'var(--err, #dc2626)', color: 'var(--err, #dc2626)', fontSize: '12px' }}
+                        onClick={onCancelSending}
+                      >
+                        ■ {lang === 'zh' ? '停止任务' : 'Stop'}
+                      </button>
+                    )}
                   </div>
                 </div>
-                {onCancelSending && (
-                  <button
-                    type="button"
-                    class="pill-btn"
-                    style={{ flexShrink: 0, borderColor: 'var(--err, #dc2626)', color: 'var(--err, #dc2626)', fontSize: '12px' }}
-                    onClick={onCancelSending}
-                  >
-                    ■ {lang === 'zh' ? '停止任务' : 'Stop'}
-                  </button>
+                {workingProgress && workingProgress.info.recentSteps.length > 0 && (
+                  <details class="working-trace-details" data-working-trace>
+                    <summary class="working-trace-summary">
+                      <span>
+                        {lang === 'zh'
+                          ? `实时执行轨迹 · ${workingProgress.info.completedTools > 0 ? `已完成 ${workingProgress.info.completedTools} 次工具调用` : `最近 ${workingProgress.info.recentSteps.length} 步`}`
+                          : `Live trace · ${workingProgress.info.completedTools > 0 ? `${workingProgress.info.completedTools} tool call(s) done` : `${workingProgress.info.recentSteps.length} recent step(s)`}`}
+                      </span>
+                    </summary>
+                    <ol class="working-trace-list">
+                      {workingProgress.info.recentSteps.map((step) => (
+                        <li key={step.id} class={`working-trace-item status-${step.status}`}>
+                          <span class="working-trace-marker mono" aria-hidden="true">
+                            {step.status === 'done' ? '✓' : step.status === 'error' ? '✕' : '⋯'}
+                          </span>
+                          <span class="working-trace-label">{step.label}</span>
+                          <span class="working-trace-state">
+                            {step.status === 'done'
+                              ? (lang === 'zh' ? '完成' : 'Done')
+                              : step.status === 'error'
+                                ? (lang === 'zh' ? '失败' : 'Failed')
+                                : (lang === 'zh' ? '执行中' : 'Running')}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
                 )}
               </div>
             </div>
@@ -578,6 +710,7 @@ export function ConversationStage({
         arenaTeamIds={arenaTeamIds}
         onArenaTeamsChange={onArenaTeamIdsChange}
         groupMembers={groupMembers}
+        prefillRequest={prefillRequest}
       />
     </div>
   );

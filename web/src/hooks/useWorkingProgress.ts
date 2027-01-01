@@ -4,6 +4,14 @@ import { extractToolProgressFromEvents, type ToolProgressInfo } from '../lib/cha
 import { normalizeChatMessages } from '../lib/domain-normalizers';
 import type { Lang } from '../lib/i18n';
 
+export interface WorkingProgressSnapshot {
+  info: ToolProgressInfo;
+  actor?: string;
+  runId?: string;
+  nodeId?: string;
+  taskStatus?: string;
+}
+
 export interface UseWorkingProgressParams {
   sending: boolean;
   lang: Lang;
@@ -33,7 +41,7 @@ export function useWorkingProgress({
   setHasEarlierMessages,
   setNextBeforeId,
 }: UseWorkingProgressParams) {
-  const [workingProgress, setWorkingProgress] = useState<{ info: ToolProgressInfo; actor?: string } | null>(null);
+  const [workingProgress, setWorkingProgress] = useState<WorkingProgressSnapshot | null>(null);
 
   useEffect(() => {
     if (!sending) {
@@ -62,6 +70,9 @@ export function useWorkingProgress({
         if (cancelled) return;
         setWorkingProgress({
           info: extractToolProgressFromEvents(evRes.events ?? []),
+          runId: targetTask.run_id,
+          ...(targetTask.node_id ? { nodeId: targetTask.node_id } : {}),
+          ...(targetTask.status ? { taskStatus: targetTask.status } : {}),
           ...(opsChild ? { actor: lang === 'zh' ? '运维管家' : 'Ops Specialist' } : {}),
         });
       } catch { /* best-effort live progress */ }
