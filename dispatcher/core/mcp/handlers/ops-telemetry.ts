@@ -200,6 +200,32 @@ export async function handleOpsTelemetryTool(
       }
     }
 
+    case 'set_role_concurrency': {
+      const actorId = getTrustedApprovalActor(options);
+      if (!actorId) return errorResult('authenticated_operator_required', 'Setting role concurrency requires a trusted authenticated remote MCP operator');
+      const roleKey = args['role_key'];
+      const limit = args['limit'];
+      if (typeof roleKey !== 'string' || !roleKey.trim()) {
+        return errorResult('invalid_request', 'role_key is required');
+      }
+      if (limit !== null && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 64)) {
+        return errorResult('invalid_request', 'limit must be null or an integer between 1 and 64');
+      }
+      try {
+        const result = dispatcher.setRoleConcurrency(roleKey, limit);
+        recordOperationAuditEvent(dispatcher, 'role_concurrency_updated', `role_concurrency:${result.role_key}`, {
+          actorId,
+          roleKey: result.role_key,
+          previousOverride: result.previous_override,
+          currentOverride: result.current_override,
+          effectiveLimit: result.effective_limit,
+        });
+        return jsonText({ ok: true, updatedBy: actorId, ...result });
+      } catch (error) {
+        return errorResult('set_role_concurrency_failed', error instanceof Error ? error.message : 'Unable to update role concurrency');
+      }
+    }
+
     case 'prepare_role_concurrency_change': {
       const actorId = getTrustedApprovalActor(options);
       if (!actorId) return errorResult('authenticated_operator_required', 'Preparing a mutating runbook proposal requires a trusted authenticated remote MCP operator');

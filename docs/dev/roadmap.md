@@ -1,9 +1,9 @@
 # KestrelDock 统一研发路线图（现行版）
 
-> - **定位**：日常维护的唯一现行路线图（仅保留产品方向、规范规则、里程碑状态总表与未结/暂缓事项）。
-> - **当前基线**：`main`（最新正式 Release 为 **`v0.14.5`**；已全部完成 **P48–P55** 及 `P44.5` / `BUG-091`–`BUG-098` 加固）。
-> - **最近核对日期**：2026-12-31（已推送 P52–P54 `aea7116`，完成 P55 Golden Eval 离线回归评测 / Agent 轨迹一键提炼 Workflow 草案 / Trace 时间线与返工成本账本，252 文件安全门禁 1,482 pass / 0 fail）。
-> - **详细历史记录**：P0–P45 每个阶段的逐项验收清单、原始基线快照与完整变更日志表（原 2564 行版本）已原样归档在 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)，避免现行路线图膨胀难读。各专题设计原理以 `docs/dev/` 下 8 份现行设计文档为准。
+> - **定位**：日常维护的唯一现行路线图（仅保留产品方向、规范规则、里程碑状态总表与下阶段演进计划）。
+> - **当前基线**：`main`（准备发布 **`v0.15.0`**；已完成 **P48–P57** 全量开发、`BUG-091`–`BUG-137` 安全与功能硬化及 `BUG-020` 四大核心文件模块化拆分，全库 `BUG-001`–`BUG-137` **零开放项**）。
+> - **最近核对日期**：2027-01-01（`P57` 全量收官，`v0.15.0` 发版前补齐 `set_role_concurrency` MCP 处理器与 [架构导览图](./architecture-map.md)，并按「稳定收敛 → 高频体验打磨 → 轻装演进」重排后续 P58–P59 路线）。
+> - **详细历史记录**：P0–P45 每个阶段的逐项验收清单、原始基线快照与完整变更日志表（原 2564 行版本）已原样归档在 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)，避免现行路线图膨胀难读。各专题设计原理以 `docs/dev/` 下核心工程文档及 [`docs/dev/architecture-map.md`](./architecture-map.md) 为准。
 > - **产品定位**：面向个人与小团队的分布式 Agent + Workflow 控制平面；默认个人优先（`trust_mode: personal`），团队治理（`trust_mode: team`）按需开启。
 
 ---
@@ -177,17 +177,26 @@ For each completed item, record:
 | P54 | 分布式联邦流式事件、质量感知自适应选路与容错切换 | **已完成（P54.1–P54.3 + P44.5，2026-12-31）**：Peer 鉴权 SSE 任务事件流 `GET /federation/tasks/:runId/stream` 与 Hub 订阅客户端、`P44.5` 多跳 `X-KestrelDock-Via` 追加与 `X-KestrelDock-Hop` 递增防环路硬化、`NodeQualityLedger` 质量感知选路打分与 3 连续失败自动冷却熔断、只读/幂等任务自动 Failover（写任务 fail-closed）、`/federation/task-file` SHA-256 ETag 与 `304 Not Modified` 零字节缓存命中 | 下文 P53–P55 规划 |
 | P55 | Golden Eval 回归评测、Agent → Workflow 一键沉淀与可观测成本账本 | **已完成（P55.1–P55.3，2026-12-31）**：`GoldenEvalStore` 评测套件持久化/线程录制/确定性校验与 A/B 对比裁决、`distillThreadToWorkflowDraft` 对话/群聊轨迹一键提炼可编辑 Workflow DAG 草案（含 `quality_gate`/`artifact`）+ Dashboard「⚡ 提炼工作流」按钮、`buildTaskTraceTimeline` + `computeReworkCostLedger` 返工损耗账本与任务详情 Trace 时间线可视化 | 下文 P53–P55 规划 |
 | P56 | 全链路功能闭环与运维自愈增强（Eval 控制台、单聊对齐、远端观测、自动规则沉淀、事件驱动自愈与质量账本持久化） | **已完成（P56.1–P56.7，2026-12-31）**：Golden Eval Web 控制台 + `team` 用例真实团队评测、单聊工作流提炼/评测录制/成本账本对齐、联邦远端任务 Trace Timeline 与线程成本统计、记忆自动沉淀与群聊纠偏自动提议 `proposed` 规则、内部关键生命周期事件（工作流终态/节点熔断）驱动事件日程自愈、`NodeQualityLedger` 磁盘持久化跨重启保留、远端联邦群成员产出物自动拉回 Hub 快照与 HTML 浏览器验收 | 下文 P56 任务拆解 |
-| P57 | 核心大文件模块化拆分（`BUG-020` 架构债务收敛） | **已完成（Wave 1–3c 全量收官，2026-12-31）**：四大超大核心文件全部完成无环模块化拆解与合理目录重构：① `workflow-coordinator.ts`（`5,518 → 1,466` 行，-73.4%）→ `dispatcher/core/workflow/` 5 模块；② `mcp-server.ts`（`3,618 → 128` 行，-96.5%）→ `dispatcher/core/mcp/` 四域 1:1 对称目录；③ `task-execution-engine.ts`（`3,716 → 1,042` 行，-72.0%）→ `dispatcher/core/dispatcher/execution/` 3 模块；④ `web/src/App.tsx`（`2,328 → 1,497` 行，-35.7%）→ `web/src/hooks/` 6 个自定义 Hooks + `ThreadDialogs.tsx` + `command-actions.ts`；全链路在 `module-boundaries.test.ts` 锁定无反向依赖、对称性与行数上限，`BUG-020` 正式 **Fixed** | 下文 P57 进展 |
+| P57 | 核心大文件模块化拆分（`BUG-020` 架构债务收敛） | **已完成（Wave 1–3c 全量收官，2026-12-31）**：四大超大核心文件全部完成无环模块化拆解与合理目录重构：① `workflow-coordinator.ts`（`5,518 → 1,466` 行，-73.4%）→ `dispatcher/core/workflow/` 5 模块；② `mcp-server.ts`（`3,618 → 128` 行，-96.5%）→ `dispatcher/core/mcp/` 四域 1:1 对称目录；③ `task-execution-engine.ts`（`3,716 → 1,042` 行，-72.0%）→ `dispatcher/core/dispatcher/execution/` 3 模块；④ `web/src/App.tsx`（`2,328 → 1,497` 行，-35.7%）→ `web/src/hooks/` 6 个自定义 Hooks + `ThreadDialogs.tsx` + `command-actions.ts`；全链路在 `module-boundaries.test.ts` 锁定无反向依赖、对称性与行数上限，`BUG-020` 正式 **Fixed** | 下文 P57 进展 / `architecture-map.md` |
+| P58 | `v0.15.0` 稳定发版与日常高频主路径打磨（流式过程、一键产物 Diff/回滚、IM/移动端审批、3 概念上手收敛） | **进行中（P58.0 收口就绪，2027-01-01）**：已完成 `set_role_concurrency` MCP 处理器补齐、`docs/dev/architecture-map.md` 架构导览图与 `v0.15.0` 发版准备；发版后进入日常真实业务收敛期，按需依次推进 P58.1–P58.4 | 下文 P58–P59 规划 |
+| P59 | `v0.16.0` 轻装演进：旧双轨兼容清理、`.kdk/` 项目级标准扩展契约与测试行为契约化 | **规划中（Next Minor）**：正式下线旧版 `agent_workflow` 双轨代码、将 `.kdk/` 标准化为项目级校验/工具/工作流/提示词契约、把脆弱的源码正则单测逐步替换为行为契约测试 | 下文 P58–P59 规划 |
 
 ---
 
 ## 4. Current Open / Deferred / Scoped-Out Inventory（现行待办与暂缓清单）
 
-### 4.1 仍开放的可开发项（Open）
+### 4.1 下一阶段优先开发项（Open · 聚焦做减法与高频主路径）
 
-| 编号 / 项目 | 具体内容 | 前置条件 / 优先级 |
-| :--- | :--- | :--- |
-| **`mac-m5` 占位部署档案清理（可选）** | 代码已修复 `not-configured` 占位档案不再误报 `managed=true`（已在 `v0.14.0` Hub 验证 `mac-m5 managed=false`）；可选地从 Hub `deployment-profiles.yaml` 中删除该占位块使档案表更干净 | 纯整洁性可选项，非 Bug |
+| 编号 / 项目 | 具体内容 | 优先级 / 目标版本 |
+| :--- | :--- | :---: |
+| **P58.1 全链路实时流式过程与实时费用透出** | 单聊、群聊与工作流阶段前端实时展示输出流、当前调用工具/子任务折叠卡与实时 Token/耗时预算，消除“静态等待焦虑” | **P1 · `v0.15.x`** |
+| **P58.2 交付物一等公民体验（一键 Diff / 预览 / 回滚）** | 对代码改动、报告与 HTML 交付物提供消息卡内一键 Diff 对比、浏览器/弹窗预览及一键回滚到任务执行前快照 | **P1 · `v0.15.x`** |
+| **P58.3 轻量级 IM / 移动端审批与通知通道** | 对接 Telegram / 飞书 / 企微等轻量 Webhook/Bot（及移动端适配极简审批页），实现节点离线、长任务完成与审批门禁的离屏触达与一键放行 | **P1 · `v0.15.x`** |
+| **P58.4 新手前 5 分钟 3 概念收敛与 3 个王牌日常场景** | 简洁模式下外显概念收敛为「助手 / 群聊 / 流水线」，强化隐私本地+云端混排、带自动验收的交付流水线、多机 VPS 运维值班 3 个开箱闭环 | **P2 · `v0.15.x`** |
+| **P59.1 废弃并下线旧版 `agent_workflow` 双轨兼容层** | `v0.15` 标记 deprecated，`v0.16` 清理旧表/路由/MCP 工具，减少维护面 | **P2 · `v0.16.0`** |
+| **P59.2 `.kdk/` 项目级标准扩展契约** | 将 `.kdk/`（类似 `.github/`）规范化为项目级校验（`verification.yaml`）、自定义工具、工作流模板与提示词扩展目录，挂载项目即自动生效 | **P2 · `v0.16.0`** |
+| **P59.3 源码正则单测升级为行为契约测试** | 逐步将读取 `App.tsx` / 后端源码做字符串匹配的脆弱单测迁移为纯模型/HTTP/组件行为测试，同时保持 `module-boundaries.test.ts` 依赖与行数门禁 | **P2 · `v0.16.0`** |
+| **`mac-m5` 占位部署档案清理（可选）** | 代码已修复 `not-configured` 占位档案不再误报 `managed=true`；可选从 Hub `deployment-profiles.yaml` 删除占位块 | 纯整洁性可选项 |
 
 
 ### 4.2 等待外部环境或操作者触发（Blocked / Pending External Condition）
@@ -479,4 +488,27 @@ For each completed item, record:
   - `web/src/lib/command-actions.ts`（156 行）：纯函数构建 `⌘K` 命令面板动作清单；同步去重 `App.tsx` 内单聊/群聊重复的提炼工作流与录制评测回调。
   - 边界守卫：`tests/unit/module-boundaries.test.ts` 新增断言锁定 `web/src/hooks/*`、`ThreadDialogs.tsx`、`command-actions.ts` 零反向依赖 `App.tsx` 及 `web/src/App.tsx <= 1,550` 行天花板。
 - **P57 Wave 3c 验收记录（2026-12-31）**：`npm run typecheck`、`npm run build`（前端入口包 `290.18 kB` / gzip `93.06 kB`，零分包告警）、前端与边界定向套件（77/77 pass）、`npm run test:runner`（16/16 pass）、260 文件全量安全门禁（**1,517 pass / 0 fail / 5 skipped**）与 `git diff --check` 全绿通过。至此 **P57 全量完成，`BUG-020` 关闭**。
+
+---
+
+### P58 `v0.15.0` 稳定发版与高频主路径体验打磨（2027-01-01 启动）
+
+> **阶段原则**：暂停横向堆叠新概念，先发布 `v0.15.0` 并通过真实日常高频使用（Dogfooding）收敛摩擦点，把现有强架构打磨成“前 5 分钟即上手、执行过程全透明、离开浏览器也能审批”的顺手工具。
+
+- **P58.0 `v0.15.0` 发版前收口（已完成，2027-01-01）**：
+  - 补齐 `dispatcher/core/mcp/handlers/ops-telemetry.ts` 中缺失的 `set_role_concurrency` 工具处理器（复用 `getTrustedApprovalActor` 鉴权与 `dispatcher.setRoleConcurrency` + 操作审计事件），并在 `tests/unit/bug-hardening-131-134.test.ts` 补齐单测。
+  - 新增一页纸架构与目录导览图 [`docs/dev/architecture-map.md`](./architecture-map.md)（并接入 `docs/dev/README.md`），反映 P57 拆分后的 `workflow/`、`mcp/`、`dispatcher/execution/`、`web/src/hooks/` 清晰目录边界与不变量。
+  - 发布 `v0.15.0` GitHub Release 并执行 Hub 全网托管升级，进入 1–2 周稳定实跑期。
+- **P58.1 全链路实时流式过程与实时费用透出**：基于现有联邦 SSE、Trace Timeline 与成本账本，在单聊/群聊/工作流阶段实时渲染输出流、工具/子任务折叠卡与实时 Token/耗时预算。
+- **P58.2 交付物一等公民体验（一键 Diff / 预览 / 回滚）**：消息卡与交付抽屉内直接提供代码 Diff 对比、报告/HTML 预览与一键回滚到任务执行前快照。
+- **P58.3 轻量级 IM / 移动端审批与通知通道**：接入 Telegram / 飞书 / 企微等 Webhook/Bot 通知及移动端友好极简审批页，实现节点掉线、长任务完成与审批门禁的离屏触达。
+- **P58.4 新手前 5 分钟 3 概念收敛与 3 个王牌场景**：简洁模式下收敛为「助手 / 群聊 / 流水线」三概念，重点打磨“本地隐私+云端混排私人助理”、“带自动验收的交付流水线”、“多机 VPS 无人值守巡检值班”三大高频闭环。
+
+---
+
+### P59 `v0.16.0` 轻装演进与 `.kdk/` 项目级标准生态（规划中）
+
+- **P59.1 历史双轨债务清理**：`v0.15` 标注旧版 `agent_workflow`（表/路由/旧 MCP 工具）为 deprecated，`v0.16` 正式下线，统一收敛至 P15 Workflow 平台。
+- **P59.2 `.kdk/` 项目级标准扩展契约**：标准化项目根目录 `.kdk/`（校验 `verification.yaml`、项目级 custom tools、工作流模板与角色/助手提示词覆盖），挂载任意项目即自动获得专属能力。
+- **P59.3 测试体系行为契约化**：逐步将依赖 `fs.readFileSync` 做源码字符串正则匹配的脆弱单测迁移为行为契约测试（HTTP/模型/组件逻辑），保留并扩展 `module-boundaries.test.ts` 的无环依赖与行数天花板门禁。
 

@@ -19,6 +19,7 @@
 | [可观测性、数据资产、生命周期与 Web Dashboard 设计](./observability-assets-and-lifecycle.md) | 日志/指标/诊断、事件→事故→提案→Runbook 闭环、Run Data Assets 与签名下载、磁盘压力生命周期治理、模块化 Web Dashboard（10 路由 + 17 视图 + Command Center） | 58 |
 
 配套工程文档：
+- [模块架构与目录导览图（v0.15.0 一页速查）](./architecture-map.md)
 - [开发与测试指南](./development.zh-CN.md)（[English](./development.md)）
 - [提示词编写规范与 SOUL.md 指南](./prompt-engineering-guidelines.md)
 - [权限档位（Permission Profile）与分层职责设计](./permission-profiles-design.md)

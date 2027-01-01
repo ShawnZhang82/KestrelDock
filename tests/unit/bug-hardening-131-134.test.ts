@@ -202,3 +202,69 @@ test('BUG-133: CustomToolRegistry blocks manifest.entry traversal & symlinks and
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('P58.0: MCP set_role_concurrency enforces trusted operator guard and delegates to dispatcher.setRoleConcurrency', async () => {
+  const calls: Array<{ roleKey: string; limit: number | null }> = [];
+  const auditEvents: Array<Record<string, unknown>> = [];
+  const fakeDispatcher = {
+    config: { security: { mcpToolGroups: 'all', mcpVerboseDefault: false } },
+    nodeFederation: { localNodeId: 'hub-local' },
+    stateStore: {
+      recordOperationsEvent: (ev: Record<string, unknown>) => { auditEvents.push(ev); },
+    },
+    setRoleConcurrency: (roleKey: string, limit: number | null) => {
+      calls.push({ roleKey, limit });
+      return {
+        role_key: roleKey,
+        previous_override: null,
+        current_override: limit,
+        default_limit: 4,
+        effective_limit: limit ?? 4,
+      };
+    },
+  } as unknown as import('../../dispatcher/core/dispatcher.js').KestrelDockDispatcher;
+
+  // Read-only operator must be rejected
+  const [roClientT, roServerT] = InMemoryTransport.createLinkedPair();
+  const roServer = createKestrelDockMcpServer(fakeDispatcher, {
+    readOnly: true,
+    auditContext: { initiator: 'remote_mcp', initiatorId: 'op-1', tenantId: null, platformOperator: true },
+  });
+  const roClient = new Client({ name: 'p58-ro-test', version: '1.0.0' }, { capabilities: {} });
+  await roServer.connect(roServerT);
+  await roClient.connect(roClientT);
+  try {
+    const roRes = await roClient.callTool({ name: 'set_role_concurrency', arguments: { role_key: 'general/researcher', limit: 2 } });
+    assert.equal(roRes.isError, true);
+    assert.equal((parseToolJson(roRes)['error'] as { code?: string })?.code, 'authenticated_operator_required');
+  } finally {
+    await roClient.close();
+    await roServer.close();
+  }
+
+  // Trusted read-write remote operator succeeds and records audit event
+  const [rwClientT, rwServerT] = InMemoryTransport.createLinkedPair();
+  const rwServer = createKestrelDockMcpServer(fakeDispatcher, {
+    readOnly: false,
+    auditContext: { initiator: 'remote_mcp', initiatorId: 'op-1', tenantId: null, platformOperator: true },
+  });
+  const rwClient = new Client({ name: 'p58-rw-test', version: '1.0.0' }, { capabilities: {} });
+  await rwServer.connect(rwServerT);
+  await rwClient.connect(rwClientT);
+  try {
+    const okRes = await rwClient.callTool({ name: 'set_role_concurrency', arguments: { role_key: 'general/researcher', limit: 3 } });
+    assert.notEqual(okRes.isError, true);
+    const parsed = parseToolJson(okRes);
+    assert.equal(parsed['ok'], true);
+    assert.equal(parsed['effective_limit'], 3);
+    assert.deepEqual(calls, [{ roleKey: 'general/researcher', limit: 3 }]);
+    assert.equal(auditEvents.length, 1);
+
+    const badLimitRes = await rwClient.callTool({ name: 'set_role_concurrency', arguments: { role_key: 'general/researcher', limit: 99 } });
+    assert.equal(badLimitRes.isError, true);
+    assert.equal((parseToolJson(badLimitRes)['error'] as { code?: string })?.code, 'invalid_request');
+  } finally {
+    await rwClient.close();
+    await rwServer.close();
+  }
+});
