@@ -19,6 +19,7 @@ const EXPECTED_WORKFLOW_IDS = [
   'ops.node-remediate',
   'ops.release-rollout-supervisor',
   'ops.system-hygiene',
+  'ops.host-change',
 ] as const;
 
 const EXPECTED_SCHEDULES: ReadonlyArray<{
@@ -210,7 +211,7 @@ test('broken definitions fail loudly with validation codes instead of being sile
   assert.equal(harness.dispatcher.getWorkflowVersion('ops.broken-template', '1.0.0'), null);
 });
 
-test('canonical definitions source has exactly the 5 expected ids in order', () => {
+test('canonical definitions source has exactly the 6 expected ids in order', () => {
   assert.deepEqual(
     OPS_WORKFLOW_DEFINITIONS.map((d) => d.workflowId),
     [...EXPECTED_WORKFLOW_IDS],

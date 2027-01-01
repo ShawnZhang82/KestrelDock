@@ -861,6 +861,7 @@ test('W1 is the only workflow with an agent node; W1/W2/W5 tolerate extra input 
     'ops.node-remediate': 0,
     'ops.release-rollout-supervisor': 0,
     'ops.system-hygiene': 0,
+    'ops.host-change': 0,
   });
   assert.ok(
     OPS_WORKFLOW_DEFINITIONS.every((def) => !def.nodes.some((node) => node.kind === 'subworkflow')),

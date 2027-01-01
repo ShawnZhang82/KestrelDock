@@ -14,6 +14,7 @@ const OPS_WORKFLOW_IDS = [
   'ops.node-remediate',
   'ops.release-rollout-supervisor',
   'ops.system-hygiene',
+  'ops.host-change',
 ];
 
 function setup() {
