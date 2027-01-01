@@ -19,7 +19,9 @@ KestrelDock 将运行状态、角色包、MCP Server 定义、Worker、节点和
 | ~/.kestreldock/projects.yaml | 项目注册表。 |
 | ~/.kestreldock/mcp_servers.yaml | MCP Server 池配置。 |
 | ~/.kestreldock/workers.yaml | 外部 CLI Worker 配置。 |
-| ~/.kestreldock/nodes.yaml | 联邦节点注册表。 |
+| ~/.kestreldock/nodes.yaml | 联邦节点注册表（含 `allow_remote_shell` 远程 Shell 开关与 `ops_ssh` Hub 专用运维 SSH 白名单配置）。 |
+| ~/.kestreldock/secrets/kdk-hub-ops_ed25519 | Hub 专用运维 SSH 私钥（`0600` 权限，配套 `known_hosts` 主机指纹锁，绝不暴露给云端 AI）。 |
+| ~/.kestreldock/secrets/tailscale-auth-key | 可选：Hub 本地预存的可复用 Tailscale Auth Key（`0600` 权限），供 `bootstrap_vps_node` 全自动拉新 VPS 入网。 |
 | ~/.kestreldock/gateway.yaml | 网关身份与凭据状态。 |
 | ~/.kestreldock/ops-hub.yaml | 非 Hub 节点连接运维 Hub 的配置（URL 等；Hub Token 单独存于 `~/.kestreldock/secrets/hub-token`，`0600` 权限，绝不内联在 YAML 里）。未配置时 `ops_*` 工具走本机直连视图。 |
 | ~/.kestreldock/ops-autonomy.yaml | 运维自治策略配置（各动作 `auto` 白名单、冷却时间、每日上限、阈值与并发上限）；非法配置 fail-closed。默认只有临时目录清理与留存隔离应用允许 `auto`，重启/升级/Hub 操作有强制审批下限。 |
@@ -114,6 +116,8 @@ HTTP 仅允许 loopback 或 Tailscale CGNAT（`100.64.0.0/10`）地址。其他 
 | KESTRELDOCK_GATEWAY_TOKEN | 在运行时提供或覆盖网关主凭据。 |
 | KESTRELDOCK_NODE_ID | 覆盖本地节点身份。 |
 | KESTRELDOCK_ALLOWED_WORKSPACES | 定义本地任务执行可访问的工作区根目录。 |
+| KESTRELDOCK_TAILSCALE_AUTH_KEY | 可选：Hub 端为 `bootstrap_vps_node` 提供的 Tailscale Auth Key（未设时回退读取 `~/.kestreldock/secrets/tailscale-auth-key`）。 |
+| KDK_OPS_SSH_PUBKEY / KDK_OPS_SSH_HUB_IP | 新节点安装 `install-service.sh` 时自动写入 Hub 运维公钥及 IP 白名单（`restrict,from="<ip>"`）。 |
 
 ### 诊断
 

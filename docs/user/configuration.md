@@ -19,7 +19,9 @@ The default KestrelDock home is under the current user's home directory:
 | ~/.kestreldock/projects.yaml | Project registry. |
 | ~/.kestreldock/mcp_servers.yaml | MCP server pool configuration. |
 | ~/.kestreldock/workers.yaml | External CLI worker configuration. |
-| ~/.kestreldock/nodes.yaml | Federated node registry. |
+| ~/.kestreldock/nodes.yaml | Federated node registry (including per-node `allow_remote_shell` and Hub-owned `ops_ssh` allowlist config). |
+| ~/.kestreldock/secrets/kdk-hub-ops_ed25519 | Hub-dedicated ops SSH private key (`0600`, paired with pinned `known_hosts`; never exposed to cloud AI). |
+| ~/.kestreldock/secrets/tailscale-auth-key | Optional Hub-stored reusable Tailscale auth key (`0600`) for unattended `bootstrap_vps_node` tailnet join. |
 | ~/.kestreldock/gateway.yaml | Gateway identity and credential state. |
 | ~/.kestreldock/ops-hub.yaml | Connection config (URL, etc.) for non-Hub nodes talking to the Ops Hub. The Hub token lives separately in `~/.kestreldock/secrets/hub-token` (`0600`), never inline in YAML. Without this file, ops tools use the local-direct view. |
 | ~/.kestreldock/ops-autonomy.yaml | Fleet-ops autonomy policy (`auto` allowlist per action, cooldowns, daily caps, thresholds, concurrency caps); invalid config fails closed. By default only temp cleanup and retention quarantine apply are `auto`; restart/rollout/Hub actions have hard approval floors. |
@@ -114,6 +116,8 @@ When `KESTRELDOCK_RELEASE_DOWNLOAD_BASE_URL` is absent, existing GitHub download
 | KESTRELDOCK_GATEWAY_TOKEN | Supply or override the gateway master credential at runtime. |
 | KESTRELDOCK_NODE_ID | Override the local node identity. |
 | KESTRELDOCK_ALLOWED_WORKSPACES | Define the workspace roots that local task execution may access. |
+| KESTRELDOCK_TAILSCALE_AUTH_KEY | Optional Hub-side Tailscale auth key used by `bootstrap_vps_node` (falls back to `~/.kestreldock/secrets/tailscale-auth-key`). |
+| KDK_OPS_SSH_PUBKEY / KDK_OPS_SSH_HUB_IP | Auto-authorize Hub ops SSH public key with `restrict,from="<ip>"` during `install-service.sh install`. |
 
 ### Diagnostics
 

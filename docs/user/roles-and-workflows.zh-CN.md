@@ -55,7 +55,7 @@ kdk doctor
 日常对话面向两类「助手层」Agent（`chat_exposure: 'assistant'`），底层 Role 蓝图与内建子 Agent（`chat_exposure: 'subagent'`）不会出现在日常对话下拉框中：
 
 - **通用助手（`general-assistant`）**：默认日常助手，负责日常问答、联网搜索（需配置 MCP 搜索服务）、Office 文档读写和常规子代理委派。
-- **运维管家（`ops-assistant`，KDK 网络运维管家）**：专属领域日常助手，绑定 `ops/operator` 角色，拥有 6 个只读 `ops_*` 运维工具、`ops_assistant` 专属记忆命名空间和 5 个已发布运维工作流白名单（`ops.fleet-patrol`、`ops.hub-guardian`、`ops.node-remediate`、`ops.release-rollout-supervisor`、`ops.system-hygiene`），`delegation_enabled: false`（作为叶子专家不再向下裂变）。你可以在下拉框直接选它对话，也可以在通用助手里直接提问。
+- **运维管家（`ops-assistant`，KDK 网络运维管家）**：专属领域日常助手，绑定 `ops/operator` 角色，拥有 6 个只读 `ops_*` 运维工具、`ops_assistant` 专属记忆命名空间和 6 个已发布运维工作流白名单（`ops.fleet-patrol`、`ops.hub-guardian`、`ops.node-remediate`、`ops.release-rollout-supervisor`、`ops.system-hygiene`，以及 100% 零模型、人工审批门禁的宿主机配置变更工作流 `ops.host-change`），`delegation_enabled: false`（作为叶子专家不再向下裂变；后台定时巡检仍严格保持 `permission_tier: read`）。你可以在下拉框直接选它对话，也可以在通用助手里直接提问，或由云端 AI 通过 MCP `dispatch_task({ agent_id: "ops-assistant", ... })` / `start_workflow_run({ workflow_id: "ops.host-change", ... })` 调度。
 
 **在通用助手里直接问运维问题（同会话专家转交）**：
 1. 通用助手识别到 KDK 节点状态、版本一致性、Hub 健康/升级缓存、运维事件或 `ops.*` 工作流请求时，调用专用协作工具 `consult_ops_assistant`（仅挂载在通用助手上，目标写死 `ops-assistant`，每轮最多 3 次）。通用助手自身**不挂载** `ops_*` 运维工具。
