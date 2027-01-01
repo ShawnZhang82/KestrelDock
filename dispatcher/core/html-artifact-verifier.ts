@@ -188,10 +188,22 @@ export async function verifyHtmlArtifactInBrowser(
   let chrome: ChildProcess | null = null;
   let cdp: CdpClient | null = null;
   const expectMotion = options.expectMotion !== false;
-  const overallTimer = setTimeout(() => { killTree(chrome); }, options.timeoutMs ?? 30_000);
+  const overallTimeoutMs = options.timeoutMs ?? 30_000;
+  const overallTimer = setTimeout(() => { killTree(chrome); }, overallTimeoutMs);
   overallTimer.unref?.();
 
   try {
+    const chromeEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      TMPDIR: chromeTmpBase,
+      TMP: chromeTmpBase,
+      TEMP: chromeTmpBase,
+    };
+    if (process.platform === 'linux') {
+      // Avoid Chrome --headless=new stalling on missing/invalid D-Bus session addresses in CI/VPS environments
+      chromeEnv['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=/dev/null';
+      chromeEnv['DBUS_SYSTEM_BUS_ADDRESS'] = 'unix:path=/dev/null';
+    }
     chrome = spawn(
       chromePath,
       [
@@ -202,8 +214,15 @@ export async function verifyHtmlArtifactInBrowser(
         '--no-default-browser-check',
         '--disable-background-networking',
         '--disable-extensions',
+        '--disable-sync',
+        '--disable-component-update',
+        '--disable-default-apps',
+        '--disable-crash-reporter',
+        '--password-store=basic',
+        '--use-mock-keychain',
         '--mute-audio',
         `--user-data-dir=${profileDir}`,
+        '--remote-debugging-address=127.0.0.1',
         '--remote-debugging-port=0',
         '--window-size=1280,800',
         'about:blank',
@@ -211,29 +230,47 @@ export async function verifyHtmlArtifactInBrowser(
       {
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
-        env: {
-          ...process.env,
-          TMPDIR: chromeTmpBase,
-          TMP: chromeTmpBase,
-          TEMP: chromeTmpBase,
-        },
+        env: chromeEnv,
       },
     );
 
+    const startupTimeoutMs = Math.min(20_000, Math.max(8_000, overallTimeoutMs - 5_000));
+    const activePortPath = path.join(profileDir, 'DevToolsActivePort');
     const port = await new Promise<number>((resolve, reject) => {
       let stderr = '';
-      const timer = setTimeout(() => reject(new Error('Chrome DevTools endpoint startup timeout: ' + stderr.slice(-300))), 12_000);
+      let settled = false;
+      const done = (err: Error | null, foundPort?: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        clearInterval(portFilePoll);
+        if (err) reject(err);
+        else resolve(foundPort!);
+      };
+      const timer = setTimeout(
+        () => done(new Error('Chrome DevTools endpoint startup timeout: ' + stderr.slice(-300))),
+        startupTimeoutMs,
+      );
+      const portFilePoll = setInterval(() => {
+        try {
+          if (!fs.existsSync(activePortPath)) return;
+          const firstLine = fs.readFileSync(activePortPath, 'utf8').split(/\r?\n/)[0]?.trim() ?? '';
+          const parsedPort = Number.parseInt(firstLine, 10);
+          if (Number.isSafeInteger(parsedPort) && parsedPort > 0 && parsedPort < 65536) {
+            done(null, parsedPort);
+          }
+        } catch { /* retry until ready */ }
+      }, 150);
+      portFilePoll.unref?.();
       chrome!.stderr?.on('data', (chunk: Buffer) => {
         stderr += chunk.toString('utf8');
-        const m = stderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        const m = stderr.match(/DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//);
         if (m && m[1]) {
-          clearTimeout(timer);
-          resolve(Number.parseInt(m[1], 10));
+          done(null, Number.parseInt(m[1], 10));
         }
       });
       chrome!.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Chrome exited early (code=${code}): ${stderr.slice(-300)}`));
+        done(new Error(`Chrome exited early (code=${code}): ${stderr.slice(-300)}`));
       });
     });
 
