@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { KestrelDockDispatcher } from './dispatcher.js';
 import { LifecycleManager } from './lifecycle-manager.js';
+import { executeNodeOpsShell } from './node-ops-shell.js';
 import type { OpsServiceHost } from './ops-fleet-service.js';
 import {
   checkLatestGitHubRelease,
@@ -552,6 +553,61 @@ export function createOpsServiceHost(dispatcher: KestrelDockDispatcher): OpsServ
     warmReleaseCache: (tag) => warmHubReleaseCache(dispatcher, tag),
     executeReleaseRollout: (params) => executeHubReleaseRollout(dispatcher, params),
     executeHubServiceRestart: (params) => executeDetachedHubServiceRestart(params),
+    executeHostShell: async (args) => {
+      const primary = await executeNodeOpsShell(dispatcher, {
+        targetNode: args.target_node,
+        command: args.command,
+        reason: args.reason,
+        channel: args.channel ?? 'auto',
+        timeoutSeconds: args.timeout_seconds ?? 60,
+        requireReadOnlyCommand: args.mode === 'inspect',
+        auditEventType: args.mode === 'inspect' ? 'ops.host_inspect' : 'ops.host_apply',
+        auditContext: {
+          initiator: 'system',
+          initiatorId: args.approver_id ?? 'ops-assistant',
+        },
+      });
+      let verifyRes: Awaited<ReturnType<typeof executeNodeOpsShell>> | null = null;
+      const verifyCmd = typeof args.verify_command === 'string' ? args.verify_command.trim() : '';
+      if (args.mode === 'apply' && verifyCmd && primary.status === 'succeeded' && primary.exit_code === 0) {
+        verifyRes = await executeNodeOpsShell(dispatcher, {
+          targetNode: args.target_node,
+          command: verifyCmd,
+          reason: `[verify] ${args.reason}`,
+          channel: primary.channel,
+          timeoutSeconds: Math.min(args.timeout_seconds ?? 60, 60),
+          requireReadOnlyCommand: true,
+          auditEventType: 'ops.host_verify',
+          auditContext: {
+            initiator: 'system',
+            initiatorId: args.approver_id ?? 'ops-assistant',
+          },
+        });
+      }
+      const ok = primary.status === 'succeeded' && primary.exit_code === 0;
+      const verified = verifyRes ? (verifyRes.status === 'succeeded' && verifyRes.exit_code === 0) : ok;
+      return {
+        ok,
+        mode: args.mode,
+        target_node: primary.node_id,
+        channel: primary.channel,
+        run_id: primary.run_id,
+        exit_code: primary.exit_code ?? null,
+        stdout: primary.stdout ?? '',
+        stderr: primary.stderr ?? '',
+        timed_out: Boolean(primary.timed_out),
+        verified,
+        approver_id: args.approver_id ?? null,
+        ...(verifyRes
+          ? {
+              verify_exit_code: verifyRes.exit_code ?? null,
+              verify_stdout: verifyRes.stdout ?? '',
+              verify_stderr: verifyRes.stderr ?? '',
+            }
+          : {}),
+        summary_text: primary.summary,
+      };
+    },
     // Liveness probe for the local kdk-serve daemon. The serve port is only
     // configurable via `kdk serve --port` (default 8790), so we honor an
     // explicit KESTRELDOCK_SERVE_PORT override for operators/tests and fall

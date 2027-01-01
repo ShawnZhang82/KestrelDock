@@ -570,6 +570,7 @@ export async function runDeterministicTool(
     case 'ops_suggest_action':
     case 'ops_policy_evaluate':
     case 'ops_remediate':
+    case 'ops_host_shell':
       return runOpsFleetDeterministicTool(toolName, options.toolArgs ?? {}, {
         opsRuntime: options.opsRuntime,
       });

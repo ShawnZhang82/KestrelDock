@@ -95,6 +95,20 @@ export class TaskDispatchPlanner {
       throw new PolicyViolationError('node_disabled', `Compute node '${nodeId}' is disabled.`);
     }
 
+    const requestedInputs =
+      rawRecord['inputs'] && typeof rawRecord['inputs'] === 'object' && !Array.isArray(rawRecord['inputs'])
+        ? (rawRecord['inputs'] as Record<string, unknown>)
+        : undefined;
+    const requestedTool = typeof requestedInputs?.['tool'] === 'string' ? requestedInputs['tool'].trim() : '';
+    if (requestedTool === 'shell_exec' && (node.readonly_only || node.allow_remote_shell === false)) {
+      throw new PolicyViolationError(
+        'remote_shell_disabled',
+        node.readonly_only
+          ? `Compute node '${nodeId}' is configured as readonly_only and cannot execute shell_exec.`
+          : `Compute node '${nodeId}' has allow_remote_shell=false and cannot execute shell_exec.`,
+      );
+    }
+
     const remotePayload: Record<string, unknown> = { ...rawRecord };
     delete remotePayload['target_node'];
     delete remotePayload['project'];

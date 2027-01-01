@@ -691,6 +691,7 @@ export class AgentRegistry {
             'ops.node-remediate',
             'ops.release-rollout-supervisor',
             'ops.system-hygiene',
+            'ops.host-change',
           ],
           mcp_tools: [],
         }),

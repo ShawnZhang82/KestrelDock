@@ -32,12 +32,15 @@ dispatcher/
     │   ├── fleet-bundle-service.ts         # .kdkwf Bundle、舰队就绪矩阵与联邦工具同步
     │   ├── approval-artifact-service.ts    # 审批上下文、交互式 redo、产物血缘与传输授权
     │   └── stage-executors.ts              # single/compete/team/子工作流阶段执行与 Blackboard CAS
-    ├── mcp-server.ts                       # MCP Server 薄门面（<= 200 行）
-    ├── mcp-tool-groups.ts                  # 91 个 MCP 工具的 core/workflow/ops 权威分组
+    ├── mcp-server.ts                       # MCP Server 薄门面（<= 200 行，注入动态 instructions）
+    ├── mcp-tool-groups.ts                  # 93 个 MCP 工具的 core/workflow/ops 权威分组（含 run_node_shell / bootstrap_vps_node）
     ├── mcp/                                # 四域 1:1 对称 MCP 子域
     │   ├── context.ts                      # 纯叶子选项、租户/Trace 守卫、序列化与审计辅助
+    │   ├── instructions.ts                 # 纯叶子动态 MCP initialize.instructions 构建器
     │   ├── definitions/{index,core-tasks,agents-schedules,workflows,ops-telemetry}.ts
     │   └── handlers/{index,core-tasks,agents-schedules,workflows,ops-telemetry}.ts
+    ├── node-ops-shell.ts                   # 零模型节点运维执行底座（agent + ops_ssh 白名单 + sudo -S 密码拦截）
+    ├── node-bootstrap.ts                   # 新裸机 VPS 全自动装机与纳管服务（公钥 + 一次性密码双模式）
     ├── store/                              # SQLite 14 个领域仓储（task / session / team / schedule / workflow / operations / artifact ...）
     ├── group-chat-orchestrator.ts          # 多 Agent 群聊调度、Mid-Flight Steering、预算早停
     ├── group-artifact-flow.ts              # 群聊交付物验收、远端拉回与 v1/v2 快照链

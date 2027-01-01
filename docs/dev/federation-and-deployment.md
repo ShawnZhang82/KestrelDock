@@ -10,7 +10,10 @@
 
 | 源码文件 | 核心职责 |
 | :--- | :--- |
-| `dispatcher/core/node-federation.ts` | 联邦控制面与数据面通信：节点注册、心跳上报、状态同步、远端任务转发与结果回收 |
+| `dispatcher/core/node-federation.ts` | 联邦控制面与数据面通信：节点注册（含 `allow_remote_shell` 与 `ops_ssh` 运维白名单）、心跳上报、状态同步、远端任务转发与结果回收 |
+| `dispatcher/core/node-ops-shell.ts` | **P58**：统一零模型节点运维执行底座（`agent` 联邦通道 + Hub 专用 `ops_ssh` 密钥白名单通道），内置明文 `sudo -S` 密码拦截、只读探查校验与审计事件 |
+| `dispatcher/core/node-bootstrap.ts` | **P58**：新裸机 VPS 全自动装机与纳管服务（`bootstrap_vps_node`），同时支持公钥免密与一次性密码引导、Tailscale 自动入网、KDK 托管服务安装、`ops_ssh` 锁定及可选禁用密码登录 |
+| `dispatcher/core/mcp/instructions.ts` | **P58**：按启用 MCP 工具组、只读模式与 `trust_mode` 动态生成 `initialize.instructions`，指导云端 AI 调度 `run_node_shell`、`bootstrap_vps_node`、`ops-assistant`、`ops.host-change` 与无模型节点降级 |
 | `dispatcher/core/federation-principal.ts` | 联邦节点主体身份校验、Token 鉴权与最小权限主体解析 |
 | `dispatcher/core/federation-capability-envelope.ts` | 跨节点能力信封（Capability Envelope）：约束远端调用允许的角色、工具与作用域边界 |
 | `dispatcher/core/device-identity.ts` | 本机稳定设备指纹与节点身份持久化 |
@@ -100,3 +103,5 @@ sequenceDiagram
 | 升级失败后服务未自动恢复 | `dispatcher/core/agent-deployment-handler.ts`, `release-pointer.ts`, `deployment-drivers.ts` | 检查 Watchdog 是否运行、新版本目录权限以及上一版本指针是否完整 |
 | 内网节点拉取 Hub 缓存包报 `403` / 链接过期 | `dispatcher/core/release-download-grant.ts`, `release-updater.ts` | 检查 `KDK_RELEASE_HUB_URL`、Hub 与节点系统时钟同步及 Grant TTL |
 | `push-release.mjs --online` 跳过全部节点 | `scripts/deploy/push-release.mjs`, `verify-artifact.mjs` | 检查产物文件名与 manifest 是否符合 `universal` (`platform: "any"`) 校验规则 |
+| 远程节点修改系统配置报 `Permission denied` 或 `ops_ssh_not_configured` | `dispatcher/core/node-ops-shell.ts`, `scripts/linux/setup-ops-ssh.sh` | 确认节点在 `nodes.yaml` 启用了 `ops_ssh`（或使用 `setup-ops-ssh.sh enroll-hub` 自动纳管并锁定 `known_hosts`），严禁通过 `sudo -S` 传明文密码 |
+| 无模型节点（`backends_ok=false`）执行运维任务报模型不可用 | `dispatcher/core/mcp/instructions.ts`, `dispatcher/config/ops-workflows-definitions.ts` | 勿将 LLM 角色路由到无模型节点；改用零模型 `run_node_shell`、`general/tool_runner` 或内置零模型工作流 `ops.host-change` |

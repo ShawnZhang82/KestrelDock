@@ -22,6 +22,7 @@ import { planSandboxQuarantineCleanup } from './runtime-hygiene.js';
 import {
   OPS_ACTION_KINDS,
   type OpsActionKind,
+  type OpsHostShellRequest,
   type OpsPolicyPreview,
   type OpsPreflightResult,
   type OpsToolRuntime,
@@ -543,6 +544,46 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
     fs.writeFileSync(tmpPath, body, { mode: 0o600 });
     fs.renameSync(tmpPath, filePath);
     fs.chmodSync(filePath, 0o600);
+  }
+
+  public async executeHostShell(args: OpsHostShellRequest): Promise<Record<string, unknown>> {
+    const host = this.localHost();
+    if (!host.executeHostShell) {
+      throw new PolicyViolationError(
+        'ops_host_shell_unavailable',
+        'Host shell execution seam is unavailable on this node',
+      );
+    }
+    let approverId: string | null = null;
+    if (args.mode === 'apply') {
+      const workflowRunId = this.context.parentRunId;
+      const approvalNodeId = args.approval_node_id;
+      if (!workflowRunId || !approvalNodeId) {
+        throw new PolicyViolationError(
+          'ops_approval_required',
+          'ops_host_shell(mode="apply") requires an approved workflow stage (approval_node_id + parent workflow run)',
+        );
+      }
+      const stage = resolveApprovalStageState(host, workflowRunId, approvalNodeId);
+      if (!stage || stage.status !== 'succeeded' || stage.approvalStatus !== 'approved') {
+        throw new PolicyViolationError(
+          'ops_approval_required',
+          `approval stage '${approvalNodeId}' is not approved in workflow run '${workflowRunId}'`,
+        );
+      }
+      const reviewInputs = stage.reviewInputs ?? null;
+      if (reviewInputs?.['target_node'] !== args.target_node || reviewInputs?.['apply_command'] !== args.command) {
+        throw new PolicyViolationError(
+          'ops_approval_scope_mismatch',
+          `ops_host_shell apply target/command does not match approved review inputs of stage '${approvalNodeId}'`,
+        );
+      }
+      approverId = stage.approverId ?? 'operator';
+    }
+    return host.executeHostShell({
+      ...args,
+      approver_id: approverId,
+    });
   }
 
   // ---- Remediation ----

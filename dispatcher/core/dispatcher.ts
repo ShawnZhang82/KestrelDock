@@ -2637,6 +2637,8 @@ export class KestrelDockDispatcher {
       url: string;
       enabled: boolean;
       readonly_only: boolean;
+      allow_remote_shell: boolean;
+      ops_ssh_enabled: boolean;
       trust_zone: string;
       priority: number;
       tags: string[];
@@ -2671,6 +2673,8 @@ export class KestrelDockDispatcher {
           url: p.node.url,
           enabled: p.node.enabled,
           readonly_only: p.node.readonly_only,
+          allow_remote_shell: !p.node.readonly_only && p.node.allow_remote_shell !== false,
+          ops_ssh_enabled: !p.node.readonly_only && p.node.allow_remote_shell !== false && Boolean(p.node.ops_ssh?.enabled),
           trust_zone: p.node.trust_zone,
           priority: p.node.priority,
           tags: p.node.tags,

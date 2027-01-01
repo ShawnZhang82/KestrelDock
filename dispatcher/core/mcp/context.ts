@@ -45,6 +45,7 @@ export function getMcpTenantFilter(context: Partial<TaskAuditContext> | undefine
 // Global Operations administration remains platform-only. Owner-backed resource reads
 // (Incidents, Proposals and Runbook executions) use the authenticated Tenant filter below.
 export const PLATFORM_OPERATIONS_ONLY_TOOLS = new Set([
+  'bootstrap_vps_node',
   'storage_growth', 'retention_status', 'retention_plan',
   'retention_get_policy', 'retention_set_policy', 'retention_clear_policy',
   'list_federated_metric_samples', 'get_metric_definitions', 'list_metric_samples',
@@ -148,25 +149,44 @@ export function compactTaskView(view: Record<string, unknown>): Record<string, u
 /** Compact list_nodes serializer for default (verbose=false) MCP responses. */
 export function compactListNodesResult(res: Record<string, unknown>): Record<string, unknown> {
   const nodes = Array.isArray(res['nodes']) ? res['nodes'] : [];
+  const localObj =
+    res['local'] && typeof res['local'] === 'object' ? (res['local'] as Record<string, unknown>) : undefined;
+  const localNodeId = res['local_node_id'] ?? localObj?.['node_id'];
   return {
-    ...(res['local_node_id'] !== undefined ? { local_node_id: res['local_node_id'] } : {}),
+    ...(localNodeId !== undefined ? { local_node_id: localNodeId } : {}),
     ...(res['checked_at'] !== undefined ? { checked_at: res['checked_at'] } : {}),
     nodes: nodes.map((item) => {
       if (!item || typeof item !== 'object') return item;
       const node = item as Record<string, unknown>;
-      const enabledRoles = Array.isArray(node['enabled_roles']) ? node['enabled_roles'] : undefined;
+      const info =
+        node['info'] && typeof node['info'] === 'object' ? (node['info'] as Record<string, unknown>) : undefined;
+      const rawRoles = Array.isArray(node['enabled_roles'])
+        ? node['enabled_roles']
+        : Array.isArray(info?.['enabled_roles'])
+          ? (info['enabled_roles'] as unknown[])
+          : undefined;
+      const version = node['version'] ?? info?.['version'];
+      const pressureLevel = node['pressure_level'] ?? info?.['pressure_level'];
+      const backendsOk = node['backends_ok'] ?? info?.['backends_ok'];
+      const device = node['device'] ?? info?.['device'];
+      const workerSlots = node['worker_slots'] ?? (info?.['worker_health'] && typeof info['worker_health'] === 'object'
+        ? (info['worker_health'] as Record<string, unknown>)['worker_slots']
+        : undefined);
       return {
         id: node['id'],
         ...(node['name'] !== undefined ? { name: node['name'] } : {}),
         ...(node['local'] !== undefined ? { local: node['local'] } : {}),
         online: node['online'],
+        ...(node['readonly_only'] !== undefined ? { readonly_only: node['readonly_only'] } : {}),
+        ...(node['allow_remote_shell'] !== undefined ? { allow_remote_shell: node['allow_remote_shell'] } : {}),
+        ...(node['ops_ssh_enabled'] !== undefined ? { ops_ssh_enabled: node['ops_ssh_enabled'] } : {}),
         ...(node['latency_ms'] !== undefined ? { latency_ms: node['latency_ms'] } : {}),
-        ...(node['version'] !== undefined ? { version: node['version'] } : {}),
-        ...(node['pressure_level'] !== undefined ? { pressure_level: node['pressure_level'] } : {}),
-        ...(node['backends_ok'] !== undefined ? { backends_ok: node['backends_ok'] } : {}),
-        ...(node['device'] !== undefined ? { device: node['device'] } : {}),
-        ...(node['worker_slots'] !== undefined ? { worker_slots: node['worker_slots'] } : {}),
-        ...(enabledRoles ? { enabled_roles_count: enabledRoles.length, enabled_roles: enabledRoles } : {}),
+        ...(version !== undefined ? { version } : {}),
+        ...(pressureLevel !== undefined ? { pressure_level: pressureLevel } : {}),
+        ...(backendsOk !== undefined ? { backends_ok: backendsOk } : {}),
+        ...(device !== undefined ? { device } : {}),
+        ...(workerSlots !== undefined ? { worker_slots: workerSlots } : {}),
+        ...(rawRoles ? { enabled_roles_count: rawRoles.length, enabled_roles: rawRoles } : {}),
         ...(node['error'] != null ? { error: node['error'] } : {}),
       };
     }),

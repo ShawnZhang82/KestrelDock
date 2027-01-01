@@ -110,6 +110,77 @@ bash scripts/linux/install-service.sh uninstall
 
 远程任务会以联邦 Run ID 表示，格式为 node:<node-id>::<remote-run-id>。Dispatcher 使用该标识将任务状态、等待、工件、取消和事件读取操作路由到正确节点。
 
+## 6.5 云端 AI 远程运维、专用 `ops_ssh` 白名单与无模型节点降级
+
+Hub MCP 网关在初始化阶段会自动下发动态 `instructions`（按启用的 `core` / `workflow` / `ops` 工具组与只读模式自适应），指导云端 AI（Claude Web / ChatGPT / Gemini / Cursor / Codex 等）正确调度多节点与运维管家（`ops-assistant`）：
+
+1. **快捷零模型 Shell 工具 `run_node_shell`**：
+   - 支持参数：`target_node`（明确节点 ID 或 `"local"`，拒绝 `"auto"`）、`command`、`reason`（强制写入审计日志）、`channel`（`"agent"` / `"ssh"` / `"auto"`）。
+   - `channel: "agent"`（默认）：走目标节点的零模型 `general/tool_runner`（`shell_exec`），**即使目标节点没有任何 LLM 后端（`backends_ok=false`）也可正常执行**。
+   - `channel: "ssh"`：走 Hub 本地隔离的专用 SSH 密钥白名单（`ops_ssh`），用于修改 `/etc/*`、重启第三方系统服务（如 `hysteria-server` / `nginx`）等高权限运维场景；私钥永不出 Hub，且硬拦截 `sudo -S` / 管道传明文密码。
+   - 可在 `nodes.yaml` 中对任意节点设置 `allow_remote_shell: false`（或 `readonly_only: true`）关闭远程 Shell，`list_nodes` 会实时透出 `allow_remote_shell`、`ops_ssh_enabled` 与 `backends_ok`。
+2. **运维管家（`ops-assistant`）与零模型审批工作流 `ops.host-change`**：
+   - 云端 AI 或 Web Dashboard 用户可调度 `ops-assistant` 或直接调用 `start_workflow_run(workflow_id="ops.host-change", inputs={ target_node, channel, reason, inspect_command, apply_command, verify_command, rollback_command })`。
+   - `ops.host-change` 100% 零模型执行（所有阶段锁定 `localOnly: true` + `ops_host_shell`）：先只读探查现状 → 暂停在 `awaiting_approval` 人工审批门禁（校验审批快照与命令范围一致）→ 批准后执行变更并运行只读健康校验 → 归档报告。
+   - 后台定时巡检角色 `ops/operator` 仍保持 `permission_tier: read`，不扩大无人值守风险面。
+3. **无模型节点（`backends_ok=false`）降级规则**：
+   - 切勿把依赖推理模型的角色/Agent（如 `ops-assistant`、`coding/reviewer`、`general/researcher`）绑定到 `backends_ok=false` 的节点；应保持推理在云端 AI 或 `backends_ok=true` 的节点，仅把零模型操作（`run_node_shell`、`general/tool_runner`、`ops.host-change`）派发到无模型目标节点。
+
+### 配置节点专用 `ops_ssh` 白名单（与 `kdk_agent` 托管升级互不冲突）
+
+`ops_ssh` 独立于 `deployment_transport: kdk_agent`，配置在 Hub 的 `~/.kestreldock/nodes.yaml` 中：
+
+```yaml
+nodes:
+  tokyo-vps:
+    ...
+    allow_remote_shell: true
+    ops_ssh:
+      enabled: true
+      host: 100.93.230.97
+      port: 22
+      username: ubuntu
+      identity_file: ~/.kestreldock/secrets/kdk-hub-ops_ed25519
+      known_hosts_file: ~/.kestreldock/secrets/known_hosts
+```
+
+#### 方式 A：已有初始 SSH 时，在 Hub 一条命令自动纳管
+```bash
+# Hub 自动生成专用 ed25519 密钥、写入节点 authorized_keys（带 restrict,from="<Hub IP>" 白名单）、
+# 采集并校验 known_hosts、写入 nodes.yaml 并完成登录验证
+bash scripts/linux/setup-ops-ssh.sh enroll-hub \
+  --node-id tokyo-vps --host 100.93.230.97 --user ubuntu \
+  --hub-ip 100.104.252.87 --bootstrap-ssh 100.93.230.97
+```
+
+#### 方式 B：新节点接入时免人工配置（装机即自动授权）
+1. 在 Hub 查看一次公共运维公钥（不含任何私钥）：
+   ```bash
+   bash scripts/linux/setup-ops-ssh.sh init-hub
+   ```
+2. 新节点运行托管安装脚本时传入 `--ops-ssh-pubkey` 与 `--ops-ssh-hub-ip`（也支持环境变量 `KDK_OPS_SSH_PUBKEY` / `KDK_OPS_SSH_HUB_IP`，可直接放进 cloud-init / VPS 装机模板）：
+   ```bash
+   bash scripts/linux/install-service.sh install \
+     --node-id new-vps \
+     --ops-ssh-pubkey "ssh-ed25519 AAAA... kdk-hub-ops" \
+     --ops-ssh-hub-ip 100.104.252.87
+   ```
+3. 节点注册进 Hub 后，在 Hub 执行一次无 bootstrap SSH 的登记即可自动锁定主机指纹并启用 `ops_ssh`：
+   ```bash
+   bash scripts/linux/setup-ops-ssh.sh enroll-hub --node-id new-vps --host <新节点Tailscale IP> --user ubuntu
+   ```
+
+#### 方式 C：全网 Tailscale SSH + ACL（零密钥分发）
+若所有节点均在同一 Tailscale 网络下，也可以在 Tailscale 管理台 ACL 中配置仅允许 `tag:kdk-hub` SSH 访问 `tag:kdk-vps`（新节点只需 `tailscale up --ssh --advertise-tags=tag:kdk-vps`），无需手动分发或轮换任何 SSH 公钥。
+
+#### 方式 D：云端 AI 全自动新机装机（`bootstrap_vps_node`，同时支持公钥与一次性密码）
+如果你习惯直接把新买裸机 VPS 的 IP 与登录凭据发给云端 AI，让云端 AI 一条龙装完 **Tailscale + KDK + `ops_ssh` 白名单 + 注册进 Hub**，现已原生支持 MCP 工具 `bootstrap_vps_node`（底层脚本 `scripts/linux/bootstrap-new-node.sh`）：
+
+- **公钥模式（`auth_mode: "key"`，最推荐）**：提前把 Hub 公钥（`~/.kestreldock/secrets/kdk-hub-ops_ed25519.pub`）存入云厂商面板默认 SSH Key，以后开新机只需把 `IP + node_id` 发给云端 AI，全程零密码外泄；
+- **一次性密码模式（`auth_mode: "password"`）**：把初始密码交由 Hub 内存环境变量一次性登录，**绝不写入命令行参数、审计日志与 SQLite**；首次登录立刻写入 Hub `ops_ssh` 公钥，后续全程改用密钥并丢弃密码；传入 `disable_password_auth: true` 可在验证 Hub 密钥登录成功后自动关闭 `sshd` 密码登录，使对话中的初始密码即刻作废；
+- **Tailscale 自动入网**：可在 Hub 预先保存一个可复用的 Tailscale Auth Key 到 `~/.kestreldock/secrets/tailscale-auth-key`（权限 `0600`）或环境变量 `KESTRELDOCK_TAILSCALE_AUTH_KEY`，装机时自动完成 `tailscale up`，无需每次传给云端 AI；
+- **预演模式**：传入 `dry_run: true` 可先预览完整 7 步装机计划而不改动任何主机。
+
 ## 7. 认证与网络安全
 
 - 交互式客户端优先使用带 PKCE 的 OAuth 2.1；支持时，长期集成可以使用已注册客户端凭据。

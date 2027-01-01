@@ -7,7 +7,7 @@ export type McpToolGroupCatalog = Readonly<Record<McpToolGroup, readonly string[
 
 export const MCP_TOOL_GROUPS: McpToolGroupCatalog = Object.freeze({
   core: Object.freeze([
-    'list_roles', 'list_nodes', 'manage_project', 'dispatch_task', 'dispatch_batch',
+    'list_roles', 'list_nodes', 'manage_project', 'run_node_shell', 'bootstrap_vps_node', 'dispatch_task', 'dispatch_batch',
     'wait_for_tasks', 'get_task', 'get_task_events', 'list_tasks', 'cancel_task',
     'get_artifact', 'create_artifact_download_link', 'get_node_capability_snapshot', 'list_agent_directory', 'match_node_capability_candidates',
     'list_federated_node_capability_snapshots',

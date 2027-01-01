@@ -1,6 +1,8 @@
 import { createArtifactDownloadToken } from '../../artifact-download-token.js';
 import type { KestrelDockDispatcher } from '../../dispatcher.js';
+import { bootstrapVpsNode, type VpsBootstrapAuthMode } from '../../node-bootstrap.js';
 import { parseFederatedRunId } from '../../node-federation.js';
+import { executeNodeOpsShell, type NodeOpsShellChannel } from '../../node-ops-shell.js';
 import { PolicyViolationError } from '../../policy.js';
 import { splitRoleDefinition } from '../../role-layers.js';
 import { RunAssetRegistry } from '../../run-asset-registry.js';
@@ -193,6 +195,54 @@ export async function handleCoreTaskTool(
         default:
           return errorResult('invalid_request', `Unknown manage_project action: '${action}'`);
       }
+    }
+
+    case 'run_node_shell': {
+      const rawChannel = typeof args['channel'] === 'string' ? args['channel'].trim() : 'agent';
+      if (rawChannel !== 'agent' && rawChannel !== 'ssh' && rawChannel !== 'auto') {
+        return errorResult('invalid_request', `Invalid channel '${rawChannel}': expected "agent", "ssh", or "auto"`);
+      }
+      const res = await executeNodeOpsShell(dispatcher, {
+        targetNode: typeof args['target_node'] === 'string' ? args['target_node'] : '',
+        command: typeof args['command'] === 'string' ? args['command'] : '',
+        reason: typeof args['reason'] === 'string' ? args['reason'] : '',
+        channel: rawChannel as NodeOpsShellChannel,
+        timeoutSeconds: typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : undefined,
+        waitSeconds: typeof args['wait_seconds'] === 'number' ? args['wait_seconds'] : undefined,
+        subdir: typeof args['subdir'] === 'string' ? args['subdir'] : undefined,
+        stdin: typeof args['stdin'] === 'string' ? args['stdin'] : undefined,
+        readOnly: options.readOnly,
+        allowedWorkspaces: options.allowedWorkspaces,
+        auditContext: options.auditContext ?? { initiator: 'mcp_client' },
+        inheritedCapabilityRequirements: options.inheritedCapabilityRequirements,
+      });
+      return jsonText(res);
+    }
+
+    case 'bootstrap_vps_node': {
+      const authMode = args['auth_mode'];
+      if (authMode !== 'key' && authMode !== 'password') {
+        return errorResult('invalid_request', 'auth_mode must be "key" or "password"');
+      }
+      const res = await bootstrapVpsNode(dispatcher, {
+        nodeId: typeof args['node_id'] === 'string' ? args['node_id'] : '',
+        host: typeof args['host'] === 'string' ? args['host'] : '',
+        port: typeof args['port'] === 'number' ? args['port'] : undefined,
+        username: typeof args['username'] === 'string' ? args['username'] : undefined,
+        authMode: authMode as VpsBootstrapAuthMode,
+        password: typeof args['password'] === 'string' ? args['password'] : undefined,
+        identityFile: typeof args['identity_file'] === 'string' ? args['identity_file'] : undefined,
+        tailscaleAuthKey: typeof args['tailscale_auth_key'] === 'string' ? args['tailscale_auth_key'] : undefined,
+        hubTailscaleIp: typeof args['hub_tailscale_ip'] === 'string' ? args['hub_tailscale_ip'] : undefined,
+        allowWorkspace: typeof args['allow_workspace'] === 'string' ? args['allow_workspace'] : undefined,
+        tags: Array.isArray(args['tags']) ? args['tags'].filter((t): t is string => typeof t === 'string') : undefined,
+        disablePasswordAuth: args['disable_password_auth'] === true,
+        dryRun: args['dry_run'] === true,
+        reason: typeof args['reason'] === 'string' ? args['reason'] : '',
+        readOnly: options.readOnly,
+        auditContext: options.auditContext ?? { initiator: 'mcp_client' },
+      });
+      return jsonText(res);
     }
 
     case 'dispatch_task': {

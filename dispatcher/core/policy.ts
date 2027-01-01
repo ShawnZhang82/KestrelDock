@@ -55,6 +55,8 @@ export const DETERMINISTIC_TOOL_PERMISSIONS: Readonly<Record<string, PermissionT
   // Mutating remediation; still requires policy auto or persisted workflow
   // approval proof verified inside opsRuntime before anything executes.
   ops_remediate: 'execute',
+  // Zero-model host inspect/apply tool for ops.host-change (apply requires persisted approval).
+  ops_host_shell: 'execute',
 };
 
 export function assertToolPermission(
@@ -217,6 +219,7 @@ export const MUTATING_DETERMINISTIC_TOOLS = new Set([
   'ops_node_migrate_layout',
   'ops_deploy_release',
   'ops_remediate',
+  'ops_host_shell',
 ]);
 
 export class PolicyViolationError extends Error {

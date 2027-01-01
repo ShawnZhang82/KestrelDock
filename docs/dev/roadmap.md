@@ -505,7 +505,9 @@ For each completed item, record:
 - **P58.2 交付物一等公民体验（进行中 — P58.2a 已完成）**：
   - *P58.2a（已完成，2027-01-01）*：统一 `web/src/lib/artifact-preview.ts` 文件预览分类器，消息附件卡新增「抽屉预览 / 查看 Diff / 查看源码」按钮（不离开当前会话即可审阅代码、Markdown、JSON、Diff、图片与视频，HTML 同时保留浏览器打开与抽屉源码预览），`ArtifactPreviewDrawer` 扩展支持 `.tsx/.jsx/.css/.sql/.toml/.html/.svg` 等格式并增强键盘可滚动无障碍支持。
   - *P58.2b（待推进）*：工作区代码修改任务一键回滚到执行前快照。
-- **P58.3 轻量级 IM / 移动端审批与通知通道**：接入 Telegram / 飞书 / 企微等 Webhook/Bot 通知及移动端友好极简审批页，实现节点掉线、长任务完成与审批门禁的离屏触达。
+- **P58.3 轻量级 IM / 移动端审批与通知通道（及云端 MCP 远程运维闭环）**：
+  - *P58.3a（已完成，2027-01-01）*：落地 MCP 动态 `initialize.instructions`（覆盖 `core`/`workflow`/`ops` 与无模型节点 `backends_ok=false` 降级规则）、`run_node_shell` 零模型工具、Hub 专用 `ops_ssh` 密钥白名单底座（含明文 `sudo -S` 密码硬拦截与节点级 `allow_remote_shell` 开关）、内置 100% 零模型审批工作流 `ops.host-change`（接入 `ops-assistant` 白名单，定时巡检维持只读）、`bootstrap_vps_node` + `scripts/linux/bootstrap-new-node.sh`（支持公钥与一次性密码双模式零到一装机 Tailscale + KDK + 纳管 + 可选禁用密码登录）以及 `scripts/linux/setup-ops-ssh.sh` / `install-service.sh --ops-ssh-pubkey`。
+  - *P58.3b（待推进）*：接入 Telegram / 飞书 / 企微等 Webhook/Bot 通知及移动端友好极简审批页，实现节点掉线、长任务完成与审批门禁的离屏触达。
 - **P58.4 新手前 5 分钟 3 概念收敛与 3 个王牌场景（进行中 — P58.4a 已完成）**：
   - *P58.4a（已完成，2027-01-01）*：新增 `web/src/lib/starter-prompts.ts`，在空会话欢迎卡片中按当前对象（通用助手 / 运维管家 / 自定义 Agent / 群聊）提供 3 条中英文定制开场提示词，点击仅填入输入框并聚焦、绝不自动发送，零打扰活跃会话。
   - *P58.4b（待推进）*：简洁模式下外显概念收敛与 3 大高频闭环模板打磨。

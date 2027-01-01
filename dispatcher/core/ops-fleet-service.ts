@@ -69,6 +69,9 @@ export interface OpsServiceHost {
   executeHubServiceRestart(params: {
     service: 'kdk-serve.service' | 'kdk-web.service';
   }): Promise<{ result: Record<string, unknown>; verification: Record<string, unknown>; verified: boolean }>;
+  executeHostShell?(
+    args: import('./ops-types.js').OpsHostShellRequest & { approver_id?: string | null },
+  ): Promise<Record<string, unknown>>;
   setRoleConcurrencyLimit(params: Record<string, unknown>): Promise<{
     result: Record<string, unknown>;
     verification: Record<string, unknown>;

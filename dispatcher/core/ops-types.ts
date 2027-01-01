@@ -43,6 +43,17 @@ export interface OpsPreflightResult {
   };
 }
 
+export interface OpsHostShellRequest {
+  mode: 'inspect' | 'apply';
+  target_node: string;
+  channel?: 'agent' | 'ssh' | 'auto';
+  command: string;
+  verify_command?: string;
+  reason: string;
+  timeout_seconds?: number;
+  approval_node_id?: string;
+}
+
 /**
  * Runtime seam for the deterministic fleet-ops tools (Task 9). Implemented by
  * `buildOpsToolRuntime` (local-direct vs Hub-client routing) and by test
@@ -81,6 +92,8 @@ export interface OpsToolRuntime {
     params?: Record<string, unknown>;
     approval_node_id?: string;
   }): Promise<Record<string, unknown>>;
+  /** Zero-model host inspect/apply execution (P58 ops.host-change). */
+  executeHostShell?(args: OpsHostShellRequest): Promise<Record<string, unknown>>;
 }
 
 export interface OpsTargetSummary {

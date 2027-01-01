@@ -777,6 +777,15 @@ export type NodeDeploymentTransportConfig =
   | { provider: 'kdk_agent'; control_channel_id: string }
   | { provider: 'ssh'; host: string; port: number; username: string };
 
+export interface NodeOpsSshConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username: string;
+  identity_file: string;
+  known_hosts_file?: string;
+}
+
 export interface ComputeNodeConfig {
   id: string;
   title: string;
@@ -784,6 +793,8 @@ export interface ComputeNodeConfig {
   url: string;
   token?: string;
   readonly_only: boolean;
+  allow_remote_shell?: boolean;
+  ops_ssh?: NodeOpsSshConfig;
   trust_zone: NodeTrustZone;
   allow_private_http: boolean;
   priority: number;

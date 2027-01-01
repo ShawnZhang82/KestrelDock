@@ -113,6 +113,32 @@ Automatic routing considers node availability and load/priority information. Exp
 
 A remote run is represented by a federated run ID in the form node:<node-id>::<remote-run-id>. The dispatcher uses this identity to route task status, wait, artifact, cancellation, and event operations to the correct node.
 
+## 6.5 Remote Node Shell, Dedicated `ops_ssh` Key Allowlist, and Model-Less Fallback
+
+During MCP `initialize`, the Hub gateway sends dynamic `instructions` tailored to the enabled tool groups (`core` / `workflow` / `ops`) and read-only mode so cloud AI hosts (Claude Web, ChatGPT, Gemini, Cursor, Codex, etc.) can safely operate the fleet:
+
+1. **Zero-Model Shell Tool (`run_node_shell`)**:
+   - Flat parameters: `target_node` (explicit node ID or `"local"`; `"auto"` is rejected), `command`, `reason` (persisted to the operations audit journal), and `channel` (`"agent"` | `"ssh"` | `"auto"`).
+   - `channel: "agent"` (default) dispatches zero-model `general/tool_runner` (`shell_exec`), working even on compute nodes with `backends_ok=false`.
+   - `channel: "ssh"` executes from the Hub via a dedicated, Hub-owned SSH key allowlist (`ops_ssh`) with `BatchMode=yes`, `IdentitiesOnly=yes`, and `StrictHostKeyChecking=yes` (`known_hosts`) for privileged OS/service changes (such as `/etc/hysteria` or `systemctl restart`). Plaintext `sudo` passwords (`sudo -S` / piped stdin) are hard-blocked.
+   - Set `allow_remote_shell: false` (or `readonly_only: true`) per node in `nodes.yaml` to disable remote shell execution; `list_nodes` exposes `allow_remote_shell`, `ops_ssh_enabled`, and `backends_ok`.
+2. **Ops Assistant (`ops-assistant`) & Zero-Model Approval Workflow (`ops.host-change`)**:
+   - Built-in workflow `ops.host-change` runs 100% zero-model (`inspect_host` read-only probe -> `approve_change` human approval gate with scope lock -> `apply_change` + optional read-only `verify_command` -> `save_report` artifact) while keeping background scheduled patrols (`ops/operator`) strictly read-only.
+3. **Model-Less Node Fallback (`backends_ok=false`)**:
+   - Never pin LLM-backed roles (`ops-assistant`, `coding/reviewer`, `general/researcher`) to a `backends_ok=false` node; keep reasoning on the cloud AI or a `backends_ok=true` node and send only zero-model operations (`run_node_shell`, `general/tool_runner`, `ops.host-change`) to the target node.
+
+### Provisioning `ops_ssh` (Coexists with `kdk_agent` Upgrades)
+
+- **Auto-enroll an existing node via bootstrap SSH**:
+  ```bash
+  bash scripts/linux/setup-ops-ssh.sh enroll-hub \
+    --node-id tokyo-vps --host 100.93.230.97 --user ubuntu \
+    --hub-ip 100.104.252.87 --bootstrap-ssh 100.93.230.97
+  ```
+- **Zero-touch new node onboarding**: export the Hub public key once (`bash scripts/linux/setup-ops-ssh.sh init-hub`), pass `--ops-ssh-pubkey` and `--ops-ssh-hub-ip` (or `KDK_OPS_SSH_PUBKEY` / `KDK_OPS_SSH_HUB_IP`) to `scripts/linux/install-service.sh install` (e.g. via cloud-init), then run `setup-ops-ssh.sh enroll-hub` on the Hub to pin `known_hosts` and bind `ops_ssh` in `nodes.yaml`.
+- **Alternative (keyless on Tailscale)**: enable Tailscale SSH (`tailscale up --ssh`) with an ACL permitting `tag:kdk-hub` -> `tag:kdk-vps`.
+- **Zero-to-one AI-driven VPS onboarding (`bootstrap_vps_node` / `scripts/linux/bootstrap-new-node.sh`)**: supports both `auth_mode="key"` (recommended: pre-load `~/.kestreldock/secrets/kdk-hub-ops_ed25519.pub` in your VPS provider panel) and `auth_mode="password"` (one-time initial password passed strictly in memory/env, never logged or stored, with optional `disable_password_auth=true` after verifying key access). Store a reusable Tailscale auth key in Hub `~/.kestreldock/secrets/tailscale-auth-key` (mode `0600`) or `KESTRELDOCK_TAILSCALE_AUTH_KEY` for unattended tailnet join, or pass `dry_run=true` to preview all 7 steps first.
+
 ## 7. Authentication and Network Security
 
 - Use OAuth 2.1 with PKCE for interactive clients and registered client credentials for persistent integrations where supported.

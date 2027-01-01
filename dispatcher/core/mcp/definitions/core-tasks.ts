@@ -26,7 +26,7 @@ export function buildCoreTaskToolDefinitions(enabledGroups: string): Tool[] {
     {
       name: 'list_nodes',
       description:
-        'List local compute node status and all federated remote KestrelDock compute nodes (online health, pressure_level, active slots, capabilities, and enabled roles).',
+        'List local compute node status and all federated remote KestrelDock compute nodes (online health, readonly_only, allow_remote_shell, ops_ssh_enabled, backends_ok, pressure_level, active slots, capabilities, and enabled roles). Call this first before targeting a remote node with run_node_shell, ops.host-change, or dispatch_task.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -108,10 +108,145 @@ export function buildCoreTaskToolDefinitions(enabledGroups: string): Tool[] {
       },
     },
     {
+      name: 'run_node_shell',
+      description:
+        'Execute a bounded, zero-model shell command on the local Hub ("local") or an explicit federated compute node (e.g. "tokyo-vps"). ' +
+        'Works even on nodes with backends_ok=false (no LLM backend required). ' +
+        'Call list_nodes first to confirm readonly_only=false, allow_remote_shell=true, and whether ops_ssh_enabled=true. ' +
+        'Supports channel="agent" (default, low-privilege general/tool_runner shell_exec), channel="ssh" (Hub-owned ops_ssh key allowlist for privileged OS/service changes such as /etc/hysteria or systemctl restart), or channel="auto". ' +
+        'Never ask the user for or pass plaintext sudo passwords (sudo -S / piped passwords are hard-blocked). ' +
+        'For approval-gated system config changes with backup & verify, prefer start_workflow_run(workflow_id="ops.host-change").',
+      inputSchema: {
+        type: 'object',
+        required: ['target_node', 'command', 'reason'],
+        additionalProperties: false,
+        properties: {
+          target_node: {
+            type: 'string',
+            description: 'Explicit target node ID from list_nodes (e.g. "tokyo-vps") or "local" for the Hub host. "auto" is rejected for safety.',
+          },
+          command: {
+            type: 'string',
+            description: 'Shell command to run (executed via bash --noprofile --norc -c on Linux/macOS, PowerShell on Windows, or remote SSH when channel="ssh").',
+          },
+          reason: {
+            type: 'string',
+            description: 'Concise human-readable reason for running this command (persisted to the operations audit journal).',
+          },
+          channel: {
+            type: 'string',
+            enum: ['agent', 'ssh', 'auto'],
+            default: 'agent',
+            description: 'Execution channel: "agent" (default, low-privilege node tool_runner), "ssh" (Hub ops_ssh key allowlist for privileged OS ops), or "auto" (uses ops_ssh when enabled for privileged OS commands).',
+          },
+          timeout_seconds: {
+            type: 'integer',
+            minimum: 5,
+            maximum: 300,
+            default: 60,
+            description: 'Command execution timeout in seconds (5-300, default 60).',
+          },
+          wait_seconds: {
+            type: 'number',
+            minimum: 0,
+            maximum: 25,
+            default: 25,
+            description: 'Long-poll wait duration in seconds before returning (0-25, default 25). If still running, follow up with wait_for_tasks/get_task/get_artifact.',
+          },
+          subdir: {
+            type: 'string',
+            description: 'Optional relative subdirectory inside the target node default workspace (agent channel only).',
+          },
+          stdin: {
+            type: 'string',
+            description: 'Optional non-secret stdin payload piped to the command (never pass sudo passwords).',
+          },
+        },
+      },
+    },
+    {
+      name: 'bootstrap_vps_node',
+      description:
+        'Zero-to-one automated provisioning of a brand-new Linux VPS from the Hub: supports both SSH public-key onboarding (auth_mode="key", when Hub pubkey is pre-installed in VPS provider panel) and one-time initial password onboarding (auth_mode="password", password passed only in memory/env and never logged or stored). ' +
+        'Automatically installs Hub dedicated ops_ssh keypair (restricted to Hub Tailscale IP), installs & joins Tailscale (using tailscale_auth_key or Hub ~/.kestreldock/secrets/tailscale-auth-key), installs KestrelDock managed service (kdk serve) bound to the node Tailscale IP:8790, pins ed25519 host key in Hub known_hosts, registers the node + ops_ssh in Hub nodes.yaml, and optionally disables SSH password login after verifying key access. ' +
+        'Pass dry_run=true to preview the full 7-step plan first.',
+      inputSchema: {
+        type: 'object',
+        required: ['node_id', 'host', 'auth_mode', 'reason'],
+        additionalProperties: false,
+        properties: {
+          node_id: {
+            type: 'string',
+            description: 'Unique node ID slug to assign (e.g. "sg-vps", lowercase [a-z][a-z0-9_-]*).',
+          },
+          host: {
+            type: 'string',
+            description: 'Initial reachable IP address or hostname of the fresh VPS.',
+          },
+          port: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 65535,
+            default: 22,
+            description: 'Initial SSH port (default 22).',
+          },
+          username: {
+            type: 'string',
+            default: 'root',
+            description: 'Initial SSH login user on the fresh VPS (e.g. "root" or "ubuntu").',
+          },
+          auth_mode: {
+            type: 'string',
+            enum: ['key', 'password'],
+            description: '"key" (recommended: Hub ops_ssh pubkey pre-installed via VPS panel) or "password" (one-time initial password; scrubbed from all logs and audit events).',
+          },
+          password: {
+            type: 'string',
+            description: 'One-time initial SSH password (required only when auth_mode="password" and dry_run=false). Never persisted or logged.',
+          },
+          identity_file: {
+            type: 'string',
+            description: 'Optional Hub-local private key path when auth_mode="key" (defaults to ~/.kestreldock/secrets/kdk-hub-ops_ed25519).',
+          },
+          tailscale_auth_key: {
+            type: 'string',
+            description: 'Optional Tailscale auth key (tskey-auth-...) to join tailnet unattended. If omitted, Hub falls back to KESTRELDOCK_TAILSCALE_AUTH_KEY or ~/.kestreldock/secrets/tailscale-auth-key.',
+          },
+          hub_tailscale_ip: {
+            type: 'string',
+            description: 'Optional Hub Tailscale IPv4 override for authorized_keys `from="..."` restriction (auto-detected on Hub by default).',
+          },
+          allow_workspace: {
+            type: 'string',
+            description: 'Optional absolute workspace path to allowlist on the new node.',
+          },
+          tags: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional node tags (defaults to ["linux", "vps", "tailscale"]).',
+          },
+          disable_password_auth: {
+            type: 'boolean',
+            default: false,
+            description: 'If true, disables sshd PasswordAuthentication AFTER verifying Hub ops_ssh key login works (recommended when auth_mode="password" to invalidate the initial password).',
+          },
+          dry_run: {
+            type: 'boolean',
+            default: false,
+            description: 'Preview planned provisioning steps without touching the remote VPS or Hub nodes.yaml.',
+          },
+          reason: {
+            type: 'string',
+            description: 'Concise human-readable reason for audit logging (e.g. "Onboard new Singapore VPS node").',
+          },
+        },
+      },
+    },
+    {
       name: 'dispatch_task',
       description:
         `Submit a task to an enabled KestrelDock local role (${enabledGroups}). ` +
-        'Delegation strategy: use "tool_runner" for fast single-step commands, 1-2 file reads/edits, sys_info, or direct office_create_*; ' +
+        'Delegation strategy: for direct shell commands on a specific node prefer "run_node_shell"; use "tool_runner" for 1-2 file reads/edits, sys_info, custom_tool_*, or direct office_create_*; ' +
         'prefer specialized local Workers whenever a node with backends_ok=true is online (check list_nodes) for multi-file code audits ("coding/reviewer"), broad codebase scouting ("coding/scout"), isolated-worktree multi-file changes with human approval ("coding/writer"), test failure diagnosis ("coding/tester"), rich Office workflows ("office/*"), and local screenshot inspection ("general/ui_inspector") — avoiding dozens of sequential tool_runner calls that bloat cloud context. ' +
         'Supports two work modes: omit "project" for Daily Session mode (~/.kestreldock/{outputs,conversations}), or pass "project": "<id>" for Project mode (auto-binds project directory, node, <project_dir>/outputs/, and .kdk/PROJECT.md). ' +
         'Supports optional wait_seconds (0-25s) long-polling. Role policy, soul, skills, tools, model, and sandbox are strictly locked by local config and cannot be overridden.',

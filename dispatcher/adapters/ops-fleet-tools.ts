@@ -80,6 +80,19 @@ const RemediateArgsSchema = z
   })
   .strict();
 
+const HostShellArgsSchema = z
+  .object({
+    mode: z.enum(['inspect', 'apply']),
+    target_node: z.string().trim().min(1).max(64),
+    channel: z.enum(['agent', 'ssh', 'auto']).default('auto'),
+    command: z.string().trim().min(1).max(4000),
+    verify_command: z.string().max(4000).nullable().optional(),
+    reason: z.string().trim().min(1).max(300),
+    timeout_seconds: z.number().int().min(5).max(300).optional(),
+    approval_node_id: z.string().min(1).max(128).nullable().optional(),
+  })
+  .strict();
+
 export const OPS_FLEET_DETERMINISTIC_TOOLS: ReadonlySet<string> = new Set([
   'ops_fleet_snapshot',
   'ops_fleet_preflight',
@@ -91,6 +104,7 @@ export const OPS_FLEET_DETERMINISTIC_TOOLS: ReadonlySet<string> = new Set([
   'ops_suggest_action',
   'ops_policy_evaluate',
   'ops_remediate',
+  'ops_host_shell',
 ]);
 
 function parseArgs<T>(schema: z.ZodType<T>, toolName: string, toolArgs: Record<string, unknown>): T {
@@ -252,6 +266,31 @@ export async function runOpsFleetDeterministicTool(
       return okResult(toolName, stats, summary);
     }
 
+    case 'ops_host_shell': {
+      const args = parseArgs(HostShellArgsSchema, toolName, toolArgs);
+      if (!runtime.executeHostShell) {
+        throw new PolicyViolationError(
+          'ops_host_shell_unavailable',
+          'Ops host shell runtime is unavailable on this node',
+        );
+      }
+      const stats = await runtime.executeHostShell({
+        mode: args.mode,
+        target_node: args.target_node,
+        channel: args.channel,
+        command: args.command,
+        verify_command: normalizeNullable(args.verify_command),
+        reason: args.reason,
+        timeout_seconds: args.timeout_seconds,
+        approval_node_id: normalizeNullable(args.approval_node_id),
+      });
+      const summary =
+        typeof stats['summary_text'] === 'string' && stats['summary_text'].trim()
+          ? String(stats['summary_text'])
+          : `ops_host_shell(${args.mode}) on ${args.target_node}: exit_code=${String(stats['exit_code'] ?? 'unknown')}`;
+      return okResult(toolName, stats, summary);
+    }
+
     default:
       throw new Error(`Unknown ops fleet tool '${toolName}'`);
   }
@@ -393,5 +432,19 @@ export const OPS_TOOL_STATS_SAMPLE: Record<string, Record<string, unknown>> = {
     result: { restart_ok: true, post_probe_online: true },
     verification: { post_probe_online: true, approver: null, verified: true },
     ledger_id: 'led-sample-1',
+  },
+  ops_host_shell: {
+    ok: true,
+    mode: 'inspect',
+    target_node: 'tokyo-vps',
+    channel: 'ssh',
+    run_id: 'ssh:tokyo-vps:1',
+    exit_code: 0,
+    stdout: 'active\n',
+    stderr: '',
+    timed_out: false,
+    verified: true,
+    approver_id: 'operator',
+    summary_text: 'SSH command exited with code 0 on tokyo-vps.',
   },
 };

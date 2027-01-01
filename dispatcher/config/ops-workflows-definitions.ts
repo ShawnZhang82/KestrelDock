@@ -1176,10 +1176,113 @@ const W5_SYSTEM_HYGIENE = baseDefinition({
   ],
 });
 
+const W6_HOST_CHANGE = baseDefinition({
+  workflowId: 'ops.host-change',
+  name: 'Ops 节点系统配置受控变更（零模型）',
+  description:
+    '面向任意节点的受控 OS/服务配置变更（如 hy2、nginx、systemd）：100% 零模型确定性执行，无 LLM 后端的 VPS 节点也能稳定运行。' +
+    '流程：只读探查现状 → 人工审批门禁（展示现状、变更命令、校验与回滚命令） → 批准后经 agent 或 ops_ssh 执行并健康校验 → 归档报告。',
+  tags: ['ops', 'p44', 'p58', 'host', 'system-change'],
+  inputSchema: {
+    fields: {
+      target_node: { type: 'string', required: true, description: '目标节点 ID（如 tokyo-vps）或 local' },
+      channel: { type: 'string', required: false, default: 'auto', description: '执行通道：agent | ssh | auto（默认 auto）' },
+      reason: { type: 'string', required: true, description: '变更原因（写入审计日志）' },
+      inspect_command: {
+        type: 'string',
+        required: false,
+        default: 'id && uname -a && sudo -n -l 2>/dev/null || true',
+        description: '审批前只读探查命令（禁止写操作）',
+      },
+      apply_command: { type: 'string', required: true, description: '批准后执行的变更命令（须先备份原配置）' },
+      verify_command: { type: 'string', required: false, default: '', description: '变更后只读健康校验命令（可选）' },
+      rollback_command: { type: 'string', required: false, default: '', description: '回滚参考命令（审批页展示并归档）' },
+    },
+  },
+  allowedTools: ['ops_host_shell'],
+  specs: [
+    {
+      id: 'inspect_host',
+      deps: [],
+      node: {
+        kind: 'worker_tool',
+        description: '零模型只读探查目标节点现状与权限',
+        toolName: 'ops_host_shell',
+        toolArgs: { mode: 'inspect' },
+        inputMappings: {
+          target_node: '$input.target_node',
+          channel: '$input.channel',
+          command: '$input.inspect_command',
+          reason: '$input.reason',
+        },
+        timeoutSeconds: READ_TIMEOUT_SECONDS,
+      },
+    },
+    {
+      id: 'approve_change',
+      deps: ['inspect_host'],
+      node: {
+        kind: 'approval',
+        description: '人工审批系统级变更（核对探查现状、执行通道、变更命令与回滚方案）',
+        approverPolicy: 'ops_host_change_review',
+        inputMappings: {
+          target_node: '$input.target_node',
+          channel: '$input.channel',
+          reason: '$input.reason',
+          apply_command: '$input.apply_command',
+          verify_command: '$input.verify_command',
+          rollback_command: '$input.rollback_command',
+          inspect_channel: '$node.inspect_host.stats.channel',
+          inspect_exit_code: '$node.inspect_host.stats.exit_code',
+          inspect_stdout: '$node.inspect_host.stats.stdout',
+        },
+      },
+    },
+    {
+      id: 'apply_change',
+      deps: ['approve_change'],
+      node: {
+        kind: 'worker_tool',
+        description: '审批后执行系统变更并运行后置校验（支持 agent / ops_ssh）',
+        toolName: 'ops_host_shell',
+        toolArgs: { mode: 'apply', approval_node_id: 'approve_change' },
+        inputMappings: {
+          target_node: '$input.target_node',
+          channel: '$input.channel',
+          command: '$input.apply_command',
+          verify_command: '$input.verify_command',
+          reason: '$input.reason',
+        },
+        timeoutSeconds: RESTART_TIMEOUT_SECONDS,
+      },
+    },
+    {
+      id: 'save_report',
+      deps: ['inspect_host', 'apply_change'],
+      node: {
+        kind: 'artifact',
+        description: '归档节点系统变更报告（含探查现状、变更输出、校验与回滚命令）',
+        artifactName: 'ops-host-change-report',
+        inputMappings: {
+          target_node: '$input.target_node',
+          reason: '$input.reason',
+          rollback_command: '$input.rollback_command',
+          inspect_stdout: '$node.inspect_host.stats.stdout',
+          apply_stdout: '$node.apply_change.stats.stdout',
+          apply_exit_code: '$node.apply_change.stats.exit_code',
+          verified: '$node.apply_change.stats.verified',
+          summary: '$node.apply_change.summary',
+        },
+      },
+    },
+  ],
+});
+
 export const OPS_WORKFLOW_DEFINITIONS: WorkflowDefinitionRecord[] = [
   W1_FLEET_PATROL,
   W2_HUB_GUARDIAN,
   W3_NODE_REMEDIATE,
   W4_RELEASE_ROLLOUT,
   W5_SYSTEM_HYGIENE,
+  W6_HOST_CHANGE,
 ];

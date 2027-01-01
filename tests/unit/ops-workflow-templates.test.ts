@@ -23,6 +23,7 @@ const EXPECTED_IDS = [
   'ops.node-remediate',
   'ops.release-rollout-supervisor',
   'ops.system-hygiene',
+  'ops.host-change',
 ] as const;
 
 function nodesOf(def: WorkflowDefinitionRecord): WorkflowNodeDefinitionRecord[] {
@@ -191,8 +192,8 @@ describe('P44 ops workflow templates', () => {
     harness = null;
   });
 
-  it('exports exactly the five canonical definitions in fixed order', () => {
-    assert.equal(OPS_WORKFLOW_DEFINITIONS.length, 5);
+  it('exports exactly the six canonical definitions in fixed order', () => {
+    assert.equal(OPS_WORKFLOW_DEFINITIONS.length, 6);
     assert.deepEqual(
       OPS_WORKFLOW_DEFINITIONS.map((d) => d.workflowId),
       [...EXPECTED_IDS],
@@ -272,6 +273,8 @@ describe('P44 ops workflow templates', () => {
     }
     const w3 = OPS_WORKFLOW_DEFINITIONS.find((d) => d.workflowId === 'ops.node-remediate')!;
     assert.equal(nodesOf(w3).filter((n) => n.kind === 'agent').length, 0, 'W3 must be 100% deterministic');
+    const w6 = OPS_WORKFLOW_DEFINITIONS.find((d) => d.workflowId === 'ops.host-change')!;
+    assert.equal(nodesOf(w6).filter((n) => n.kind === 'agent').length, 0, 'W6 ops.host-change must be 100% deterministic (zero-model)');
   });
 
   it('permissionRequirements.allowedTools covers every worker_tool toolName used', () => {

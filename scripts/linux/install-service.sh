@@ -23,6 +23,8 @@ ALLOW_WORKSPACES=()
 SYSTEM_MODE=0
 SERVICE_NAME=""
 SOURCE_DIR=""
+OPS_SSH_PUBKEY="${KDK_OPS_SSH_PUBKEY:-}"
+OPS_SSH_HUB_IP="${KDK_OPS_SSH_HUB_IP:-}"
 DRY_RUN=0
 
 log()  { printf '[kdk-service] %s\n' "$*"; }
@@ -58,6 +60,8 @@ Options:
   --system                  (Linux) Use system systemd (/etc/systemd/system/kdk.service; requires root)
   --service-name <name>     Override systemd unit or LaunchAgent label
   --source-dir <dir>        (migrate-managed) Explicit existing kestreldock package directory
+  --ops-ssh-pubkey <key>    (optional) Authorize Hub dedicated ops_ssh public key in authorized_keys
+  --ops-ssh-hub-ip <ip>     (with --ops-ssh-pubkey) Restrict ops_ssh key to this Hub IP (from="<ip>")
   --dry-run                 Print planned actions without modifying files or services
   -h, --help                Show this help message
 EOF
@@ -129,6 +133,16 @@ while [[ $# -gt 0 ]]; do
     --source-dir)
       [[ $# -ge 2 ]] || die "--source-dir requires a value"
       SOURCE_DIR="$2"
+      shift 2
+      ;;
+    --ops-ssh-pubkey)
+      [[ $# -ge 2 ]] || die "--ops-ssh-pubkey requires a value"
+      OPS_SSH_PUBKEY="$2"
+      shift 2
+      ;;
+    --ops-ssh-hub-ip)
+      [[ $# -ge 2 ]] || die "--ops-ssh-hub-ip requires a value"
+      OPS_SSH_HUB_IP="$2"
       shift 2
       ;;
     --dry-run)
@@ -525,6 +539,33 @@ locate_legacy_package_root() {
   return 1
 }
 
+configure_optional_ops_ssh() {
+  if [[ -z "$OPS_SSH_PUBKEY" ]]; then
+    return 0
+  fi
+  [[ -n "$OPS_SSH_HUB_IP" ]] || die "--ops-ssh-pubkey requires --ops-ssh-hub-ip <hub-ip> (or KDK_OPS_SSH_HUB_IP)"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "[dry-run] Would authorize Hub ops_ssh pubkey in ~/.ssh/authorized_keys (restrict,from=\"${OPS_SSH_HUB_IP}\")"
+    return 0
+  fi
+  local script_dir helper
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  helper="${script_dir}/setup-ops-ssh.sh"
+  if [[ -x "$helper" || -f "$helper" ]]; then
+    bash "$helper" install-node --pubkey "$OPS_SSH_PUBKEY" --hub-ip "$OPS_SSH_HUB_IP"
+  else
+    local key_body entry
+    key_body="$(printf '%s' "$OPS_SSH_PUBKEY" | awk '{print $2}')"
+    entry="restrict,from=\"${OPS_SSH_HUB_IP}\" ${OPS_SSH_PUBKEY}"
+    mkdir -p "${HOME}/.ssh" && chmod 700 "${HOME}/.ssh"
+    touch "${HOME}/.ssh/authorized_keys" && chmod 600 "${HOME}/.ssh/authorized_keys"
+    if ! grep -Fq "$key_body" "${HOME}/.ssh/authorized_keys" 2>/dev/null; then
+      printf '%s\n' "$entry" >> "${HOME}/.ssh/authorized_keys"
+      log "Authorized Hub ops_ssh pubkey in ${HOME}/.ssh/authorized_keys (from=${OPS_SSH_HUB_IP})"
+    fi
+  fi
+}
+
 do_install() {
   check_ssh_symlink_unit_guard
   if [[ "$DRY_RUN" -eq 0 ]]; then
@@ -536,6 +577,7 @@ do_install() {
   else
     write_systemd_unit
   fi
+  configure_optional_ops_ssh
 }
 
 do_migrate_managed() {

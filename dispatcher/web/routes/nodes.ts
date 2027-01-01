@@ -1,4 +1,4 @@
-import type { NodeTrustZone } from '../../core/types.js';
+import type { NodeOpsSshConfig, NodeTrustZone } from '../../core/types.js';
 import { readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
 
 export async function handleNodesRoutes(ctx: WebRouteContext): Promise<boolean> {
@@ -69,6 +69,14 @@ export async function handleNodesRoutes(ctx: WebRouteContext): Promise<boolean> 
           token: typeof body['token'] === 'string' ? body['token'] : undefined,
           readonly_only:
             typeof body['readonly_only'] === 'boolean' ? body['readonly_only'] : undefined,
+          allow_remote_shell:
+            typeof body['allow_remote_shell'] === 'boolean' ? body['allow_remote_shell'] : undefined,
+          ops_ssh:
+            body['ops_ssh'] === null
+              ? null
+              : body['ops_ssh'] && typeof body['ops_ssh'] === 'object' && !Array.isArray(body['ops_ssh'])
+                ? (body['ops_ssh'] as NodeOpsSshConfig)
+                : undefined,
           trust_zone:
             typeof body['trust_zone'] === 'string'
               ? (body['trust_zone'] as NodeTrustZone)

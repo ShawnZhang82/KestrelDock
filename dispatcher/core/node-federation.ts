@@ -635,6 +635,15 @@ export const NodeDeploymentTransportConfigSchema = z.discriminatedUnion('provide
   }).strict(),
 ]);
 
+export const NodeOpsSshConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65535).default(22),
+  username: z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/),
+  identity_file: z.string().trim().min(1).max(512),
+  known_hosts_file: z.string().trim().min(1).max(512).optional(),
+}).strict();
+
 export const ComputeNodeConfigSchema = z.object({
   id: z.string().regex(NODE_ID_RE).optional(),
   title: z.string().min(1),
@@ -642,6 +651,8 @@ export const ComputeNodeConfigSchema = z.object({
   url: z.string().url(),
   token: z.string().optional(),
   readonly_only: z.boolean().default(false),
+  allow_remote_shell: z.boolean().default(true),
+  ops_ssh: NodeOpsSshConfigSchema.optional(),
   trust_zone: z.enum(['private_lan', 'public_cloud']).default('private_lan'),
   allow_private_http: z.boolean().default(false),
   priority: z.number().int().min(-100).max(100).default(0),
@@ -780,6 +791,8 @@ export interface SaveNodeInput {
   url: string;
   token?: string;
   readonly_only?: boolean;
+  allow_remote_shell?: boolean;
+  ops_ssh?: ComputeNodeConfig['ops_ssh'] | null;
   trust_zone?: NodeTrustZone;
   allow_private_http?: boolean;
   priority?: number;
@@ -995,6 +1008,8 @@ export class NodeFederationManager {
         url: entry.url.replace(/\/+$/, ''),
         token: entry.token,
         readonly_only: entry.readonly_only,
+        allow_remote_shell: entry.allow_remote_shell,
+        ...(entry.ops_ssh ? { ops_ssh: entry.ops_ssh } : {}),
         trust_zone: entry.trust_zone,
         allow_private_http: entry.allow_private_http,
         priority: entry.priority,
@@ -1025,6 +1040,8 @@ export class NodeFederationManager {
         timeout_seconds: n.timeout_seconds,
         description: n.description ?? '',
       };
+      if (n.allow_remote_shell === false) item['allow_remote_shell'] = false;
+      if (n.ops_ssh) item['ops_ssh'] = n.ops_ssh;
       if (n.deployment_transport) item['deployment_transport'] = n.deployment_transport;
       if (n.token) item['token'] = n.token;
       if (n.default_workspace) item['default_workspace'] = n.default_workspace;
@@ -1153,6 +1170,8 @@ export class NodeFederationManager {
       url: normalizedUrl,
       token: input.token !== undefined ? input.token.trim() || undefined : existing?.token,
       readonly_only: input.readonly_only ?? existing?.readonly_only ?? false,
+      allow_remote_shell: input.allow_remote_shell ?? existing?.allow_remote_shell ?? true,
+      ops_ssh: input.ops_ssh === null ? undefined : (input.ops_ssh ?? existing?.ops_ssh),
       trust_zone: input.trust_zone ?? existing?.trust_zone ?? 'private_lan',
       allow_private_http: allowPrivateHttp,
       priority: input.priority ?? existing?.priority ?? 0,
@@ -1175,6 +1194,8 @@ export class NodeFederationManager {
       url: parsed.url.replace(/\/+$/, ''),
       token: parsed.token,
       readonly_only: parsed.readonly_only,
+      allow_remote_shell: parsed.allow_remote_shell,
+      ...(parsed.ops_ssh ? { ops_ssh: parsed.ops_ssh } : {}),
       trust_zone: parsed.trust_zone,
       allow_private_http: parsed.allow_private_http,
       priority: parsed.priority,

@@ -39,6 +39,7 @@ tools:
   - ops_suggest_action
   - ops_policy_evaluate
   - ops_remediate
+  - ops_host_shell
 sandbox_profile: worktree_rw_no_net
 write_access: workspace_direct
 permission_tier: execute

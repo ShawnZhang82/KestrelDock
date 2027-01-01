@@ -18,11 +18,13 @@ import {
 } from './mcp/context.js';
 import { buildMcpToolDefinitions } from './mcp/definitions/index.js';
 import { dispatchMcpToolCall } from './mcp/handlers/index.js';
+import { buildMcpServerInstructions } from './mcp/instructions.js';
 import { PolicyViolationError } from './policy.js';
 import { QueueBackpressureError } from './scheduler.js';
 import { KESTRELDOCK_VERSION } from './version.js';
 
 export {
+  buildMcpServerInstructions,
   buildMcpToolDefinitions,
   compactListNodesResult,
   compactTaskView,
@@ -34,6 +36,15 @@ export function createKestrelDockMcpServer(
   options: McpServerOptions = {},
 ): Server {
   const editionProfile = options.editionProfile ?? getRuntimeEditionProfile();
+  const configuredGroups =
+    (options as { toolGroups?: readonly string[] | 'all' }).toolGroups ??
+    dispatcher.config?.security?.mcpToolGroups;
+  const instructions = buildMcpServerInstructions({
+    enabledGroups: configuredGroups,
+    readOnly: options.readOnly,
+    trustMode: dispatcher.config?.security?.trustMode,
+    localNodeId: dispatcher.nodeFederation?.localNodeId,
+  });
   const server = new Server(
     {
       name: 'kestreldock',
@@ -43,14 +54,12 @@ export function createKestrelDockMcpServer(
       capabilities: {
         tools: {},
       },
+      instructions,
     },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const allTools = buildMcpToolDefinitions(dispatcher, options);
-    const configuredGroups =
-      (options as { toolGroups?: readonly string[] | 'all' }).toolGroups ??
-      dispatcher.config.security.mcpToolGroups;
     return {
       tools: filterMcpToolDefinitions(allTools, configuredGroups),
     };
