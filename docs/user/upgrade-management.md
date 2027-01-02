@@ -21,7 +21,8 @@ A node being online does not by itself make it deployable. Its registry entry, d
 
 | Target | Supported path |
 | --- | --- |
-| Managed compute node | `kdk fleet sync` from the Hub, normally using the node's KDK Agent deployment channel. |
+| Any node via interactive CLI | Run `kdk update` (alias: `kdk upgrade`) directly on the machine: auto-detects node role (`hub` / `member` / `standalone`) to recommend Hub-managed vs direct GitHub upgrade, and lets you choose manually interactively or via `--source auto\|hub\|github` (`--check`, `--version vX.Y.Z`, `--scope self\|hub\|nodes\|all`, `-y`). |
+| Managed compute node | `kdk fleet sync` from the Hub (or `kdk update --source hub` on the node itself), normally using the node's KDK Agent deployment channel. |
 | Node without GitHub access | One authenticated offline bootstrap if required, then `kdk fleet sync` through the Hub Release cache. |
 | Source-linked Hub | Use the Dashboard Node Ops upgrade workflow or the documented maintainer process. `kdk fleet sync` targets nodes; it does not upgrade the Hub itself. |
 | Development checkout | Pull and build explicitly, then restart the relevant services. Do not treat a source checkout as a managed immutable Release. |

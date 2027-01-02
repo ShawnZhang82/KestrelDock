@@ -2,9 +2,11 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { promisify } from 'node:util';
+import { pruneManagedReleases } from '../core/agent-deployment-handler.js';
 import type { KestrelDockDispatcher } from '../core/dispatcher.js';
 import {
   assertSafeOpsHubUrl,
@@ -34,7 +36,7 @@ import {
   type UpgradeJobStatus,
   type UpgradeTargetPlatform,
 } from '../core/release-updater.js';
-import { redactSensitiveText } from '../core/secret-hygiene.js';
+import { redactSensitiveText, registerSecretForRedaction } from '../core/secret-hygiene.js';
 import { KESTRELDOCK_VERSION } from '../core/version.js';
 
 const execFileAsync = promisify(execFile);
@@ -271,12 +273,28 @@ export async function resolveUpdateSource(
   return 'github';
 }
 
+function hasInstalledBackgroundService(platform: NodeJS.Platform = process.platform, homeDir = os.homedir()): boolean {
+  if (platform === 'linux') {
+    return (
+      fs.existsSync(path.join(homeDir, '.config', 'systemd', 'user', 'kdk-serve.service')) ||
+      fs.existsSync(path.join(homeDir, '.config', 'systemd', 'user', 'kdk-web.service'))
+    );
+  }
+  if (platform === 'darwin') {
+    return fs.existsSync(path.join(homeDir, 'Library', 'LaunchAgents', 'com.kestreldock.serve.plist'));
+  }
+  return false;
+}
+
 function resolveHubEndpointAndToken(
   identity: NodeUpdateIdentity,
   options: KdkUpdateOptions,
 ): { hubUrl: string; token: string } {
   const explicitUrl = options.hubUrl?.trim();
   const explicitToken = options.hubToken?.trim();
+  if (explicitToken) {
+    registerSecretForRedaction(explicitToken);
+  }
   if (explicitUrl) {
     const parsed = assertSafeOpsHubUrl(explicitUrl);
     const token = explicitToken || (identity.hubConfig ? resolveOpsHubToken(identity.hubConfig) : '');
@@ -944,8 +962,12 @@ async function runDirectGitHubSelfUpdate(
     const releaseDirName = `v${targetVersion}-${archive.sha256.slice(0, 12)}`;
     const releasesDir = path.join(installRoot, 'releases');
     const destDir = path.join(releasesDir, releaseDirName);
+    const destEntrypoint = path.join(destDir, 'dist', 'dispatcher', 'cli', 'index.js');
     await fsp.mkdir(releasesDir, { recursive: true });
-    if (!fs.existsSync(destDir)) {
+    if (!fs.existsSync(destEntrypoint)) {
+      if (fs.existsSync(destDir)) {
+        await fsp.rm(destDir, { recursive: true, force: true });
+      }
       const stagingDir = await fsp.mkdtemp(path.join(releasesDir, '.kdk-cli-update-'));
       try {
         const stagedPkg = await stageVerifiedPackageDir(
@@ -964,11 +986,13 @@ async function runDirectGitHubSelfUpdate(
       throw new Error(`Missing active-release.json pointer in ${installRoot}`);
     }
     stagePendingRelease(installRoot, releaseDirName, { reason: `cli_kdk_update:${targetTag}` });
+    const protectedReleases = [prevPointer.active, releaseDirName, ...(prevPointer.previous ? [prevPointer.previous] : [])];
+    await pruneManagedReleases(releasesDir, protectedReleases, 3).catch(() => {});
     detailMsg = `已在 ${installRoot} 暂存托管版本 ${releaseDirName} 并更新 pending 指针（Watchdog 保护）`;
   }
 
   let restarted = false;
-  if (options.restartServices !== false) {
+  if (options.restartServices !== false && hasInstalledBackgroundService()) {
     const restartCmd = getHubRestartCommand();
     if (restartCmd) {
       try {

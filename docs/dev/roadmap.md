@@ -404,7 +404,7 @@ For each completed item, record:
   - `group-artifact-flow.ts` 讨论阶段引入 `assessDiscussionConvergence(prevItems, currentItems)` 确定性收敛检测 + 预算水位守卫：当① 剩余时间/Token 预算低于 30%，或② 连续两轮未出现实质新增观点/分歧（文本归一化 Jaccard 相似度高且无新开放议题）时，自动提前收敛并进入交付/定稿阶段，避免无效空转。
   - 最终汇总气泡 metadata 写入 `turnBudget`（`elapsedMs`、`tokensUsed`、`maxWallClockMs`、`maxTotalTokens`、`earlyStopped`、`earlyStopReason`）。
 - **P52.4 Web Dashboard 可视化透出与全量验收**
-  - [ConversationStage.tsx](file:///home/ubuntu/codeworks/KestrelDock/web/src/components/ConversationStage.tsx) 在群聊总结/交付气泡上简洁展示确定性校验徽标（通过/发现 N 项缺陷/已定点返工升档）与轮次预算/早停摘要芯片（悬浮查看详细 `findings` 与预算数据）。
+  - [ConversationStage.tsx](../../web/src/components/ConversationStage.tsx) 在群聊总结/交付气泡上简洁展示确定性校验徽标（通过/发现 N 项缺陷/已定点返工升档）与轮次预算/早停摘要芯片（悬浮查看详细 `findings` 与预算数据）。
   - 新增专项单元测试 `tests/unit/p52-quality-verifiers-and-budget.test.ts` 并纳入 `SECURITY_TEST_FILES`；通过 `npm run typecheck`、`npm run build`、`npm run test:security` 与 `git diff --check`。
 
 ### P52 验收记录（2026-12-31）
@@ -537,7 +537,7 @@ For each completed item, record:
   - `ModelsSettingsPanel` 与 `BackendEditorModal` 分层：基础模型页将「快速配置默认模型」与厂商预设卡片置顶，推理预算档位后置/折叠；编辑弹窗默认仅展示 4 项核心字段，将 `driver`/多 Key 池/`Probe & Compat` 收入 `<details>` 折叠高级区。
   - `WorkflowsWorkbench` 接入 `uiMode`（简洁模式隐藏 `.kdkwf` 打包与 `Fleet & Tools` 标签并折叠内置运维工作流）；移除左侧栏底部重复的简洁/专业模式切换器。
 - **P60.4 CLI 开箱体验与场景化快速开始文档重构**：
-  - 新增 `kdk setup`（零依赖 `node:readline/promises` 60 秒交互式配置）、`kdk doctor`（6 项一键体检与可复制修复命令，支持 `--json`）与 `kdk web --open`（自动打开浏览器）。
+  - 新增 `kdk setup`（零依赖 `node:readline/promises` 60 秒交互式配置）、`kdk doctor`（6 项一键体检与可复制修复命令，支持 `--json`）、`kdk update` / `kdk upgrade`（自动按节点身份区分 Hub 托管升级与 GitHub 直连校验升级，支持交互或 `--source auto|hub|github` 手动选源）与 `kdk web --open`（自动打开浏览器）。
   - `kdk --help` 顶部突出 6 条高频新手命令；更新 `scripts/install.sh` / `install.ps1` 安装完成收尾提示优先引导 `kdk setup` 与 `kdk web --open`。
   - 重塑 `README.md` / `README.zh-CN.md`、重写 `docs/user/getting-started(.zh-CN).md`（3 条独立 5 分钟路径 + 1 分钟模型配置 + 清理“v2 控制平面”等陈旧表述）并同步更新 `dashboard-guide(.zh-CN).md` 与 `docs/README.md`。
 

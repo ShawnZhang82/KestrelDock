@@ -1,6 +1,6 @@
 # KestrelDock 模块架构与目录导览图（v0.16.1+）
 
-> 面向开发者与 AI 协作者的 1 页纸目录地图：30 秒定位任意核心模块及其依赖边界（当前 `dispatcher/` 共 **249** 个 `.ts` 文件，安全回归门禁 **264** 个测试文件）。
+> 面向开发者与 AI 协作者的 1 页纸目录地图：30 秒定位任意核心模块及其依赖边界（当前 `dispatcher/` 共 **250** 个 `.ts` 文件，安全回归门禁 **265** 个测试文件）。
 > 自动化边界与行数守卫定义于 [`tests/unit/module-boundaries.test.ts`](../../tests/unit/module-boundaries.test.ts)（纳入 `SECURITY_TEST_FILES`）；前端零依赖组件行为契约测试框架位于 [`tests/helpers/web-test-harness.ts`](../../tests/helpers/web-test-harness.ts)。
 
 ---
@@ -9,7 +9,7 @@
 
 ```text
 dispatcher/
-├── cli/                        # CLI 入口（index.ts + onboarding-commands.ts：kdk setup / doctor / serve / web --open / upgrade ...）
+├── cli/                        # CLI 入口（index.ts + onboarding-commands.ts + update-command.ts：kdk setup / doctor / update / serve / web --open ...）
 ├── runtime.ts                  # 运行时装配（Core + Backends + Pro 可选注入）
 ├── config/                     # 内置运维工作流定义（ops.*）
 ├── platforms/                  # 跨平台沙箱抽象（Linux bwrap / macOS / Windows / Docker）

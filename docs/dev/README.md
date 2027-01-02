@@ -1,7 +1,7 @@
 # KestrelDock 研发设计总索引与排障定位表（v0.16.1+）
 
 > **目标**：帮助开发者和 AI 协作者在 **30 秒内** 从任意“故障症状 / 错误码 / 功能需求”精确定位到设计原理文档与真实源码文件。
-> 当前 `v0.16.1+` 主干下 `dispatcher/` 共 **249** 个 `.ts` 源码文件（含 P57 模块化拆分子域、P58 流式输出/回滚/远程运维、P59 `.kdk/` 扩展与 P60 开箱引导），最新一页纸目录导览请优先查看 [`architecture-map.md`](./architecture-map.md)。下方第 3 节保留各专题的历史基线归属导航以便追溯。v3 前端源码位于 `web/src/`（Vite + Preact + TypeScript，构建产物在 `dist/web/`）。
+> 当前 `v0.16.1+` 主干下 `dispatcher/` 共 **250** 个 `.ts` 源码文件（含 P57 模块化拆分子域、P58 流式输出/回滚/远程运维、P59 `.kdk/` 扩展、P60 开箱引导与 `kdk update` 命令），最新一页纸目录导览请优先查看 [`architecture-map.md`](./architecture-map.md)。下方第 3 节保留各专题的历史基线归属导航以便追溯。v3 前端源码位于 `web/src/`（Vite + Preact + TypeScript，构建产物在 `dist/web/`）。
 
 ---
 

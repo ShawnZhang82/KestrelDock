@@ -50,6 +50,7 @@ irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/inst
 kdk web --open      # Launch Web Dashboard + 1-Minute Setup Wizard & Guided Tour
 kdk setup           # Or configure your first cloud/local model in the terminal (60s)
 kdk doctor          # Check Node, real model reachability, tools, ports & MCP wiring
+kdk update          # Upgrade KestrelDock (auto-detects Hub vs GitHub; interactive or --source hub|github)
 kdk install mcp     # Connect local MCP clients (antigravity, claude, gemini, cursor, kimi)
 kdk serve           # Start remote Streamable HTTP MCP gateway (127.0.0.1:8790)
 ```
@@ -57,8 +58,8 @@ kdk serve           # Start remote Streamable HTTP MCP gateway (127.0.0.1:8790)
 ## Core Highlights
 
 - **Zero-Friction Out-of-the-Box UX**: Auto-discovers running local runtimes (Ollama, oMLX, LM Studio, llama.cpp, vLLM) and cloud env keys; 1-step atomic model setup, 4-step getting-started checklist, interactive spotlight tour, actionable error recovery cards, and **Simple / Pro Mode** progressive disclosure.
-- **Built-in Assistants, Agent Groups & Live Streaming**: Chat with `general-assistant` or `ops-assistant` right away (with in-thread specialist handoff, token-level live Markdown streaming, and custom Agents/Groups with persistent memory, Soul prompts, Skills, and MCP tools).
-- **Safe Local Workspace Editing & `.kdk/` Extensions**: Attach any folder via `#` — edits automatically generate `artifacts/changes.diff` with SHA-256 conflict-checked **one-click rollback**, plus non-disruptive read-only `.kdk/` project extensions (`instructions.md`, `skills/*/SKILL.md`, `workflows/*.yaml`).
+- **Built-in Assistants, Agent Groups & Live Streaming**: Chat with `general-assistant` or `ops-assistant` right away (with in-thread specialist handoff, token-level live Markdown streaming with real-time token/cost meter, and custom Agents/Groups with persistent memory, Soul prompts, Skills, and MCP tools).
+- **Safe Local Workspace Editing & `.kdk/` Extensions**: Attach any folder via `#` — edits automatically generate `artifacts/changes.diff` with SHA-256 conflict-checked **one-click rollback**, plus non-disruptive read-only `.kdk/` project extensions (`instructions.md`, `skills/*/SKILL.md`, `workflows/*.yaml`) with Dashboard inspection and one-click starter scaffolding.
 - **Workflow Studio & Quality Gates**: Author versioned DAG workflows (with `team` stages, deterministic deliverable checks, and 3-gate human approvals), or distill a successful chat directly into a reusable workflow.
 - **Multi-Node Federation & Cross-Platform Sandboxes**: Federate macOS, Linux, and Windows machines over Tailscale/LAN with native OS sandboxes (Seatbelt, unprivileged `bwrap`, Windows Job Objects), zero-model remote ops (`run_node_shell`, `ops.host-change`, `bootstrap_vps_node`), and Hub-cached self-healing fleet upgrades.
 

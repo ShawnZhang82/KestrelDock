@@ -447,6 +447,20 @@ test('kdk update on Hub control node supports --scope all fleet orchestration an
     assert.equal(fleetRes.scope, 'all');
     assert.equal((startedOpts as Record<string, unknown> | null)?.['scope'], 'all');
     assert.equal((startedOpts as Record<string, unknown> | null)?.['confirm'], true);
+
+    // Explicit --hub-token is scrubbed from error messages on failure
+    const secretLeakCheck = await runKdkUpdateCommand(hubDisp, {
+      source: 'hub',
+      hubUrl: 'http://127.0.0.1:1',
+      hubToken: 'super_secret_cli_hub_tok_999',
+      yes: true,
+      runtimeRoot: pkgDir,
+      currentVersion: '0.16.1',
+      fetchImpl: async () => { throw new Error('boom with super_secret_cli_hub_tok_999'); },
+      logImpl: () => {},
+    });
+    assert.equal(secretLeakCheck.ok, false);
+    assert.equal(secretLeakCheck.message.includes('super_secret_cli_hub_tok_999'), false, 'explicit --hub-token must be redacted from error output');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

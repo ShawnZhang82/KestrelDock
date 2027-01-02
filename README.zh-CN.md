@@ -50,6 +50,7 @@ irm https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/inst
 kdk web --open      # 启动 Web Dashboard 并打开浏览器（内置 1 分钟配置向导与页面导览）
 kdk setup           # 或在终端运行 60 秒交互式配置向导，自动探测本机模型/环境变量
 kdk doctor          # 一键体检 Node、模型真实连通性、本机工具、端口与 MCP 接线状态
+kdk update          # 一键升级 KestrelDock（自动识别 Hub/成员/单机身份，支持交互或 --source hub|github 手动选源）
 kdk install mcp     # 一键接入本地 stdio MCP 客户端（antigravity / claude / gemini / cursor / kimi）
 kdk serve           # 启动远程 Streamable HTTP MCP 网关（127.0.0.1:8790）
 ```
@@ -57,8 +58,8 @@ kdk serve           # 启动远程 Streamable HTTP MCP 网关（127.0.0.1:8790�
 ## 核心亮点
 
 - **真·开箱即用与新手引导**：自动探测本机已启动的 Ollama / oMLX / LM Studio / llama.cpp / vLLM 与云端环境变量 Key；提供 **1 步原子配通向导**、可折叠 **4 步新手清单**、**30 秒页面聚光灯导览**、**报错场景化自愈卡** 与 **简洁 / 专业双模式**。
-- **开箱内置助手、群聊与 Token 级流式输出**：内置「通用助手」与「运维管家」（同会话无感专家协作），支持原生 SSE 逐字流式 Markdown 渲染，随时新建专属 Agent 或拉多 Agent 群聊。
-- **本地项目安全编辑、一键回滚与 `.kdk/` 扩展**：输入框打 `#` 即可挂载本机项目目录，文件修改自动生成统一 `changes.diff` 并在抽屉内支持 SHA-256 冲突校验的**一键回滚**；项目根目录可选放置声明式 `.kdk/`（指令/技能/工作流），无侵入、零代码执行。
+- **开箱内置助手、群聊与 Token 级流式输出**：内置「通用助手」与「运维管家」（同会话无感专家协作），支持原生 SSE 逐字流式 Markdown 渲染与实时 Token/费用透出，随时新建专属 Agent 或拉多 Agent 群聊。
+- **本地项目安全编辑、一键回滚与 `.kdk/` 扩展**：输入框打 `#` 即可挂载本机项目目录，文件修改自动生成统一 `changes.diff` 并在抽屉内支持 SHA-256 冲突校验的**一键回滚**；项目根目录可选放置声明式 `.kdk/`（指令/技能/工作流），无侵入、零代码执行，并支持在 Dashboard 项目详情页可视化预览与一键生成示例模板。
 - **可视化工作流与实证质量门禁**：在 Workflow Studio 编排多阶段版本化 DAG（支持 `team` 阶段、确定性交付校验与人工审批），也可将成功对话一键「提炼」为可复用工作流。
 - **多节点联邦与跨平台安全沙箱**：原生支持 macOS Seatbelt、Linux 非特权 `bwrap`、Windows Job Object 隔离；支持零模型远程 Shell 运维（`run_node_shell`、`ops.host-change`、`bootstrap_vps_node`）与 Hub 缓存 Watchdog 自愈升级。
 
@@ -90,7 +91,7 @@ kdk serve           # 启动远程 Streamable HTTP MCP 网关（127.0.0.1:8790�
 
 ### 研发设计与架构文档（[`docs/dev/`](./docs/dev/README.md)）
 - [研发模块设计总索引](./docs/dev/README.md) · [一页架构导览](./docs/dev/architecture-map.md) · [系统架构设计](./docs/dev/architecture.md)
-- [本地开发与发布流程](./docs/dev/development.zh-CN.md) · [统一研发路线图](./docs/dev/roadmap.md) · [Bug 跟踪清单](./docs/dev/bug-tracker.zh-CN.md)
+- [本地开发与发布流程](./docs/dev/development.zh-CN.md) · [统一研发路线图](./docs/dev/roadmap.md) · [Bug 跟踪清单](./docs/dev/bug-tracker.md)
 - [外部 AI 宿主集成 Skill（`AGENT_SKILL.md`）](./docs/integrations/AGENT_SKILL.md)
 
 ## 致谢与参考开源项目

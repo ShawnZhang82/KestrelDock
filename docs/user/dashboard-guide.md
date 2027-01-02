@@ -12,14 +12,16 @@ Legacy v2 has been fully retired: `dispatcher/web/ui*` source files have been re
 # In a source checkout, build backend and static web bundle first
 npm run build
 
-# Default local loopback (recommended for personal use)
-kdk web
+# Default local loopback and open browser automatically (recommended)
+kdk web --open
 
 # Custom port
 kdk web --port 8787
 ```
 
-Open `http://127.0.0.1:8787` in a browser. Language (`中` / `EN`) and theme (`System` / `Light` / `Dark`) switches sit at the bottom of the left rail.
+Open `http://127.0.0.1:8787` in a browser. Language (`中` / `EN`) and theme (`System` / `Light` / `Dark`) switches sit at the bottom of the left rail; the top-right bar adds a **Simple / Pro Mode** toggle and a **`? Guide`** menu (1-Minute Setup Wizard, 30-Second Guided Spotlight Tour, and Core Concepts Quick Reference).
+
+> **Out-of-the-Box Onboarding:** On first launch without a live reachable model, the 3-step **Setup Wizard** opens automatically to scan local runtimes (Ollama / oMLX / LM Studio / llama.cpp / vLLM) or connect 1 cloud API key atomically. The Conversation welcome screen displays a collapsible **4-step onboarding checklist**, and common chat errors (`ECONNREFUSED`, `401`, `429`, `model_not_found`) render plain-language recovery cards with 1-click fix buttons.
 
 > **Security:** Keep `kdk web` bound to `127.0.0.1` and reach remote Hubs via SSH port forwarding (`ssh -L 8787:127.0.0.1:8787 user@hub`) or a controlled tunnel. With `allowRemote=true`, all `/api/*` requests enforce Bearer authentication and platform-admin ACLs. Static pages are served with a strict CSP (`script-src 'self'`) and `nosniff`.
 
@@ -39,7 +41,8 @@ Open `http://127.0.0.1:8787` in a browser. Language (`中` / `EN`) and theme (`S
 - **Two system daily assistants**: `general-assistant` (default) and **KDK Ops Specialist** (`ops-assistant`, KDK 网络运维管家). Built-in role subagents never appear in the daily chat dropdown.
 - **Ask ops questions in `general-assistant`**: `general-assistant` calls `consult_ops_assistant` to hand ops questions or `ops.*` workflow requests to `ops-assistant` as a child task inside the same `cht_` session. You see one short handoff line from `general-assistant`, then an independent `ops-assistant` reply bubble with its full tables and workflow cards — one conversation, no new thread. You can also select `ops-assistant` directly from the dropdown.
 - Assistant replies render rich Markdown (headings, bold/italic, lists, tables, syntax-highlighted code blocks, blockquotes, safe links), with a Copy MD button on the message header; user bubbles remain plain text.
-- **Live progress indicator**: while running, the status bubble updates every ~2.5s with active tool calls (e.g. `Calling tool ops_node_status…`) or reasoning turns, and shows explicit **Ops Specialist** labels (`Ops Specialist is calling tool …` / `正在调用工具…` in zh) when the ops child task is active.
+- **Live progress, token streaming & cost meter**: while running, the status bubble renders incremental token-level Markdown via SSE (`text_delta`), an elapsed timer, a compact live token & estimated cost chip (`~N tok` while streaming, updating to exact reported tokens & estimated USD cost / `local $0` after each model turn), collapsible live tool trace steps, and explicit **Ops Specialist** labels when the ops child task is active.
+- **Unified diff & 1-click safe rollback**: workspace edits generate `artifacts/changes.diff`, previewable directly inside the right drawer with SHA-256 conflict-checked rollback.
 - `Omni-Composer` has **Agent / Team / Arena / Workflow** tabs. In **Workflow** mode, leaving the box empty uses workflow defaults or you can enter JSON inputs; the run is attached to the **current conversation (or a newly created thread if none)**. Malformed JSON and missing required inputs surface explicit errors inside that conversation instead of orphan runs.
 - **Live workflow cards & drawer**: inline workflow cards self-poll every 2.5s for status and approval gates (with inline Approve/Reject), and the right detail drawer polls every 2s for stages/artifacts while open. Only workflows belonging to the active chat thread render on chat; empty welcome screens never show global workflow runs. Deliverable chips open the right preview drawer (Markdown, code diff, images, native MP4 playback, downloads).
 - **Chat deletion (sidebar `⋯` → Delete)**: three modes — `chat_only` (default: removes chat history, cancels non-terminal child tasks/workflows and prevents late replies, keeps session & audit), `cleanup` (quarantines files, removes bound session, keeps task audit rows & detaches workflow session links), and `all` (permanently deletes task & workflow records; **confirm dialog only — no full-title typing**). Non-terminal tasks or workflows produce blockers (`session_has_blockers`, HTTP 409) and can be cancelled in one click inside the dialog. **Work & Tasks → Sessions** uses the matching two-mode session deletion (`cleanup` / `all`) and the same cascade/blocker rules.
@@ -47,9 +50,9 @@ Open `http://127.0.0.1:8787` in a browser. Language (`中` / `EN`) and theme (`S
 ### 3.2 Work & Tasks (`任务与工作`)
 Three tabs: `Tasks` | `Sessions` | `Projects` (中文 `任务监控 | 会话管理 | 项目`).
 
-- **Tasks**: Compact table (10 rows/page default) with role, status, node, time-window filters, keyword search, manual or 5s auto-refresh, collapsible queue fairness and worker scaling cards, and Quick Dispatch modal. Clicking a row opens a 5-tab detail modal (Overview & Result, Diff & Approval with note/review/cancel/approve/reject, Events with SSE stream, Worker Log snapshot + live stream, Artifacts preview/download).
+- **Tasks**: Compact table (10 rows/page default) with role, status, node, time-window filters, keyword search, manual or 5s auto-refresh, collapsible queue fairness and worker scaling cards, and Quick Dispatch modal. Clicking a row opens a 5-tab detail modal (Overview & Result with token breakdown & estimated cost, Diff & Approval with note/review/cancel/approve/reject, Events with SSE stream, Worker Log snapshot + live stream, Artifacts preview/download).
 - **Sessions**: Node scope (current/all/specific), mode filters (`active`/`pinned`/`session`/`project`/`archived`), debounced search, manual session creation, and paginated table (default 10). Session detail modal provides turn timeline, inline rename, pin, archive, promote to project, follow-up dispatch, and **two-mode safe deletion** (`cleanup` file quarantine preserving audit rows and detaching workflow session links, or `all` deleting task/workflow/context records; both require a blocker-free preview and simple dialog confirmation, **no full-title typing**). Non-terminal workflows block with `active_workflow` until cancelled or finished.
-- **Projects**: **Project tabs** above (with search and show/hide archived toggle), and an inline detail panel below for the selected project: edit/save title & description, archive/unarchive, dispatch task in project, Outputs list, `PROJECT.md` context, remove/unbind (keep files), and `delete files` for local managed projects. Create (`create` with optional `git_init`) and Attach (`attach`) flows are built in.
+- **Projects**: **Project tabs** above (with search and show/hide archived toggle), and a detail modal for the selected project: edit/save title & description, archive/unarchive, dispatch task in project, Outputs list, `PROJECT.md` context, **`.kdk/` Project Extensions** (live inspection of `instructions.md`, `skills/`, `workflows/`, `verification.yaml`, warnings, plus non-destructive 1-click **Scaffold `.kdk/`**), **Verification Harness (P48)**, remove/unbind (keep files), and `delete files` for local managed projects. Create (`create` with optional `git_init`) and Attach (`attach`) flows are built in.
 
 ### 3.3 Workflows (`工作流`)
 Four tabs: Catalog & Studio, Runs & Approvals, Templates & Import/Export, Fleet & Tools.

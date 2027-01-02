@@ -64,6 +64,18 @@ interface ParsedArgs {
   flags: Record<string, string | boolean>;
 }
 
+const STANDALONE_BOOL_FLAGS = new Set([
+  'yes',
+  'check',
+  'dry-run',
+  'force',
+  'no-restart',
+  'help',
+  'all',
+  'open',
+  'json',
+]);
+
 function parseArgs(argv: string[]): ParsedArgs {
   const command = argv[0] ?? 'help';
   const positionals: string[] = [];
@@ -75,6 +87,8 @@ function parseArgs(argv: string[]): ParsedArgs {
       flags['follow'] = true;
     } else if (token === '-y') {
       flags['yes'] = true;
+    } else if (token === '-h') {
+      flags['help'] = true;
     } else if (token.startsWith('--')) {
       const eqIdx = token.indexOf('=');
       if (eqIdx > 0) {
@@ -82,7 +96,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       } else {
         const key = token.slice(2);
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('-')) {
+        if (!STANDALONE_BOOL_FLAGS.has(key) && next !== undefined && !next.startsWith('-')) {
           flags[key] = next;
           i += 1;
         } else {
@@ -1820,6 +1834,27 @@ async function main(): Promise<void> {
       }
       case 'update':
       case 'upgrade': {
+        if (boolFlag(parsed.flags, 'help') || parsed.positionals[0] === 'help') {
+          console.log(`Usage: kdk update [vX.Y.Z] [options]  (alias: kdk upgrade)
+
+Auto-detects node identity (Hub / Hub-managed member / standalone) to recommend
+upgrading via Hub or directly from GitHub, with manual interactive or flag choice.
+
+Options:
+  --source <auto|hub|github>   Upgrade source (default: auto)
+  --check | --dry-run          Preview target version & plan without modifying files
+  --version <vX.Y.Z>           Pin target release tag (alias: --tag)
+  --scope <self|hub|nodes|all> Hub-node rollout scope (default: self)
+  --nodes <id1,id2>            Comma-separated target node IDs for Hub/fleet rollout
+  --hub-url <url>              Explicit Hub origin (pair with --hub-token)
+  --hub-token <token>          Explicit Hub Bearer token
+  --repo <owner/repo>          Override GitHub repo (default: ShawnZhang82/KestrelDock)
+  --force                      Reinstall even when already on target version
+  --no-restart                 Install/stage files without restarting background services
+  --yes | -y                   Skip interactive menus and confirmation prompts
+  --json                       Output machine-readable JSON`);
+          break;
+        }
         await dispatcher.init({ recoverOrphaned: false });
         const rawSource = strFlag(parsed.flags, 'source');
         const rawScope = strFlag(parsed.flags, 'scope');

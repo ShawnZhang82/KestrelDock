@@ -21,7 +21,8 @@
 
 | 目标 | 支持的路径 |
 | --- | --- |
-| 托管算力节点 | 在 Hub 上执行 `kdk fleet sync`，通常使用节点的 KDK Agent 部署通道。 |
+| 任意节点交互式 CLI 升级 | 在本机直接执行 `kdk update`（别名 `kdk upgrade`）：自动按节点身份（Hub / Hub 纳管成员 / 独立单机）推荐「从 Hub 升级」或「直连 GitHub 校验升级」，并支持交互菜单或 `--source auto\|hub\|github` 手动切换（支持 `--check`、`--version vX.Y.Z`、`--scope self\|hub\|nodes\|all`、`-y`）。 |
+| 托管算力节点 | 在 Hub 上执行 `kdk fleet sync`（或在节点本机执行 `kdk update --source hub`），通常使用节点的 KDK Agent 部署通道。 |
 | 无法访问 GitHub 的节点 | 必要时先进行一次经过身份验证的离线引导，再通过 Hub Release 缓存执行 `kdk fleet sync`。 |
 | 源码链接的 Hub | 使用 Dashboard Node Ops 升级流程或维护者文档中的流程。`kdk fleet sync` 面向节点，不会升级 Hub 自身。 |
 | 开发源码目录 | 显式拉取、构建并重启相关服务，不要把源码目录当作不可变托管 Release。 |
