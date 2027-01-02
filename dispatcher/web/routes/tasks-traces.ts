@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { TaskStatus } from '../../core/types.js';
+import { PolicyViolationError } from '../../core/policy.js';
 import { HttpRequestError, readJsonBody, safeDecodePathSegment, sendJson, streamFileToResponse, type WebRouteContext } from '../http.js';
 import { getWorkspaceFileResponseHeaders, resolveSafeWorkspaceFileForDelivery } from '../../core/chat-file-attachments.js';
 import { parseFederatedRunId } from '../../core/node-federation.js';
@@ -132,6 +133,46 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
     } catch (err) {
       sendJson(res, 404, {
         error: { code: 'not_found', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  // /api/tasks/:runId/rollback/preview
+  const rollbackPreviewMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/rollback\/preview$/);
+  if (method === 'GET' && rollbackPreviewMatch?.[1]) {
+    const runId = safeDecodePathSegment(rollbackPreviewMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    try {
+      sendJson(res, 200, dispatcher.previewTaskRollback(runId));
+    } catch (err) {
+      sendJson(res, 404, {
+        error: { code: 'not_found', message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    return true;
+  }
+
+  // /api/tasks/:runId/rollback
+  const rollbackMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/rollback$/);
+  if (method === 'POST' && rollbackMatch?.[1]) {
+    const runId = safeDecodePathSegment(rollbackMatch[1]);
+    if (!auth.getAuthorizedTask(runId, apiPrincipal)) {
+      sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
+      return true;
+    }
+    const body = await readJsonBody(req);
+    const force = body['force'] === true;
+    try {
+      sendJson(res, 200, dispatcher.rollbackTaskChanges(runId, { force }));
+    } catch (err) {
+      const code = err instanceof PolicyViolationError ? err.code : 'rollback_failed';
+      const status = code === 'rollback_conflict' || code === 'already_rolled_back' ? 409 : 400;
+      sendJson(res, status, {
+        error: { code, message: err instanceof Error ? err.message : String(err) },
       });
     }
     return true;

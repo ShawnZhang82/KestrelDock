@@ -252,6 +252,8 @@ export interface ChatCompletionRequest {
   adapterId?: string | null;
   /** Internal override supplied by ResilientBackendRouter when rotating keys in a pool. */
   apiKeyOverride?: string;
+  /** P58.1b: Optional live token-level text delta callback (enables SSE streaming when supported). */
+  onTextDelta?: (delta: string) => void;
   /** Internal compatibility flags supplied by backend config or router. */
   compatOverride?: BackendCompatOptions;
   /** Optional hook invoked whenever the router fails over to another key or model. */
@@ -1270,6 +1272,8 @@ export interface WorkerExecutionContext {
   signal: AbortSignal;
   onPid: (pid: number, pgid: number) => void;
   onEvent: (event: Record<string, unknown>) => void;
+  /** P58.1b: Optional live incremental assistant text emitter (pure in-memory stream bus). */
+  onTextDelta?: (delta: string, options?: { reset?: boolean }) => void;
 }
 
 export type TaskFulfillment = 'complete' | 'partial' | 'context_only';

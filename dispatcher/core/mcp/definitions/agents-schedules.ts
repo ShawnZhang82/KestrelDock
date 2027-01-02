@@ -141,46 +141,6 @@ export function buildAgentScheduleToolDefinitions(): Tool[] {
       },
     },
     {
-      name: 'create_agent_workflow',
-      description: 'Create and start a bounded Agent DAG workflow. The spec is strictly validated; each node must pin an Agent or provide Agent requirements. Returns immediately with a workflow ID.',
-      inputSchema: {
-        type: 'object',
-        required: ['spec'],
-        additionalProperties: false,
-        properties: { spec: { type: 'object', additionalProperties: true } },
-      },
-    },
-    {
-      name: 'get_agent_workflow',
-      description: 'Get a workflow status, persisted specification, and per-node execution state.',
-      inputSchema: { type: 'object', required: ['workflow_id'], additionalProperties: false, properties: { workflow_id: { type: 'string' } } },
-    },
-    {
-      name: 'list_agent_workflows',
-      description: 'List recent Agent DAG workflows.',
-      inputSchema: { type: 'object', additionalProperties: false, properties: { limit: { type: 'integer', minimum: 1, maximum: 100, default: 50 } } },
-    },
-    {
-      name: 'wait_for_agent_workflow',
-      description: 'Wait briefly for a workflow to progress or finish, then return current node states.',
-      inputSchema: { type: 'object', required: ['workflow_id'], additionalProperties: false, properties: { workflow_id: { type: 'string' }, timeout_seconds: { type: 'integer', minimum: 0, maximum: 300, default: 25 } } },
-    },
-    {
-      name: 'resume_agent_workflow',
-      description: 'Explicitly continue an interrupted/partial workflow. Existing child run IDs are never replayed; unknown remote dispatch outcomes fail closed.',
-      inputSchema: { type: 'object', required: ['workflow_id'], additionalProperties: false, properties: { workflow_id: { type: 'string' } } },
-    },
-    {
-      name: 'cancel_agent_workflow',
-      description: 'Cancel active child tasks and prevent pending workflow nodes from being released.',
-      inputSchema: { type: 'object', required: ['workflow_id'], additionalProperties: false, properties: { workflow_id: { type: 'string' } } },
-    },
-    {
-      name: 'get_agent_workflow_events',
-      description: 'Read a paginated append-only Agent workflow event history.',
-      inputSchema: { type: 'object', required: ['workflow_id'], additionalProperties: false, properties: { workflow_id: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 }, after_id: { type: 'integer', minimum: 0, default: 0 } } },
-    },
-    {
       name: 'list_schedules',
       description: 'List resident & scheduled Agents/Workflows with status, next wake time, circuit breaker state, and 7-day preflight skip stats.',
       inputSchema: {

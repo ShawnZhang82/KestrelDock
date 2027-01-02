@@ -1419,6 +1419,17 @@ export const api = {
   getAgentConfig: (id: string) => apiJson<{ agent: AgentConfigDetail }>(`/api/agents/${encodeURIComponent(id)}`),
   getTeams: () => apiJson<{ teams?: TeamSummary[] }>('/api/teams'),
   getProjects: () => apiJson<{ projects?: ProjectSummary[] }>('/api/projects'),
+  getProjectExtensions: (id: string) =>
+    apiJson<{
+      project_id: string;
+      has_kdk_dir: boolean;
+      has_project_md: boolean;
+      has_verification_yaml: boolean;
+      instructions: { present: boolean; relative_path?: string; size_bytes?: number; truncated?: boolean; preview?: string };
+      skills: Array<{ id: string; name: string; description: string; relative_path: string; size_bytes: number }>;
+      workflows: Array<{ id: string; name: string; description: string; relative_path: string; size_bytes: number }>;
+      warnings: string[];
+    }>(`/api/projects/${encodeURIComponent(id)}/extensions`),
   getTasks: (opts?: { limit?: number; approvalStatus?: string; status?: string }) => {
     const params = new URLSearchParams({ limit: String(opts?.limit ?? 40) });
     if (opts?.approvalStatus) params.set('approval_status', opts.approvalStatus);
@@ -1426,9 +1437,38 @@ export const api = {
     return apiJson<{ tasks?: TaskSummary[] }>(`/api/tasks?${params.toString()}`);
   },
   getTaskDiff: (runId: string) =>
-    apiJson<{ diff?: string; changed_files?: string[]; patch?: string; summary?: string }>(
+    apiJson<{ diff?: string; changed_files?: string[]; patch?: string; patch_diff?: string; summary?: string }>(
       `/api/tasks/${encodeURIComponent(runId)}/diff`,
     ),
+  previewTaskRollback: (runId: string) =>
+    apiJson<{
+      available: boolean;
+      already_rolled_back: boolean;
+      rolled_back_at: string | null;
+      workspace_root: string | null;
+      diff_available: boolean;
+      changed_files: string[];
+      conflict_count: number;
+      files: Array<{
+        path: string;
+        action: 'restore' | 'delete';
+        rollbackable: boolean;
+        conflict: boolean;
+        current_state: string;
+        reason?: string;
+      }>;
+    }>(`/api/tasks/${encodeURIComponent(runId)}/rollback/preview`),
+  rollbackTaskChanges: (runId: string, force = false) =>
+    apiJson<{
+      ok: boolean;
+      restored: string[];
+      deleted: string[];
+      skipped: string[];
+      rolled_back_at: string;
+    }>(`/api/tasks/${encodeURIComponent(runId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
   approveTask: (runId: string, note: string) =>
     apiJson<Record<string, unknown>>(`/api/tasks/${encodeURIComponent(runId)}/approve`, {
       method: 'POST',

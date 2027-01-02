@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectDeviceInfo } from '../../core/device-identity.js';
+import { loadProjectExtensions } from '../../core/project-extensions.js';
 import { assertWorkspaceAllowed, PolicyViolationError } from '../../core/policy.js';
 import { GatewayAuthStore } from '../../core/remote-server.js';
 import { SessionDeletionError } from '../../core/session-deletion-service.js';
@@ -221,6 +222,64 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
       }
       return true;
     }
+  }
+
+  const projectExtensionsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/extensions$/);
+  if ((method === 'GET' || method === 'HEAD') && projectExtensionsMatch?.[1]) {
+    const id = safeDecodePathSegment(projectExtensionsMatch[1]);
+    const proj = dispatcher.projectManager.getProject(id, { tenantId: apiPrincipal?.tenantId });
+    if (!proj) {
+      sendJson(res, 404, { error: { code: 'project_not_found', message: `Project not found: ${id}` } });
+      return true;
+    }
+    const ext = dispatcher.projectManager.isLocalProject(proj)
+      ? loadProjectExtensions(proj.root_path)
+      : {
+          rootPath: proj.root_path,
+          hasKdkDir: false,
+          hasProjectMd: false,
+          hasVerificationYaml: false,
+          instructions: null,
+          skills: [],
+          workflows: [],
+          warnings: [],
+        };
+    if (method === 'HEAD') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end();
+      return true;
+    }
+    sendJson(res, 200, {
+      project_id: proj.id,
+      has_kdk_dir: ext.hasKdkDir,
+      has_project_md: ext.hasProjectMd,
+      has_verification_yaml: ext.hasVerificationYaml,
+      instructions: ext.instructions
+        ? {
+            present: true,
+            relative_path: ext.instructions.relativePath,
+            size_bytes: ext.instructions.sizeBytes,
+            truncated: ext.instructions.truncated,
+            preview: ext.instructions.content.slice(0, 600),
+          }
+        : { present: false },
+      skills: ext.skills.map((s) => ({
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        relative_path: s.relativePath,
+        size_bytes: s.sizeBytes,
+      })),
+      workflows: ext.workflows.map((w) => ({
+        id: w.id,
+        name: w.name,
+        description: w.description,
+        relative_path: w.relativePath,
+        size_bytes: w.sizeBytes,
+      })),
+      warnings: ext.warnings,
+    });
+    return true;
   }
 
   const projectVerificationScaffoldMatch = pathname.match(

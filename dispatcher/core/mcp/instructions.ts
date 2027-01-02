@@ -65,7 +65,7 @@ export function buildMcpServerInstructions(params: McpInstructionsParams = {}): 
     sections.push(
       '',
       '## Workflows, Agents & Schedules',
-      '- Prefer P15 platform workflows (`list_workflows` -> `start_workflow_run` -> `wait_for_workflow_run`) over legacy `*_agent_workflow` tools.',
+      '- Run versioned P15 platform workflows with `list_workflows` -> `start_workflow_run` -> `wait_for_workflow_run`.',
       '- **Approval-gated system config changes (zero-model, works on model-less nodes)**: call `start_workflow_run({ workflow_id: "ops.host-change", inputs: { target_node, channel: "auto", reason, inspect_command, apply_command, verify_command, rollback_command } })`. It runs read-only inspection first, pauses at `awaiting_approval`, and executes `apply_command` + `verify_command` only after human approval.',
       '- When any workflow pauses at `awaiting_approval`, inspect with `list_pending_approvals` and `get_workflow_approval_context`, present the diff/commands/rollback to the human user, and only after explicit confirmation call `approve_workflow_stage`.',
       '- Use `list_agents` / `plan_agent_route` to discover configured agents (including `ops-assistant` and `general-assistant`), `list_schedules` / `manage_schedule` for recurring jobs, and `get_agent_memory` / `put_agent_memory` for persistent notes or rules.',

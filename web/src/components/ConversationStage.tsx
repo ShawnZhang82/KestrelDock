@@ -657,6 +657,12 @@ export function ConversationStage({
                     )}
                   </div>
                 </div>
+                {workingProgress?.streamedText && (
+                  <div class="msg-body md-msg-body working-stream-body" data-working-stream-text>
+                    <MarkdownMessage text={workingProgress.streamedText} lang={lang} />
+                    <span class="stream-cursor" aria-hidden="true" />
+                  </div>
+                )}
                 {workingProgress && workingProgress.info.recentSteps.length > 0 && (
                   <details class="working-trace-details" data-working-trace>
                     <summary class="working-trace-summary">

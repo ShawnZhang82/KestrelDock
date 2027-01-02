@@ -9,7 +9,6 @@ import { parse as parseYaml } from 'yaml';
 import { fetchAllowedReleaseAsset, verifyAndCacheReleaseTarball } from '../../dispatcher/core/release-updater.js';
 import { McpClientPool } from '../../dispatcher/core/mcp-client-pool.js';
 import { WorkflowPlatformCoordinator } from '../../dispatcher/core/workflow-coordinator.js';
-import { AgentWorkflowRunner } from '../../dispatcher/core/dispatcher/agent-workflow-runner.js';
 import { ProjectManager } from '../../dispatcher/core/project-manager.js';
 import { LinuxReflinkWorkspaceProvider } from '../../dispatcher/platforms/linux.js';
 import { StateStore } from '../../dispatcher/core/state-store.js';
@@ -189,87 +188,6 @@ test('BUG-062: workflow launch cleanup clears maps on success and never leaks un
     assert.deepEqual(unhandled, []);
   } finally {
     process.off('unhandledRejection', onUnhandled);
-  }
-});
-
-test('BUG-062: AgentWorkflowRunner launch cleanup never leaks unhandled rejections when stateStore throws', async () => {
-  const unhandled: unknown[] = [];
-  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
-  process.on('unhandledRejection', onUnhandled);
-  try {
-    const fake = {
-      activeAgentWorkflowRuns: new Map<string, Promise<void>>(),
-      cancelledAgentWorkflows: new Set<string>(['aw_err_1']),
-      stateStore: { getAgentWorkflow: () => { throw new Error('sqlite closed'); } },
-      executeAgentWorkflow: async () => { throw new Error('runner failed'); },
-    };
-    (AgentWorkflowRunner.prototype as unknown as { launchAgentWorkflowRun: (this: unknown, id: string) => void })
-      .launchAgentWorkflowRun.call(fake, 'aw_err_1');
-    await new Promise((r) => setTimeout(r, 50));
-    assert.equal(fake.activeAgentWorkflowRuns.size, 0);
-    assert.equal(fake.cancelledAgentWorkflows.size, 0);
-    assert.deepEqual(unhandled, []);
-  } finally {
-    process.off('unhandledRejection', onUnhandled);
-  }
-});
-
-test('BUG-063: cancelling AgentWorkflow during in-flight dispatch stops new nodes, cancels in-flight child and keeps cancelled status', async () => {
-  const tmp = tmpDir('kdk-b063-');
-  const store = new StateStore(path.join(tmp, 'state.sqlite'), path.join(tmp, 'runs'));
-  try {
-    const spec = {
-      version: 1,
-      max_parallel: 3,
-      failure_policy: 'stop',
-      nodes: [1, 2, 3, 4].map((i) => ({ id: `n${i}`, agent_id: 'builtin:general/tool_runner', task: `task ${i}`, depends_on: [] })),
-    };
-    store.createAgentWorkflow({ workflowId: 'wf_cancel_race', batchId: 'awb_cancel_race', spec, maxParallel: 3 });
-    store.updateAgentWorkflow('wf_cancel_race', 'queued', {
-      result: {
-        version: 1,
-        cancelRequested: false,
-        nodes: Object.fromEntries(spec.nodes.map((n) => [n.id, {
-          nodeId: n.id, status: 'pending', runId: null, summary: null, errorCode: null, startedAt: null, finishedAt: null,
-        }])),
-      },
-    });
-
-    let dispatchCount = 0;
-    const cancelledIds: string[] = [];
-    const runner = new AgentWorkflowRunner({
-      stateStore: store,
-      nodeFederation: { localNodeId: 'local-node' } as never,
-      dispatchTask: async () => {
-        dispatchCount += 1;
-        const my = dispatchCount;
-        await new Promise((r) => setTimeout(r, 120));
-        return { run_id: `run_child_${my}`, status: 'queued' } as unknown as TaskSummaryView;
-      },
-      cancelTask: async (runId) => { cancelledIds.push(runId); return null; },
-      waitForTasks: async () => {
-        await new Promise((r) => setTimeout(r, 40));
-        return { completed: false, tasks: [] };
-      },
-    });
-
-    (runner as unknown as { launchAgentWorkflowRun: (id: string) => void }).launchAgentWorkflowRun('wf_cancel_race');
-    // Wait until first dispatch started, then cancel while dispatchTaskFn is awaiting.
-    const waitUntil = async (cond: () => boolean, ms = 3000) => {
-      const deadline = Date.now() + ms;
-      while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
-    };
-    await waitUntil(() => dispatchCount >= 1);
-    await runner.cancelAgentWorkflow('wf_cancel_race');
-    await waitUntil(() => (runner as unknown as { activeAgentWorkflowRuns: Map<string, unknown> }).activeAgentWorkflowRuns.size === 0);
-
-    assert.equal(store.getAgentWorkflow('wf_cancel_race')?.status, 'cancelled');
-    assert.equal(dispatchCount, 1, 'must not dispatch further nodes after cancellation');
-    assert.ok(cancelledIds.includes('run_child_1'), `in-flight child must be cancelled, got ${cancelledIds.join(',')}`);
-    assert.equal(store.getAgentWorkflow('wf_cancel_race')?.status, 'cancelled');
-  } finally {
-    store.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 

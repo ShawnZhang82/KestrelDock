@@ -742,6 +742,7 @@ export class CliWorkerAdapter implements WorkerAdapter {
                     streamedText += piece;
                     streamedBytes += pieceBytes;
                   }
+                  ctx.onTextDelta?.(piece);
                   writeLogChunkWithBackpressure(activeLogStream, child.stdout, redactSensitiveText(piece));
                   ctx.onEvent({
                     type: 'cli_worker_acp_update',

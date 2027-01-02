@@ -36,19 +36,11 @@ import {
   buildAgentQualityReport,
   type AgentQualityReport,
 } from './agent-quality-metrics.js';
-import {
-  AgentWorkflowSpecSchema,
-  initialAgentWorkflowResult,
-  parseAgentWorkflowResult,
-  validateAgentWorkflowGraph,
-  type AgentWorkflowExecutionResult,
-  type AgentWorkflowNodeResult,
-  type AgentWorkflowNodeSpec,
-  type AgentWorkflowSpec,
-} from './agent-workflow.js';
+import type { AgentWorkflowSpec } from './agent-workflow.js';
 import { configureDefaultLogRotation } from './log-manager.js';
 import { redactSensitiveJson, redactSensitiveText } from './secret-hygiene.js';
 import { LifecycleManager } from './lifecycle-manager.js';
+import { LiveTextStreamBus } from './live-text-stream.js';
 import { buildOpsReleaseDryRun, createOpsServiceHost } from './ops-host-adapter.js';
 import { buildOpsToolRuntime } from './ops-tool-runtime.js';
 import { buildOpsQueryRuntimeHook } from './ops-query-runtime.js';
@@ -202,7 +194,6 @@ import { isBackendUnavailableError, runZeroModelFallback } from './zero-model-fa
 import { KESTRELDOCK_VERSION } from './version.js';
 import type {
   ApprovalStatus,
-  AgentWorkflowRecord,
   ArtifactEntry,
   BackendHealth,
   CapabilityBinding,
@@ -239,7 +230,6 @@ import {
   type AgentRunDetailView,
   type AgentRunSummaryView,
 } from './dispatcher/agent-operations-service.js';
-import { AgentWorkflowRunner } from './dispatcher/agent-workflow-runner.js';
 import { FleetDeploymentService } from './dispatcher/fleet-deployment-service.js';
 import {
   WorktreeApprovalService,
@@ -315,12 +305,12 @@ export class KestrelDockDispatcher {
   public readonly agentTeams: AgentTeamService;
   public readonly subagentProposals: SubagentProposalService;
   public readonly chatSessionSync: ChatSessionSyncService;
+  public readonly liveTextStream = new LiveTextStreamBus();
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
   private readonly recordedRemoteTerminalRunIds = new Set<string>();
   private chatCompletionTimer: NodeJS.Timeout | null = null;
   private fleetDeploymentService?: FleetDeploymentService;
   private agentOperationsService?: AgentOperationsService;
-  private agentWorkflowRunner?: AgentWorkflowRunner;
   private worktreeApprovalService?: WorktreeApprovalService;
   private executionFabricService?: ExecutionFabricService;
   private observabilityService?: ObservabilityService;
@@ -401,19 +391,6 @@ export class KestrelDockDispatcher {
     return this.agentOperationsService;
   }
 
-  private getAgentWorkflowRunner(): AgentWorkflowRunner {
-    if (!this.agentWorkflowRunner) {
-      this.agentWorkflowRunner = new AgentWorkflowRunner({
-        stateStore: this.stateStore,
-        nodeFederation: this.nodeFederation,
-        dispatchTask: (req, opts) => this.dispatchTask(req, opts),
-        cancelTask: (runId, audit) => this.cancelTask(runId, audit),
-        waitForTasks: (runIds, mode, timeoutSeconds) => this.waitForTasks(runIds, mode, timeoutSeconds),
-      });
-    }
-    return this.agentWorkflowRunner;
-  }
-
   private getWorktreeApprovalService(): WorktreeApprovalService {
     if (!this.worktreeApprovalService) {
       this.worktreeApprovalService = new WorktreeApprovalService({
@@ -482,6 +459,7 @@ export class KestrelDockDispatcher {
         platform: this.platform,
         scheduler: this.scheduler,
         validator: this.validator,
+        liveTextStream: this.liveTextStream,
         deploymentProviders: this.deploymentProviders,
         executionFabric: this.executionFabric,
         retryTimers: this.retryTimers,
@@ -975,7 +953,6 @@ export class KestrelDockDispatcher {
     );
     this.getFleetDeploymentService();
     this.getAgentOperationsService();
-    this.getAgentWorkflowRunner();
     this.getWorktreeApprovalService();
     this.getExecutionFabricService();
     this.getObservabilityService();
@@ -1098,9 +1075,7 @@ export class KestrelDockDispatcher {
       this.recoveredRunIds = await this.stateStore.recoverOrphanedTasks(
         this.platform.workspace,
       );
-      recoveredWorkflows =
-        this.stateStore.recoverInterruptedAgentWorkflows()
-        + this.stateStore.recoverInterruptedWorkflowRuns();
+      recoveredWorkflows = this.stateStore.recoverInterruptedWorkflowRuns();
       this.subagentProposals.recoverInterruptedProposals();
       // Reap ledger rows left `executing` by a crash between claim and finish
       // (60 min exceeds every release-stage timeout). `shouldRecover` already
@@ -2010,24 +1985,20 @@ export class KestrelDockDispatcher {
   }
 
   /**
-   * P28.2 — Unified ephemeral DAG entry: delegates to P15 via WorkflowPlatformHook
-   * when Pro workflow_engine is active, falling back cleanly to Core P11.4 otherwise.
+   * P59.1 — Unified ephemeral DAG entry powered solely by the P15 Workflow Platform
+   * (legacy Core P11.4 agent_workflow dual-track retired).
    */
   public async runEphemeralDag(
     rawLegacySpec: unknown,
     options: Parameters<WorkflowPlatformCoordinator['startEphemeralWorkflowRun']>[1] & {
       auditContext?: Partial<TaskAuditContext>;
     } = {},
-  ): Promise<
-    | { engine: 'p15_ephemeral'; run: Awaited<ReturnType<WorkflowPlatformCoordinator['startEphemeralWorkflowRun']>> }
-    | { engine: 'core_p11'; workflow: ReturnType<KestrelDockDispatcher['createAgentWorkflow']> }
-  > {
-    if (this.workflowCoordinator.hasPlatform()) {
-      const run = await this.workflowCoordinator.startEphemeralWorkflowRun(rawLegacySpec, options);
-      return { engine: 'p15_ephemeral', run };
-    }
-    const workflow = this.createAgentWorkflow(rawLegacySpec, options.auditContext);
-    return { engine: 'core_p11', workflow };
+  ): Promise<{
+    engine: 'p15_ephemeral';
+    run: Awaited<ReturnType<WorkflowPlatformCoordinator['startEphemeralWorkflowRun']>>;
+  }> {
+    const run = await this.workflowCoordinator.startEphemeralWorkflowRun(rawLegacySpec, options);
+    return { engine: 'p15_ephemeral', run };
   }
 
   public executeFleetReadinessProposal(
@@ -2482,6 +2453,7 @@ export class KestrelDockDispatcher {
 
   public shutdown(): void {
     this.closed = true;
+    this.liveTextStream.close();
     if (this.chatCompletionTimer) {
       clearInterval(this.chatCompletionTimer);
       this.chatCompletionTimer = null;
@@ -2711,48 +2683,6 @@ export class KestrelDockDispatcher {
     };
   }
 
-  public createAgentWorkflow(
-    ...args: Parameters<AgentWorkflowRunner['createAgentWorkflow']>
-  ): ReturnType<AgentWorkflowRunner['createAgentWorkflow']> {
-    return this.getAgentWorkflowRunner().createAgentWorkflow(...args);
-  }
-
-  public getAgentWorkflow(
-    ...args: Parameters<AgentWorkflowRunner['getAgentWorkflow']>
-  ): ReturnType<AgentWorkflowRunner['getAgentWorkflow']> {
-    return this.getAgentWorkflowRunner().getAgentWorkflow(...args);
-  }
-
-  public listAgentWorkflows(
-    ...args: Parameters<AgentWorkflowRunner['listAgentWorkflows']>
-  ): ReturnType<AgentWorkflowRunner['listAgentWorkflows']> {
-    return this.getAgentWorkflowRunner().listAgentWorkflows(...args);
-  }
-
-  public getAgentWorkflowEvents(
-    ...args: Parameters<AgentWorkflowRunner['getAgentWorkflowEvents']>
-  ): ReturnType<AgentWorkflowRunner['getAgentWorkflowEvents']> {
-    return this.getAgentWorkflowRunner().getAgentWorkflowEvents(...args);
-  }
-
-  public waitForAgentWorkflow(
-    ...args: Parameters<AgentWorkflowRunner['waitForAgentWorkflow']>
-  ): ReturnType<AgentWorkflowRunner['waitForAgentWorkflow']> {
-    return this.getAgentWorkflowRunner().waitForAgentWorkflow(...args);
-  }
-
-  public resumeAgentWorkflow(
-    ...args: Parameters<AgentWorkflowRunner['resumeAgentWorkflow']>
-  ): ReturnType<AgentWorkflowRunner['resumeAgentWorkflow']> {
-    return this.getAgentWorkflowRunner().resumeAgentWorkflow(...args);
-  }
-
-  public cancelAgentWorkflow(
-    ...args: Parameters<AgentWorkflowRunner['cancelAgentWorkflow']>
-  ): ReturnType<AgentWorkflowRunner['cancelAgentWorkflow']> {
-    return this.getAgentWorkflowRunner().cancelAgentWorkflow(...args);
-  }
-
   public cancelTask(
     ...args: Parameters<TaskExecutionEngine['cancelTask']>
   ): ReturnType<TaskExecutionEngine['cancelTask']> {
@@ -2769,6 +2699,18 @@ export class KestrelDockDispatcher {
     ...args: Parameters<WorktreeApprovalService['getPatchPreview']>
   ): ReturnType<WorktreeApprovalService['getPatchPreview']> {
     return this.getWorktreeApprovalService().getPatchPreview(...args);
+  }
+
+  public previewTaskRollback(
+    ...args: Parameters<WorktreeApprovalService['previewTaskRollback']>
+  ): ReturnType<WorktreeApprovalService['previewTaskRollback']> {
+    return this.getWorktreeApprovalService().previewTaskRollback(...args);
+  }
+
+  public rollbackTaskChanges(
+    ...args: Parameters<WorktreeApprovalService['rollbackTaskChanges']>
+  ): ReturnType<WorktreeApprovalService['rollbackTaskChanges']> {
+    return this.getWorktreeApprovalService().rollbackTaskChanges(...args);
   }
 
   public requestReviewForWriter(

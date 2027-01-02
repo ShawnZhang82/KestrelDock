@@ -440,59 +440,6 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     const deniedRunbook = await callMcpAs(teamAToken, 'run_readonly_operation_runbook', { runbook_id: 'inspect_recent_operations' });
     assert.equal(deniedRunbook.result.isError, true, 'the global diagnostic runbook remains platform-only');
     assert.equal(JSON.parse(deniedRunbook.result.content[0]!.text).error.code, 'platform_operator_required');
-    const workflowCreated = await callMcpAs(teamAToken, 'create_agent_workflow', {
-      spec: {
-        version: 1,
-        max_parallel: 1,
-        failure_policy: 'stop',
-        nodes: [{
-          id: 'scan',
-          agent_id: 'builtin:general/tool_runner',
-          task: 'Collect a repository snapshot',
-          inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
-        }],
-      },
-    });
-    assert.notEqual(workflowCreated.result.isError, true);
-    const createdWorkflow = JSON.parse(workflowCreated.result.content[0]!.text) as {
-      workflowId: string; tenantId: string | null;
-    };
-    assert.equal(createdWorkflow.tenantId, teamA.tenant_id);
-
-    const ownWorkflowRead = await callMcpAs(teamAToken, 'get_agent_workflow', {
-      workflow_id: createdWorkflow.workflowId,
-    });
-    assert.notEqual(ownWorkflowRead.result.isError, true);
-    const ownWorkflowEvents = await callMcpAs(teamAToken, 'get_agent_workflow_events', {
-      workflow_id: createdWorkflow.workflowId,
-    });
-    assert.notEqual(ownWorkflowEvents.result.isError, true);
-    const crossTenantWorkflowRead = await callMcpAs(teamBToken, 'get_agent_workflow', {
-      workflow_id: createdWorkflow.workflowId,
-    });
-    assert.equal(crossTenantWorkflowRead.result.isError, true);
-    const crossTenantWorkflowEvents = await callMcpAs(teamBToken, 'get_agent_workflow_events', {
-      workflow_id: createdWorkflow.workflowId,
-    });
-    assert.equal(crossTenantWorkflowEvents.result.isError, true);
-    for (const [toolName, argumentsObj] of [
-      ['wait_for_agent_workflow', { workflow_id: createdWorkflow.workflowId, timeout_seconds: 0 }],
-      ['resume_agent_workflow', { workflow_id: createdWorkflow.workflowId }],
-      ['cancel_agent_workflow', { workflow_id: createdWorkflow.workflowId }],
-    ] as Array<[string, Record<string, unknown>]>) {
-      const deniedWorkflowAction = await callMcpAs(teamBToken, toolName, argumentsObj);
-      assert.equal(deniedWorkflowAction.result.isError, true, `${toolName} must conceal cross-Tenant workflow`);
-    }
-    const teamBWorkflowList = await callMcpAs(teamBToken, 'list_agent_workflows', { limit: 50 });
-    const teamBWorkflowIds = (JSON.parse(teamBWorkflowList.result.content[0]!.text) as {
-      workflows: Array<{ workflowId: string }>;
-    }).workflows.map((workflow) => workflow.workflowId);
-    assert.equal(teamBWorkflowIds.includes(createdWorkflow.workflowId), false);
-    const teamAWorkflowList = await callMcpAs(teamAToken, 'list_agent_workflows', { limit: 50 });
-    const teamAWorkflowIds = (JSON.parse(teamAWorkflowList.result.content[0]!.text) as {
-      workflows: Array<{ workflowId: string }>;
-    }).workflows.map((workflow) => workflow.workflowId);
-    assert.ok(teamAWorkflowIds.includes(createdWorkflow.workflowId));
 
     const tenantToolsResponse = await fetch(`${hubInfo.url}/mcp`, {
       method: 'POST',
@@ -514,9 +461,8 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
     ]) {
       assert.equal(tenantToolNames.includes(registryTool), false, `${registryTool} is platform-scoped`);
     }
-    assert.equal(tenantToolNames.includes('create_agent_workflow'), true);
-    assert.equal(tenantToolNames.includes('get_agent_workflow'), true);
-    assert.equal(tenantToolNames.includes('list_agent_workflows'), true);
+    assert.equal(tenantToolNames.includes('create_agent_workflow'), false, 'P59.1 retired legacy agent_workflow tools');
+    assert.equal(tenantToolNames.includes('list_workflows'), true);
     for (const registryTool of ['list_agents', 'register_agent_version', 'activate_agent_version', 'get_agent_quality_report']) {
       const deniedRegistryCall = await callMcpAs(teamAToken, registryTool, {});
       assert.equal(deniedRegistryCall.result.isError, true, `${registryTool} direct call must be blocked`);
@@ -877,98 +823,9 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
       }],
     };
     try {
+      // P59.1: legacy /api/agent-workflows routes are retired (unauthenticated -> 401, authenticated -> 404, tenant -> 403/404)
       assert.equal((await callApi('/api/agent-workflows')).status, 401);
-
-      const created = await callApi('/api/agent-workflows', {
-        token: teamAToken,
-        method: 'POST',
-        body: {
-          version: 1,
-          max_parallel: 1,
-          failure_policy: 'stop',
-          nodes: [{
-            id: 'scan',
-            agent_id: 'builtin:general/tool_runner',
-            task: 'Collect a repository snapshot',
-            inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
-          }],
-        },
-      });
-      assert.equal(created.status, 202);
-      const createdPayload = await created.json() as { workflow: { workflowId: string; tenantId: string | null; status: string } };
-      const teamAWorkflowId = createdPayload.workflow.workflowId;
-      assert.equal(createdPayload.workflow.tenantId, teamA.tenant_id);
-
-      // Seed a second-Tenant workflow and a legacy unowned row after server start/recovery.
-      const teamBWorkflowId = 'wf_web_tenant_b_seed';
-      const legacyWorkflowId = 'wf_web_legacy_seed';
-      dispatcher!.stateStore.createAgentWorkflow({
-        workflowId: teamBWorkflowId,
-        batchId: 'awb_web_tenant_b_seed',
-        tenantId: teamB.tenant_id,
-        spec: seededSpec,
-        maxParallel: 1,
-      });
-      dispatcher!.stateStore.createAgentWorkflow({
-        workflowId: legacyWorkflowId,
-        batchId: 'awb_web_legacy_seed',
-        spec: seededSpec,
-        maxParallel: 1,
-      });
-
-      const teamAListResponse = await callApi('/api/agent-workflows?limit=100', { token: teamAToken });
-      assert.equal(teamAListResponse.status, 200);
-      const teamAList = await teamAListResponse.json() as { workflows: Array<{ workflowId: string }> };
-      const teamAIds = teamAList.workflows.map((workflow) => workflow.workflowId);
-      assert.ok(teamAIds.includes(teamAWorkflowId));
-      assert.ok(!teamAIds.includes(teamBWorkflowId));
-      assert.ok(!teamAIds.includes(legacyWorkflowId));
-
-      const teamBListResponse = await callApi('/api/agent-workflows?limit=100', { token: teamBToken });
-      assert.equal(teamBListResponse.status, 200);
-      const teamBList = await teamBListResponse.json() as { workflows: Array<{ workflowId: string }> };
-      const teamBIds = teamBList.workflows.map((workflow) => workflow.workflowId);
-      assert.ok(teamBIds.includes(teamBWorkflowId));
-      assert.ok(!teamBIds.includes(teamAWorkflowId));
-      assert.ok(!teamBIds.includes(legacyWorkflowId));
-
-      assert.equal((await callApi(`/api/agent-workflows/${teamAWorkflowId}`, { token: teamAToken })).status, 200);
-      assert.equal((await callApi(`/api/agent-workflows/${teamAWorkflowId}/events`, { token: teamAToken })).status, 200);
-      assert.equal((await callApi(`/api/agent-workflows/${teamBWorkflowId}`, { token: teamBToken })).status, 200);
-
-      for (const pathname of [
-        `/api/agent-workflows/${teamAWorkflowId}`,
-        `/api/agent-workflows/${teamAWorkflowId}/events`,
-        `/api/agent-workflows/${legacyWorkflowId}`,
-      ]) {
-        const response = await callApi(pathname, { token: teamBToken });
-        assert.equal(response.status, 404, `${pathname} must be concealed from another Tenant`);
-      }
-      for (const action of ['wait', 'resume', 'cancel']) {
-        const response = await callApi(`/api/agent-workflows/${teamAWorkflowId}/${action}`, {
-          token: teamBToken, method: 'POST',
-        });
-        assert.equal(response.status, 404, `${action} must not operate on another Tenant workflow`);
-      }
-      const teamBStatusBefore = dispatcher!.stateStore.getAgentWorkflow(teamBWorkflowId)?.status;
-      const crossTenantCancel = await callApi(`/api/agent-workflows/${teamBWorkflowId}/cancel`, {
-        token: teamAToken, method: 'POST',
-      });
-      assert.equal(crossTenantCancel.status, 404);
-      assert.equal(dispatcher!.stateStore.getAgentWorkflow(teamBWorkflowId)?.status, teamBStatusBefore);
-
-      const ownCancel = await callApi(`/api/agent-workflows/${teamBWorkflowId}/cancel`, {
-        token: teamBToken, method: 'POST',
-      });
-      assert.equal(ownCancel.status, 200);
-      assert.equal((await ownCancel.json() as { workflow: { status: string } }).workflow.status, 'cancelled');
-
-      assert.equal((await callApi('/api/agent-workflows', { token: readOnlyToken })).status, 200);
-      const readOnlyWait = await callApi(`/api/agent-workflows/${teamAWorkflowId}/wait`, {
-        token: readOnlyToken, method: 'POST',
-      });
-      assert.equal(readOnlyWait.status, 403);
-      assert.equal(((await readOnlyWait.json()) as { error: { code: string } }).error.code, 'read_only_token');
+      assert.equal((await callApi('/api/agent-workflows', { token: masterToken })).status, 404);
 
       for (const pathname of ['/api/agents', '/api/agents/quality']) {
         assert.equal((await callApi(pathname, { token: teamAToken })).status, 403, pathname);
@@ -976,16 +833,6 @@ describe('Dual-Mode Daily Session vs. Project Management (~/.kestreldock/project
       assert.equal((await callApi('/api/agents', {
         token: teamAToken, method: 'POST', body: { id: 'tenant-agent' },
       })).status, 403);
-
-      const legacyPlatformRead = await callApi(`/api/agent-workflows/${legacyWorkflowId}`, { token: masterToken });
-      assert.equal(legacyPlatformRead.status, 200);
-      const platformListResponse = await callApi('/api/agent-workflows?limit=100', { token: masterToken });
-      assert.equal(platformListResponse.status, 200);
-      const platformList = await platformListResponse.json() as { workflows: Array<{ workflowId: string }> };
-      const platformIds = platformList.workflows.map((workflow) => workflow.workflowId);
-      assert.ok(platformIds.includes(teamAWorkflowId));
-      assert.ok(platformIds.includes(teamBWorkflowId));
-      assert.ok(platformIds.includes(legacyWorkflowId));
     } finally {
       await web.close();
     }

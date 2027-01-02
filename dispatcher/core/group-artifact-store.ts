@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { ChatFileAttachment } from './chat-file-attachments.js';
+import { computeUnifiedDiff } from './run-file-journal.js';
 
 export const GROUP_ARTIFACT_SPEC_REL_PATH = 'plan.md';
 
@@ -232,6 +233,54 @@ export function snapshotTargetVersion(
   const snapshotAbs = assertSafeWritePath(workspaceDir, snapshotRelPath);
   fs.writeFileSync(snapshotAbs, buf);
   return { relPath: clean, snapshotRelPath, sizeBytes: buf.byteLength };
+}
+
+export function diffArtifactVersions(
+  workspaceDir: string,
+  canonicalRelPath: string,
+  fromVersion: number,
+  toVersion: number,
+): { diff: string; from_path: string; to_path: string } {
+  assertVersion(fromVersion);
+  assertVersion(toVersion);
+  const clean = assertSafeRelativePath(canonicalRelPath);
+  const base = path.basename(clean);
+  const rawExt = path.extname(base);
+  const ext = rawExt || '.md';
+  const stem = (rawExt ? base.slice(0, -rawExt.length) : base) || 'artifact';
+  const fromPath = `versions/${stem}-v${fromVersion}${ext}`;
+  const toPath = `versions/${stem}-v${toVersion}${ext}`;
+  const fromText = readWorkspaceTextSafe(workspaceDir, fromPath);
+  const toText = readWorkspaceTextSafe(workspaceDir, toPath);
+  return {
+    diff: computeUnifiedDiff(clean, fromText, toText),
+    from_path: fromPath,
+    to_path: toPath,
+  };
+}
+
+export function restoreArtifactVersion(
+  workspaceDir: string,
+  canonicalRelPath: string,
+  targetVersion: number,
+  nextVersion: number,
+): { relPath: string; snapshotRelPath: string; sizeBytes: number; restoredFromVersion: number } {
+  assertVersion(targetVersion);
+  assertVersion(nextVersion);
+  const clean = assertSafeRelativePath(canonicalRelPath);
+  if (clean.startsWith('versions/')) throw new Error('Canonical target path must not be inside versions/');
+  const base = path.basename(clean);
+  const rawExt = path.extname(base);
+  const ext = rawExt || '.md';
+  const stem = (rawExt ? base.slice(0, -rawExt.length) : base) || 'artifact';
+  const sourceRelPath = `versions/${stem}-v${targetVersion}${ext}`;
+  const sourceReal = resolveWorkspaceFileSafe(workspaceDir, sourceRelPath);
+  const buf = fs.readFileSync(sourceReal);
+  if (buf.byteLength === 0) throw new Error(`Snapshot version v${targetVersion} is empty`);
+  const canonicalAbs = assertSafeWritePath(workspaceDir, clean);
+  fs.writeFileSync(canonicalAbs, buf);
+  const snap = snapshotTargetVersion(workspaceDir, clean, nextVersion);
+  return { ...snap, restoredFromVersion: targetVersion };
 }
 
 export function buildArtifactFileAttachment(

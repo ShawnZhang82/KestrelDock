@@ -7,6 +7,7 @@ import type { LoadedConfig } from '../../config.js';
 import type { DeploymentTransportProvider } from '../../deployment-transport.js';
 import type { AgentExecutionCheckpointRecord, ExecutionFabricHook, PersistedAgentLocalPlanRecord, PersistedRecoveryPlanRecord, PersistedTaskContractRecord, PersistedVerificationResultRecord } from '../../execution-fabric-hook.js';
 import { LifecycleManager } from '../../lifecycle-manager.js';
+import type { LiveTextStreamBus } from '../../live-text-stream.js';
 import type { McpClientPool } from '../../mcp-client-pool.js';
 import type { NodeCapabilityRequirementSetV1 } from '../../node-capability-requirements.js';
 import type { NodeFederationManager, NodeVirtualLoadDelta } from '../../node-federation.js';
@@ -415,6 +416,7 @@ export interface TaskExecutionEngineDeps {
   platform: PlatformProvider;
   scheduler: TaskScheduler;
   validator: ResultSchemaValidator;
+  liveTextStream?: LiveTextStreamBus;
   deploymentProviders: readonly DeploymentTransportProvider[];
   executionFabric?: ExecutionFabricHook;
   retryTimers: Map<string, NodeJS.Timeout>;

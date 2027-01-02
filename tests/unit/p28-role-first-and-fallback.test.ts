@@ -52,7 +52,7 @@ test('P28.1: AgentRegistry.listAgents preserves default catalog and supports opt
   }
 });
 
-test('P28.2: filterMcpToolDefinitions can hide legacy P11.4 agent workflow tools while preserving group taxonomy', () => {
+test('P28.2 / P59.1: legacy P11.4 agent workflow MCP tools are retired while P15 workflow tools remain exposed', () => {
   const all = [
     ...MCP_TOOL_GROUPS.core,
     ...MCP_TOOL_GROUPS.workflow,
@@ -65,10 +65,9 @@ test('P28.2: filterMcpToolDefinitions can hide legacy P11.4 agent workflow tools
   const trimmed = filterMcpToolDefinitions(all, ['core', 'workflow'], {
     excludeLegacyAgentWorkflows: true,
   });
-  for (const legacyName of LEGACY_AGENT_WORKFLOW_MCP_TOOLS) {
-    assert.equal(trimmed.some((t) => t.name === legacyName), false, `expected ${legacyName} to be filtered`);
+  for (const legacyName of [...LEGACY_AGENT_WORKFLOW_MCP_TOOLS, 'create_agent_workflow']) {
+    assert.equal(trimmed.some((t) => t.name === legacyName), false, `expected retired ${legacyName} to be absent`);
   }
-  assert.ok(trimmed.some((t) => t.name === 'create_agent_workflow'));
   assert.ok(trimmed.some((t) => t.name === 'start_workflow_run'));
 });
 

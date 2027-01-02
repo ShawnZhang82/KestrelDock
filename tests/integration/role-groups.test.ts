@@ -131,9 +131,9 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     assert.equal(storyboarder.adapter, 'generic_agent');
     assert.equal(storyboarder.result_schema, 'schemas/generic-report.json');
 
-    // Includes lifecycle controls, read-only unified asset index tools, P15 workflow tools, P44 Hub ops tools, and P58 remote ops/bootstrap tools.
+    // Includes lifecycle controls, read-only unified asset index tools, P15 workflow tools, P44 Hub ops tools, and P58 remote ops/bootstrap tools (P59.1 retired 7 legacy *_agent_workflow* tools).
     const mcpTools = buildMcpToolDefinitions(dispatcher!);
-    assert.equal(mcpTools.length, 88);
+    assert.equal(mcpTools.length, 81);
     assert.ok(mcpTools.some((tool) => tool.name === 'run_node_shell'));
     assert.ok(mcpTools.some((tool) => tool.name === 'bootstrap_vps_node'));
     assert.ok(mcpTools.some((tool) => tool.name === 'ops_fleet_snapshot'));
@@ -191,16 +191,13 @@ describe('Role Groups, User Overlay (~/.kestreldock/roles), MCP list_roles & Web
     assert.equal(qualitySchema.additionalProperties, false);
     assert.equal(qualitySchema.properties?.['min_sample_size']?.minimum, 5);
     assert.equal(qualitySchema.properties?.['min_sample_size']?.maximum, 100);
-    for (const workflowTool of [
+    for (const retiredTool of [
       'create_agent_workflow', 'get_agent_workflow', 'list_agent_workflows',
       'wait_for_agent_workflow', 'resume_agent_workflow', 'cancel_agent_workflow',
       'get_agent_workflow_events',
     ]) {
-      assert.ok(mcpTools.some((tool) => tool.name === workflowTool), `missing MCP tool ${workflowTool}`);
+      assert.equal(mcpTools.some((tool) => tool.name === retiredTool), false, `retired legacy MCP tool ${retiredTool} must not be exposed`);
     }
-    const workflowCreateTool = mcpTools.find((tool) => tool.name === 'create_agent_workflow');
-    assert.ok(workflowCreateTool);
-    assert.deepEqual((workflowCreateTool.inputSchema as { required?: string[] }).required, ['spec']);
     const dispatchTool = mcpTools.find((tool) => tool.name === 'dispatch_task');
     assert.ok(dispatchTool);
     const dispatchSchema = dispatchTool.inputSchema as { required?: string[]; properties?: Record<string, unknown> };

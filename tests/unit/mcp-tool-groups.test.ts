@@ -20,7 +20,7 @@ test('MCP group assignment is stable and exposes core/workflow/ops', () => {
   assert.deepEqual(Object.keys(MCP_TOOL_GROUPS).sort(), ['core', 'ops', 'workflow']);
   assert.equal(getMcpToolGroup('list_roles'), 'core');
   assert.equal(getMcpToolGroup('dispatch_task'), 'core');
-  assert.equal(getMcpToolGroup('create_agent_workflow'), 'workflow');
+  assert.equal(getMcpToolGroup('start_workflow_run'), 'workflow');
   assert.equal(getMcpToolGroup('approve_operation_proposal'), 'ops');
   assert.equal(getMcpToolGroup('unknown_future_tool'), null);
 });

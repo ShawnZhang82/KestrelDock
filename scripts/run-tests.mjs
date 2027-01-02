@@ -34,7 +34,6 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'integration/group-chat-routes.test.js',
   'unit/group-chat-ui-model.test.js',
   'role-policy/policy.test.js',
-  'integration/agent-workflow-store.test.js',
   'integration/workflow-hard-delete.test.js',
   'integration/workflow-binding-preflight-api.test.js',
   'unit/workflow-binding-preflight.test.js',
@@ -269,6 +268,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/bug-hardening-131-134.test.js',
   'unit/bug-hardening-135-137.test.js',
   'unit/bug-hardening-138-151.test.js',
+  'unit/p58-p59-streaming-rollback-kdk.test.js',
   'unit/p58-ux-enhancements.test.js',
   'unit/mcp-remote-shell-and-instructions.test.js',
 ]);

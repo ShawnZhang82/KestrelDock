@@ -568,6 +568,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
       promptText: string,
     ): Promise<string> => {
       messages.push({ role: 'user', content: promptText });
+      ctx.onTextDelta?.('', { reset: true });
       const synth = await ctx.backend!.chatCompletion(
         {
           model: ctx.capability!.model_id,
@@ -575,6 +576,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           reasoningMode: 'off',
           maxTokens: ctx.capability!.max_output_tokens,
           temperature: 0.1,
+          onTextDelta: (delta) => ctx.onTextDelta?.(delta),
           onFailover: (ev) => {
             ctx.onEvent({ type: 'backend_failover', ...ev });
           },
@@ -639,6 +641,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
       const turnReasoningMode = isForcedFinalTurn ? 'off' : ctx.capability.reasoning_mode;
       const backendStartedAt = Date.now();
       const backendSubjectId = stableMetricSubjectId('backend', ctx.backend.name);
+      if (turn > 1) ctx.onTextDelta?.('', { reset: true });
       const resp = await ctx.backend.chatCompletion(
         {
           model: ctx.capability.model_id,
@@ -649,6 +652,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           thinkingBudget: turnReasoningMode === 'off' ? undefined : ctx.capability.thinking_budget,
           maxTokens: ctx.capability.max_output_tokens,
           temperature: 0.1,
+          onTextDelta: (delta) => ctx.onTextDelta?.(delta),
           onFailover: (ev) => {
             ctx.onEvent({ type: 'backend_failover', ...ev });
           },
@@ -730,6 +734,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
       }
 
       // Record assistant turn requesting tool calls
+      ctx.onTextDelta?.('', { reset: true });
       messages.push({
         role: 'assistant',
         content: resp.content ? resp.content : null,

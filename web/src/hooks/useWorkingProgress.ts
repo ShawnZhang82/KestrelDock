@@ -10,6 +10,8 @@ export interface WorkingProgressSnapshot {
   runId?: string;
   nodeId?: string;
   taskStatus?: string;
+  /** P58.1b: Live incremental assistant text streamed over SSE (`event: text_delta`). */
+  streamedText?: string;
 }
 
 export interface UseWorkingProgressParams {
@@ -42,6 +44,39 @@ export function useWorkingProgress({
   setNextBeforeId,
 }: UseWorkingProgressParams) {
   const [workingProgress, setWorkingProgress] = useState<WorkingProgressSnapshot | null>(null);
+  const [streamedText, setStreamedText] = useState<string>('');
+
+  const activeStreamRunId = sending ? (workingProgress?.runId ?? null) : null;
+
+  useEffect(() => {
+    if (!activeStreamRunId || typeof EventSource === 'undefined') {
+      setStreamedText('');
+      return;
+    }
+    setStreamedText('');
+    let closed = false;
+    const es = new EventSource(`/api/tasks/${encodeURIComponent(activeStreamRunId)}/stream`);
+    const onDelta = (ev: MessageEvent) => {
+      if (closed) return;
+      try {
+        const parsed = JSON.parse(String(ev.data ?? '{}')) as { text?: string; reset?: boolean };
+        const piece = typeof parsed.text === 'string' ? parsed.text : '';
+        if (parsed.reset) {
+          setStreamedText(piece);
+        } else if (piece) {
+          setStreamedText((prev) => (prev.length >= 65536 ? prev : prev + piece));
+        }
+      } catch {
+        // ignore malformed chunk
+      }
+    };
+    es.addEventListener('text_delta', onDelta as EventListener);
+    return () => {
+      closed = true;
+      es.removeEventListener('text_delta', onDelta as EventListener);
+      es.close();
+    };
+  }, [activeStreamRunId]);
 
   useEffect(() => {
     if (!sending) {
@@ -107,8 +142,13 @@ export function useWorkingProgress({
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [activeThreadId, activeThreadIdRef, hasPendingTaskCompletion, setHasEarlierMessages, setMessages, setNextBeforeId]);
 
+  const mergedWorkingProgress = useMemo<WorkingProgressSnapshot | null>(() => {
+    if (!workingProgress) return null;
+    return streamedText ? { ...workingProgress, streamedText } : workingProgress;
+  }, [workingProgress, streamedText]);
+
   return {
-    workingProgress,
+    workingProgress: mergedWorkingProgress,
     setWorkingProgress,
   };
 }

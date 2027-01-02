@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { buildSafeSubprocessEnv } from '../core/secret-hygiene.js';
+import { captureBeforeFileMutation, recordAfterFileMutation } from '../core/run-file-journal.js';
 import type { StateStore } from '../core/state-store.js';
 import type {
   ArtifactEntry,
@@ -624,19 +625,27 @@ async function runGrepTool(
 async function runWriteTool(
   workdir: string,
   args: Record<string, unknown>,
+  journal?: { runDir: string },
 ): Promise<string> {
   const rel = typeof args['path'] === 'string' ? args['path'] : '';
   const content = typeof args['content'] === 'string' ? args['content'] : null;
   if (!rel || content === null) throw new Error('write requires "path" and string "content"');
   const { fullPath, relativePath } = resolveConfinedPath(workdir, rel, { forWrite: true });
+  if (journal) {
+    try { captureBeforeFileMutation({ runDir: journal.runDir, workspaceRoot: workdir, relativePath }); } catch { /* best effort */ }
+  }
   await fsp.mkdir(path.dirname(fullPath), { recursive: true });
   await fsp.writeFile(fullPath, content, 'utf8');
+  if (journal) {
+    try { recordAfterFileMutation({ runDir: journal.runDir, workspaceRoot: workdir, relativePath }); } catch { /* best effort */ }
+  }
   return `Wrote ${Buffer.byteLength(content, 'utf8')} bytes to ${relativePath}`;
 }
 
 async function runEditTool(
   workdir: string,
   args: Record<string, unknown>,
+  journal?: { runDir: string },
 ): Promise<string> {
   const rel = typeof args['path'] === 'string' ? args['path'] : '';
   const oldText = typeof args['old_text'] === 'string' ? args['old_text'] : null;
@@ -661,7 +670,13 @@ async function runEditTool(
     throw new Error(`old_text matches multiple occurrences in ${relativePath}; provide more surrounding context`);
   }
   const updated = existing.slice(0, idx) + newText + existing.slice(idx + oldText.length);
+  if (journal) {
+    try { captureBeforeFileMutation({ runDir: journal.runDir, workspaceRoot: workdir, relativePath }); } catch { /* best effort */ }
+  }
   await fsp.writeFile(fullPath, updated, 'utf8');
+  if (journal) {
+    try { recordAfterFileMutation({ runDir: journal.runDir, workspaceRoot: workdir, relativePath }); } catch { /* best effort */ }
+  }
   return `Updated ${relativePath} successfully`;
 }
 
@@ -738,13 +753,25 @@ export async function executeWorkspaceTool(
         if (!canWrite) {
           throw new Error(`Tool 'write' is forbidden for write_access='${ctx.role.write_access}'`);
         }
-        text = await runWriteTool(ctx.workspace.workdir, args);
+        text = await runWriteTool(
+          ctx.workspace.workdir,
+          args,
+          typeof ctx.stateStore?.getRunDir === 'function' && ctx.runId && !ctx.workspace.isIsolatedWorktree
+            ? { runDir: ctx.stateStore.getRunDir(ctx.runId) }
+            : undefined,
+        );
         break;
       case 'edit':
         if (!canWrite) {
           throw new Error(`Tool 'edit' is forbidden for write_access='${ctx.role.write_access}'`);
         }
-        text = await runEditTool(ctx.workspace.workdir, args);
+        text = await runEditTool(
+          ctx.workspace.workdir,
+          args,
+          typeof ctx.stateStore?.getRunDir === 'function' && ctx.runId && !ctx.workspace.isIsolatedWorktree
+            ? { runDir: ctx.stateStore.getRunDir(ctx.runId) }
+            : undefined,
+        );
         break;
       case 'office_read':
         text = await runOfficeReadTool(ctx.workspace.workdir, args);

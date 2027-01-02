@@ -4,6 +4,15 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type { DispatchRuntimeOptions, TaskSummaryView } from '../dispatcher.js';
 import type { StateStore } from '../state-store.js';
+import {
+  captureBeforeFileMutation,
+  executeRunRollback,
+  previewRunRollback,
+  readRunJournalChangedFiles,
+  recordAfterFileMutation,
+  type RunRollbackPreview,
+  type RunRollbackResult,
+} from '../run-file-journal.js';
 import type { ApprovalStatus, PlatformProvider, TaskRecord, TaskStatus } from '../types.js';
 
 const execFileAsync = promisify(execFile);
@@ -53,9 +62,14 @@ export class WorktreeApprovalService {
     }
     const artifactsDir = this.stateStore.getArtifactsDir(runId);
     const patchPath = path.join(artifactsDir, 'patch.diff');
+    const changesDiffPath = path.join(artifactsDir, 'changes.diff');
     const changedPath = path.join(artifactsDir, 'changed-files.json');
 
-    const patchDiff = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : '';
+    const patchDiff = fs.existsSync(patchPath)
+      ? fs.readFileSync(patchPath, 'utf8')
+      : fs.existsSync(changesDiffPath)
+        ? fs.readFileSync(changesDiffPath, 'utf8')
+        : '';
     let changedFiles: string[] = [];
     if (fs.existsSync(changedPath)) {
       try {
@@ -68,6 +82,9 @@ export class WorktreeApprovalService {
       } catch {
         // ignore malformed metadata
       }
+    }
+    if (changedFiles.length === 0) {
+      changedFiles = readRunJournalChangedFiles(this.stateStore.getRunDir(runId));
     }
 
     return {
@@ -157,11 +174,22 @@ export class WorktreeApprovalService {
         );
       }
 
+      const runDir = this.stateStore.getRunDir(runId);
+      for (const relPath of preview.changed_files) {
+        try {
+          captureBeforeFileMutation({ runDir, workspaceRoot: task.sourceWorkspace, relativePath: relPath });
+        } catch { /* best-effort pre-merge journal */ }
+      }
       await execFileAsync('git', ['apply', patchPath], {
         cwd: task.sourceWorkspace,
         timeout: 15000,
       });
       applied = true;
+      for (const relPath of preview.changed_files) {
+        try {
+          recordAfterFileMutation({ runDir, workspaceRoot: task.sourceWorkspace, relativePath: relPath });
+        } catch { /* best-effort post-merge journal */ }
+      }
     }
 
     if (task.worktreePath) {
@@ -237,5 +265,26 @@ export class WorktreeApprovalService {
 
     if (!updated) throw new Error(`Task ${runId} disappeared after rejection`);
     return this.formatTaskViewFn(updated);
+  }
+
+  /** P58.2b: Preview pre-run file rollback & conflict status for any journaled task. */
+  public previewTaskRollback(runId: string): RunRollbackPreview {
+    const task = this.stateStore.getTask(runId);
+    if (!task) throw new Error(`Unknown run_id: ${runId}`);
+    return previewRunRollback(this.stateStore.getRunDir(runId));
+  }
+
+  /** P58.2b: Execute conflict-checked one-click rollback of a task's workspace mutations. */
+  public rollbackTaskChanges(runId: string, options: { force?: boolean } = {}): RunRollbackResult {
+    const task = this.stateStore.getTask(runId);
+    if (!task) throw new Error(`Unknown run_id: ${runId}`);
+    const result = executeRunRollback(this.stateStore.getRunDir(runId), options);
+    this.stateStore.appendEvent(runId, 'task_rolled_back', {
+      restored: result.restored,
+      deleted: result.deleted,
+      skipped: result.skipped,
+      force: Boolean(options.force),
+    });
+    return result;
   }
 }

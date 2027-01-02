@@ -321,28 +321,166 @@ export class OpenAICompatBackend implements InferenceBackend {
       }
     }
 
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(effectiveApiKey ? { Authorization: `Bearer ${effectiveApiKey}` } : {}),
-        },
-        body: JSON.stringify(body),
-        signal,
-      });
-    } catch (err) {
-      if (signal?.aborted) {
-        throw err;
+    const wantsStream = typeof request.onTextDelta === 'function' && !request.jsonSchema;
+    if (wantsStream) {
+      body['stream'] = true;
+      body['stream_options'] = { include_usage: true };
+    }
+
+    const doFetch = async (payload: Record<string, unknown>): Promise<Response> => {
+      try {
+        return await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(wantsStream ? { Accept: 'text/event-stream, application/json' } : {}),
+            ...(effectiveApiKey ? { Authorization: `Bearer ${effectiveApiKey}` } : {}),
+          },
+          body: JSON.stringify(payload),
+          signal,
+        });
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError' || /timeout/i.test(msg));
+        throw new BackendHttpError({
+          backendName: this.name,
+          kind: isTimeout ? 'timeout' : 'network_error',
+          message: `InferenceBackend '${this.name}' ${isTimeout ? 'timeout' : 'network error'}: ${msg}`,
+        });
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError' || /timeout/i.test(msg));
-      throw new BackendHttpError({
-        backendName: this.name,
-        kind: isTimeout ? 'timeout' : 'network_error',
-        message: `InferenceBackend '${this.name}' ${isTimeout ? 'timeout' : 'network error'}: ${msg}`,
-      });
+    };
+
+    let res = await doFetch(body);
+    // Graceful compatibility fallback for OpenAI-compatible gateways that reject `stream_options` with 400
+    if (wantsStream && res.status === 400 && body['stream_options']) {
+      const errPreview = await res.text().catch(() => '');
+      if (/stream_options|unknown|unrecognized|extra_forbidden/i.test(errPreview)) {
+        const retryBody = { ...body };
+        delete retryBody['stream_options'];
+        res = await doFetch(retryBody);
+      } else {
+        throw new BackendHttpError({
+          backendName: this.name,
+          statusCode: 400,
+          kind: classifyHttpFailure(400, errPreview || 'Bad Request'),
+          message: `InferenceBackend '${this.name}' error (HTTP 400): ${errPreview.trim().slice(0, 300) || 'Bad Request'}`,
+        });
+      }
+    }
+
+    // P58.1b: Parse OpenAI-compatible SSE stream incrementally when upstream replies with text/event-stream
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+    if (res.ok && wantsStream && contentType.includes('text/event-stream') && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let sseBuf = '';
+      let content = '';
+      let reasoningContent = '';
+      let finishReason: string | null = null;
+      let model = request.model;
+      let usage: NonNullable<OpenAIChatWireResponse['usage']> = {};
+      const toolCallMap = new Map<number, { id: string; name: string; arguments: string }>();
+
+      const processLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(payload) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (typeof parsed['model'] === 'string' && parsed['model']) model = parsed['model'];
+        if (parsed['usage'] && typeof parsed['usage'] === 'object') {
+          usage = { ...usage, ...(parsed['usage'] as NonNullable<OpenAIChatWireResponse['usage']>) };
+        }
+        const choices = parsed['choices'];
+        if (!Array.isArray(choices) || choices.length === 0) return;
+        const c0 = choices[0] as Record<string, unknown>;
+        if (typeof c0['finish_reason'] === 'string') finishReason = c0['finish_reason'];
+        const delta = (c0['delta'] && typeof c0['delta'] === 'object'
+          ? (c0['delta'] as Record<string, unknown>)
+          : undefined);
+        if (!delta) return;
+        if (typeof delta['reasoning_content'] === 'string' && delta['reasoning_content']) {
+          reasoningContent += delta['reasoning_content'];
+        }
+        if (typeof delta['content'] === 'string' && delta['content']) {
+          content += delta['content'];
+          try {
+            request.onTextDelta?.(delta['content']);
+          } catch {
+            // Never break inference stream on observer error
+          }
+        }
+        if (Array.isArray(delta['tool_calls'])) {
+          for (const rawTc of delta['tool_calls']) {
+            if (!rawTc || typeof rawTc !== 'object') continue;
+            const tc = rawTc as Record<string, unknown>;
+            const idx = typeof tc['index'] === 'number' ? tc['index'] : toolCallMap.size;
+            const cur = toolCallMap.get(idx) ?? { id: `call_${idx + 1}`, name: '', arguments: '' };
+            if (typeof tc['id'] === 'string' && tc['id']) cur.id = tc['id'];
+            const fn = tc['function'] && typeof tc['function'] === 'object'
+              ? (tc['function'] as Record<string, unknown>)
+              : undefined;
+            if (typeof fn?.['name'] === 'string' && fn['name']) cur.name += fn['name'];
+            if (typeof fn?.['arguments'] === 'string') cur.arguments += fn['arguments'];
+            toolCallMap.set(idx, cur);
+          }
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          sseBuf += decoder.decode(value, { stream: true });
+          const lines = sseBuf.split(/\r?\n/);
+          sseBuf = lines.pop() ?? '';
+          for (const ln of lines) processLine(ln);
+        }
+        sseBuf += decoder.decode();
+        if (sseBuf.trim()) {
+          for (const ln of sseBuf.split(/\r?\n/)) processLine(ln);
+        }
+      } finally {
+        try { reader.releaseLock(); } catch { /* ignore */ }
+      }
+
+      const assembledTools: ChatToolCall[] = Array.from(toolCallMap.entries())
+        .sort((a, b) => a[0] - b[0])
+        .filter(([, tc]) => Boolean(tc.name))
+        .map(([, tc]) => ({
+          id: tc.id,
+          type: 'function' as const,
+          function: { name: tc.name, arguments: tc.arguments },
+        }));
+
+      return {
+        content,
+        reasoningContent: reasoningContent || undefined,
+        toolCalls: assembledTools.length > 0 ? assembledTools : undefined,
+        finishReason,
+        model,
+        usage: {
+          promptTokens: usage.prompt_tokens ?? 0,
+          completionTokens: usage.completion_tokens ?? 0,
+          cachedTokens: usage.prompt_tokens_details?.cached_tokens ?? 0,
+          reasoningTokens: usage.completion_tokens_details?.reasoning_tokens ?? 0,
+          totalTokens: usage.total_tokens ?? 0,
+          ttftMs:
+            typeof usage.time_to_first_token === 'number'
+              ? Math.round(usage.time_to_first_token * 1000)
+              : undefined,
+          tokPerSec: usage.generation_tokens_per_second,
+        },
+      };
     }
 
     const rawText = await res.text();

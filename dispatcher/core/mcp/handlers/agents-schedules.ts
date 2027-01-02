@@ -142,62 +142,6 @@ export async function handleAgentScheduleTool(
       }
     }
 
-    case 'create_agent_workflow': {
-      if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Creating agent workflows is blocked on read-only endpoints');
-      if (!args['spec'] || typeof args['spec'] !== 'object' || Array.isArray(args['spec'])) {
-        return errorResult('invalid_request', 'create_agent_workflow requires a spec object');
-      }
-      try {
-        return jsonText(dispatcher.createAgentWorkflow(args['spec'], options.auditContext));
-      } catch {
-        return errorResult('invalid_agent_workflow', 'Agent workflow specification is invalid');
-      }
-    }
-
-    case 'get_agent_workflow': {
-      const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
-      const workflow = workflowId ? dispatcher.getAgentWorkflow(workflowId, getMcpTenantFilter(options.auditContext)) : null;
-      return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
-    }
-
-    case 'list_agent_workflows': {
-      const limit = typeof args['limit'] === 'number' ? args['limit'] : 50;
-      return jsonText({ workflows: dispatcher.listAgentWorkflows(limit, getMcpTenantFilter(options.auditContext)) });
-    }
-
-    case 'wait_for_agent_workflow': {
-      const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
-      const timeoutSeconds = typeof args['timeout_seconds'] === 'number' ? args['timeout_seconds'] : 25;
-      const workflow = workflowId ? await dispatcher.waitForAgentWorkflow(workflowId, timeoutSeconds, getMcpTenantFilter(options.auditContext)) : null;
-      return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
-    }
-
-    case 'resume_agent_workflow': {
-      if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Resuming agent workflows is blocked on read-only endpoints');
-      const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
-      try {
-        const workflow = workflowId ? dispatcher.resumeAgentWorkflow(workflowId, getMcpTenantFilter(options.auditContext)) : null;
-        return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
-      } catch {
-        return errorResult('workflow_not_resumable', 'Agent workflow is not resumable');
-      }
-    }
-
-    case 'cancel_agent_workflow': {
-      if (options.readOnly) return errorResult('readonly_endpoint_violation', 'Cancelling agent workflows is blocked on read-only endpoints');
-      const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
-      const workflow = workflowId ? await dispatcher.cancelAgentWorkflow(workflowId, getMcpTenantFilter(options.auditContext)) : null;
-      return workflow ? jsonText(workflow) : errorResult('not_found', 'Agent workflow not found');
-    }
-
-    case 'get_agent_workflow_events': {
-      const workflowId = typeof args['workflow_id'] === 'string' ? args['workflow_id'] : '';
-      const limit = typeof args['limit'] === 'number' ? args['limit'] : 100;
-      const afterId = typeof args['after_id'] === 'number' ? args['after_id'] : 0;
-      const page = workflowId ? dispatcher.getAgentWorkflowEvents(workflowId, limit, afterId, getMcpTenantFilter(options.auditContext)) : null;
-      return page ? jsonText(page) : errorResult('not_found', 'Agent workflow not found');
-    }
-
     case 'list_schedules': {
       const tenantId = getMcpTenantFilter(options.auditContext);
       const schedules = dispatcher.listSchedules({

@@ -306,50 +306,9 @@ describe('Phase 2: Local Web observability dashboard', () => {
     const enabledAgents = await enabledAgentsResponse.json() as { agents: Array<{ effective_enabled: boolean }> };
     assert.ok(enabledAgents.agents.every((agent) => agent.effective_enabled));
 
-    const workflowCreateResponse = await fetch(`${url}/api/agent-workflows`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        version: 1,
-        max_parallel: 2,
-        failure_policy: 'stop',
-        nodes: [
-          {
-            id: 'snapshot',
-            agent_id: 'builtin:general/tool_runner',
-            task: 'Create a repository snapshot for Web workflow test',
-            inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
-          },
-          {
-            id: 'followup',
-            agent_id: 'builtin:general/tool_runner',
-            task: 'Use the completed snapshot from the previous workflow node',
-            inputs: { workspace: PROJECT_ROOT, tool: 'repo_snapshot' },
-            depends_on: ['snapshot'],
-          },
-        ],
-      }),
-    });
-    assert.equal(workflowCreateResponse.status, 202);
-    const workflowCreated = await workflowCreateResponse.json() as { workflow: { workflowId: string; status: string } };
-    assert.ok(workflowCreated.workflow.workflowId);
-    const workflowWaitResponse = await fetch(`${url}/api/agent-workflows/${workflowCreated.workflow.workflowId}/wait?timeout_seconds=30`, { method: 'POST' });
-    assert.equal(workflowWaitResponse.status, 200);
-    const workflowWait = await workflowWaitResponse.json() as { workflow: { status: string; execution: { nodes: Record<string, { status: string; runId: string | null }> } } };
-    assert.equal(workflowWait.workflow.status, 'succeeded');
-    assert.equal(workflowWait.workflow.execution.nodes['snapshot']?.status, 'succeeded');
-    assert.equal(workflowWait.workflow.execution.nodes['followup']?.status, 'succeeded');
-    const workflowGetResponse = await fetch(`${url}/api/agent-workflows/${workflowCreated.workflow.workflowId}`);
-    assert.equal(workflowGetResponse.status, 200);
-    const workflowEventsResponse = await fetch(`${url}/api/agent-workflows/${workflowCreated.workflow.workflowId}/events?limit=100`);
-    assert.equal(workflowEventsResponse.status, 200);
-    const workflowEvents = await workflowEventsResponse.json() as { events: Array<{ eventType: string }> };
-    assert.ok(workflowEvents.events.some((event) => event.eventType === 'workflow_node_dispatched'));
-    assert.ok(workflowEvents.events.some((event) => event.eventType === 'workflow_completed'));
-    const workflowListResponse = await fetch(`${url}/api/agent-workflows?limit=10`);
-    assert.equal(workflowListResponse.status, 200);
-    const workflowList = await workflowListResponse.json() as { workflows: Array<{ workflowId: string }> };
-    assert.ok(workflowList.workflows.some((workflow) => workflow.workflowId === workflowCreated.workflow.workflowId));
+    // P59.1: legacy /api/agent-workflows endpoints are retired (404)
+    const retiredWorkflowRes = await fetch(`${url}/api/agent-workflows?limit=10`);
+    assert.equal(retiredWorkflowRes.status, 404);
 
     // Create a real completed deterministic task
     const task = await dispatcher.dispatchTask({

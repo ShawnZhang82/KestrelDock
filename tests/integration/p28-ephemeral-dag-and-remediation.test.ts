@@ -95,15 +95,13 @@ test('P28.2: runEphemeralDag bridges onto P15 via WorkflowPlatformHook on Pro wi
     await proEnv.cleanup();
   }
 
-  // 2. Pro disabled (Lite/Standard) -> falls back to Core P11.4
+  // 2. Pro disabled (Lite/Standard) -> fails closed cleanly now that legacy Core P11.4 dual-track is retired (P59.1)
   const liteEnv = await createTestDispatcher(false);
   try {
-    const res = await liteEnv.dispatcher.runEphemeralDag(spec);
-    assert.equal(res.engine, 'core_p11');
-    assert.ok(res.workflow?.workflowId.startsWith('wf_'));
-    const finished = await liteEnv.dispatcher.waitForAgentWorkflow(res.workflow!.workflowId, 15);
-    assert.ok(finished);
-    assert.equal(finished.status, 'succeeded');
+    await assert.rejects(
+      () => liteEnv.dispatcher.runEphemeralDag(spec),
+      /pro_feature_required|P15 Workflow Platform requires/,
+    );
   } finally {
     await liteEnv.cleanup();
   }

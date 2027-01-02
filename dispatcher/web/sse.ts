@@ -166,6 +166,19 @@ export class SseStreamManager {
       }
     };
 
+    const unsubscribeTextDelta = this.dispatcher.liveTextStream?.subscribe(runId, (chunk) => {
+      if (closed || res.writableEnded || res.destroyed) return;
+      try {
+        if ((res.writableLength ?? 0) > this.hardBufferLimitBytes) {
+          cleanup();
+          return;
+        }
+        res.write(`event: text_delta\ndata: ${JSON.stringify(chunk)}\n\n`);
+      } catch {
+        cleanup();
+      }
+    });
+
     const timer = setInterval(() => {
       if (closed) return;
       try {
@@ -221,6 +234,7 @@ export class SseStreamManager {
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      unsubscribeTextDelta?.();
       clearInterval(timer);
       this.activeStreams.delete(cleanup);
       try {

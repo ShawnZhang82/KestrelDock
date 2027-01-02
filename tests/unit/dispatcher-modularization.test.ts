@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { AgentOperationsService } from '../../dispatcher/core/dispatcher/agent-operations-service.js';
-import { AgentWorkflowRunner } from '../../dispatcher/core/dispatcher/agent-workflow-runner.js';
 import { ExecutionFabricService } from '../../dispatcher/core/dispatcher/execution-fabric-service.js';
 import { FleetDeploymentService } from '../../dispatcher/core/dispatcher/fleet-deployment-service.js';
 import { ObservabilityService } from '../../dispatcher/core/dispatcher/observability-service.js';
@@ -86,22 +85,6 @@ describe('dispatcher/core/dispatcher Batch 1 modular services', () => {
     assert.equal(service.getAgentRunDetail('run_nonexistent'), null);
     const report = service.getAgentQualityReport({});
     assert.ok(Array.isArray(report.cohorts));
-  });
-
-  it('AgentWorkflowRunner queries empty workflows and returns null for unknown workflow IDs', () => {
-    const runner = new AgentWorkflowRunner({
-      stateStore,
-      nodeFederation: { localNodeId: 'kdk-hub-test', listNodes: () => [] } as unknown as NodeFederationManager,
-      dispatchTask: async () => {
-        throw new Error('not called');
-      },
-      cancelTask: async () => null,
-      waitForTasks: async () => ({ completed: true, tasks: [] }),
-    });
-
-    assert.deepEqual(runner.listAgentWorkflows(10), []);
-    assert.equal(runner.getAgentWorkflow('awf_missing'), null);
-    assert.equal(runner.getAgentWorkflowEvents('awf_missing'), null);
   });
 
   it('WorktreeApprovalService rejects unknown run IDs with explicit errors', async () => {

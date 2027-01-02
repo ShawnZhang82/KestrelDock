@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import { resolveEffectiveAgentRuntime } from '../../agent-effective-config.js';
 import { applyPermissionProfileEnvelope } from '../../permission-profile.js';
 import { createRuntimeDelegationHook } from '../delegation-runtime.js';
@@ -7,6 +9,7 @@ import path from 'node:path';
 import { GenericAgentAdapter } from '../../../adapters/generic-agent.js';
 import { runDeterministicTool } from '../../../adapters/tool-worker.js';
 import { buildAgentProfileOverlayText } from '../../agent-registry.js';
+import { formatProjectExtensionsPromptBlock, loadProjectExtensions } from '../../project-extensions.js';
 import { AgentRoutingRequirementsSchema } from '../../agent-routing.js';
 import type { AgentRuntimeSessionHook, DeterministicValidatorInput, ScopedContextEntryRecord } from '../../execution-fabric-hook.js';
 import { appendRotatingLog } from '../../log-manager.js';
@@ -383,6 +386,25 @@ export class TaskLifecycleRunner {
         }
       }
 
+      // P59.2: Best-effort non-privileged `.kdk/` project extensions (instructions.md & skills/).
+      // Strictly read-only & isolated so missing or malformed `.kdk/` files never disrupt normal runs.
+      if (request.project) {
+        try {
+          const projRec = this.deps.projectManager.getProject(request.project);
+          if (projRec && this.deps.projectManager.isLocalProject(projRec)) {
+            const projectExt = loadProjectExtensions(projRec.root_path);
+            const extBlock = formatProjectExtensionsPromptBlock(projectExt, request.task);
+            if (extBlock) {
+              assembledContextText = assembledContextText
+                ? `${assembledContextText}\n\n${extBlock}`
+                : extBlock;
+            }
+          }
+        } catch {
+          // Never block task execution on optional `.kdk/` extensions
+        }
+      }
+
       // P37.1: Wire workflow Shared Blackboard CAS hook from trusted DispatchRuntimeOptions
       const wfRunId = blackboardContext?.workflowRunId?.trim() || null;
       const wfStageId = blackboardContext?.stageId?.trim() || null;
@@ -608,6 +630,10 @@ export class TaskLifecycleRunner {
             { source },
           );
         },
+        onTextDelta: (delta, opts) => {
+          if (opts?.reset) this.deps.liveTextStream?.reset(runId);
+          if (delta) this.deps.liveTextStream?.pushDelta(runId, delta);
+        },
       };
 
       let workerOutput;
@@ -747,6 +773,28 @@ export class TaskLifecycleRunner {
       }
 
       allArtifacts.push(...workerOutput.artifacts);
+
+      // P58.2b: Auto-register RunFileJournal unified diff artifact (`changes.diff`) when workspace mutations occurred
+      try {
+        const changesDiffAbs = path.join(artifactsDir, 'changes.diff');
+        if (
+          fs.existsSync(changesDiffAbs) &&
+          !allArtifacts.some((a) => a.name === 'changes.diff')
+        ) {
+          const buf = fs.readFileSync(changesDiffAbs);
+          if (buf.byteLength > 0) {
+            allArtifacts.push({
+              name: 'changes.diff',
+              relativePath: 'artifacts/changes.diff',
+              sizeBytes: buf.byteLength,
+              sha256: createHash('sha256').update(buf).digest('hex'),
+              mimeType: 'text/plain; charset=utf-8',
+            });
+          }
+        }
+      } catch {
+        // Best-effort artifact registration
+      }
 
       // 3. VALIDATING (Sandwich Stage 3: VERIFY — deterministic post_pipeline + Schema check)
       const validateStart = Date.now();
@@ -1293,6 +1341,7 @@ export class TaskLifecycleRunner {
       });
       finalTerminalStatus = classification.terminalStatus;
     } finally {
+      this.deps.liveTextStream?.complete(runId);
       await cleanupWorktreeIfNeeded();
       if (finalTerminalStatus) {
         if (request.project) {

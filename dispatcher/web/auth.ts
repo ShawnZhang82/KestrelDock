@@ -97,6 +97,12 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
       /^\/api\/tasks\/[^/]+\/workspace-file\/download$/.test(pathname)) {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
+  if (/^\/api\/tasks\/[^/]+\/rollback\/preview$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/tasks\/[^/]+\/rollback$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
   if (/^\/api\/tasks\/[^/]+\/cancel$/.test(pathname)) {
     return method.toUpperCase() === 'POST';
   }
@@ -104,15 +110,6 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
       && ['GET', 'HEAD'].includes(method.toUpperCase())) return true;
   if ((pathname === '/api/agents/runs' || /^\/api\/agents\/runs\/[^/]+$/.test(pathname))
       && ['GET', 'HEAD'].includes(method.toUpperCase())) return true;
-  if (pathname === '/api/agent-workflows') {
-    return ['GET', 'HEAD', 'POST'].includes(method.toUpperCase());
-  }
-  if (/^\/api\/agent-workflows\/[^/]+(?:\/events)?$/.test(pathname)) {
-    return ['GET', 'HEAD'].includes(method.toUpperCase());
-  }
-  if (/^\/api\/agent-workflows\/[^/]+\/(?:wait|resume|cancel)$/.test(pathname)) {
-    return method.toUpperCase() === 'POST';
-  }
   if (pathname === '/api/workflows' || pathname === '/api/workflows/templates' || pathname === '/api/workflow-runs' || pathname === '/api/workflow-approvals/pending') {
     return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
@@ -223,6 +220,9 @@ export function isTenantScopedApiPath(method: string, pathname: string): boolean
   }
   if (/^\/api\/projects\/[^/]+\/verification$/.test(pathname)) {
     return ['GET', 'HEAD', 'PUT'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/projects\/[^/]+\/extensions$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
   }
   if (/^\/api\/projects\/[^/]+\/verification\/scaffold$/.test(pathname)) {
     return method.toUpperCase() === 'POST';

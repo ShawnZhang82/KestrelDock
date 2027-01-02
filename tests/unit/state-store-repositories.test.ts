@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { AgentWorkflowRepository } from '../../dispatcher/core/store/agent-workflow-repository.js';
 import { ArtifactStore } from '../../dispatcher/core/store/artifact-store.js';
 import { MetricsRepository } from '../../dispatcher/core/store/metrics-repository.js';
 import { OperationsRepository } from '../../dispatcher/core/store/operations-repository.js';
@@ -204,8 +203,12 @@ describe('StateStore Batch 1 modular repositories & SQLite helpers', () => {
     assert.equal(repo.listMetricSamples().length, 0);
   });
 
-  it('manages agent registry audits and agent DAG workflows via AgentWorkflowRepository', () => {
-    const repo = new AgentWorkflowRepository(db);
+  it('manages agent registry audits via OperationsRepository (P59.1 retired legacy agent DAG repository)', () => {
+    const repo = new OperationsRepository(db, {
+      nodeId: 'test-node',
+      retentionDays: 30,
+      maxEvents: 1000,
+    });
 
     const ev = repo.appendAgentRegistryEvent({
       agentId: 'custom_scout',
@@ -217,29 +220,6 @@ describe('StateStore Batch 1 modular repositories & SQLite helpers', () => {
     });
     assert.equal(ev.agentId, 'custom_scout');
     assert.equal(repo.getAgentRegistryEvents('custom_scout').events.length, 1);
-
-    const wf = repo.createAgentWorkflow({
-      workflowId: 'awf_test_1',
-      batchId: 'batch_1',
-      tenantId: 'tenant-a',
-      spec: { nodes: [{ id: 'n1' }] },
-      maxParallel: 2,
-    });
-    assert.equal(wf.status, 'queued');
-
-    const running = repo.updateAgentWorkflow('awf_test_1', 'running', {
-      result: { step: 1 },
-    });
-    assert.equal(running?.status, 'running');
-    assert.equal(repo.listAgentWorkflows(10, 'tenant-a').length, 1);
-    assert.equal(repo.listAgentWorkflows(10, 'tenant-b').length, 0);
-
-    repo.appendAgentWorkflowEvent('awf_test_1', 'node_started', { nodeId: 'n1' });
-    assert.ok(repo.getAgentWorkflowEvents('awf_test_1').length >= 2);
-
-    const recovered = repo.recoverInterruptedAgentWorkflows();
-    assert.equal(recovered, 1);
-    assert.equal(repo.getAgentWorkflow('awf_test_1')?.status, 'partial');
   });
 
   it('manages P15 workflow catalog versions, audit events, and artifacts via WorkflowRepository', () => {

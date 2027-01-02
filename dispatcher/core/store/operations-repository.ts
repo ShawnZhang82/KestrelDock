@@ -35,7 +35,30 @@ import {
   type OperationProposalSourceKind,
   type OperationProposalV1,
 } from '../operation-proposals.js';
-import { redactSensitiveJson, redactSensitiveText } from '../secret-hygiene.js';
+import { redactSensitiveJson, redactSensitiveText, redactSensitiveValue } from '../secret-hygiene.js';
+
+export type AgentRegistryAuditAction =
+  | 'release_registered'
+  | 'version_activated'
+  | 'version_rolled_back'
+  | 'rollout_changed'
+  | 'version_deprecated';
+
+export interface AgentRegistryAuditEventInput {
+  agentId: string;
+  action: AgentRegistryAuditAction;
+  actor: 'web_api' | 'mcp_client' | 'local_operator';
+  fromVersion?: string | null;
+  toVersion?: string | null;
+  reason?: string | null;
+  payload?: Record<string, unknown>;
+}
+
+export interface AgentRegistryAuditEvent extends AgentRegistryAuditEventInput {
+  id: number;
+  createdAt: string;
+  payload: Record<string, unknown>;
+}
 
 const OPERATIONS_EVENT_SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const OPERATIONS_EVENT_TYPE = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_]*)+$/;
@@ -891,5 +914,81 @@ export class OperationsRepository {
       return { id: Number(row.id), event };
     });
     return { items, nextAfterId: items.at(-1)?.id ?? afterId, hasMore };
+  }
+
+  public appendAgentRegistryEvent(input: AgentRegistryAuditEventInput): AgentRegistryAuditEvent {
+    if (!/^[a-z][a-z0-9_-]{0,47}$/.test(input.agentId)) throw new Error('Invalid custom Agent ID for registry audit');
+    if (!['web_api', 'mcp_client', 'local_operator'].includes(input.actor)) throw new Error('Invalid Agent registry audit actor');
+    if (!['release_registered', 'version_activated', 'version_rolled_back', 'rollout_changed', 'version_deprecated'].includes(input.action)) {
+      throw new Error('Invalid Agent registry audit action');
+    }
+    const safeReason = input.reason == null ? null : redactSensitiveText(input.reason.trim());
+    if (safeReason !== null && (safeReason.length < 3 || safeReason.length > 512)) {
+      throw new Error('Agent registry audit reason must be 3–512 characters');
+    }
+    const now = new Date().toISOString();
+    const safePayload = redactSensitiveValue(input.payload ?? {}) as Record<string, unknown>;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.db.prepare(`
+        INSERT INTO agent_registry_events (
+          created_at, agent_id, action, actor, from_version, to_version, reason, payload_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        now,
+        input.agentId,
+        input.action,
+        input.actor,
+        input.fromVersion ?? null,
+        input.toVersion ?? null,
+        safeReason,
+        JSON.stringify(safePayload),
+      );
+      this.db.exec('COMMIT');
+      return {
+        id: Number(result.lastInsertRowid),
+        createdAt: now,
+        agentId: input.agentId,
+        action: input.action,
+        actor: input.actor,
+        fromVersion: input.fromVersion ?? null,
+        toVersion: input.toVersion ?? null,
+        reason: safeReason,
+        payload: safePayload,
+      };
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* transaction may already be rolled back */ }
+      throw error;
+    }
+  }
+
+  public getAgentRegistryEvents(agentId: string, limit = 100, afterId = 0) {
+    if (!/^[a-z][a-z0-9_-]{0,47}$/.test(agentId)) throw new Error('Invalid custom Agent ID for registry audit');
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(Number.isFinite(limit) ? limit : 100)));
+    const safeAfterId = Math.max(0, Math.floor(Number.isFinite(afterId) ? afterId : 0));
+    const rows = this.db.prepare(`
+      SELECT id, created_at, agent_id, action, actor, from_version, to_version, reason, payload_json
+      FROM agent_registry_events WHERE agent_id = ? AND id > ? ORDER BY id ASC LIMIT ?
+    `).all(agentId, safeAfterId, safeLimit + 1) as unknown as Array<{
+      id: number; created_at: string; agent_id: string; action: AgentRegistryAuditAction;
+      actor: 'web_api' | 'mcp_client' | 'local_operator'; from_version: string | null;
+      to_version: string | null; reason: string | null; payload_json: string;
+    }>;
+    const page = rows.slice(0, safeLimit).map((row) => ({
+      id: Number(row.id),
+      createdAt: row.created_at,
+      agentId: row.agent_id,
+      action: row.action,
+      actor: row.actor,
+      fromVersion: row.from_version,
+      toVersion: row.to_version,
+      reason: row.reason ? redactSensitiveText(row.reason) : null,
+      payload: redactSensitiveValue(JSON.parse(row.payload_json)) as Record<string, unknown>,
+    }));
+    return {
+      events: page,
+      next_after_id: page.at(-1)?.id ?? safeAfterId,
+      has_more: rows.length > safeLimit,
+    };
   }
 }

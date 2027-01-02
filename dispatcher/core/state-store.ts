@@ -6,14 +6,6 @@ import {
   DEFAULT_OPERATIONS_EVENT_RETENTION_DAYS,
 } from './operations-events.js';
 import {
-  AgentWorkflowRepository,
-  type AgentRegistryAuditAction,
-  type AgentRegistryAuditEvent,
-  type AgentRegistryAuditEventInput,
-  type AgentWorkflowPatch,
-  type CreateAgentWorkflowInput,
-} from './store/agent-workflow-repository.js';
-import {
   ArtifactStore,
   type ArtifactChunk,
   type EventMirrorRepairReport,
@@ -28,6 +20,9 @@ import {
   MAX_OPERATION_RUNBOOK_EXECUTION_RECORDS,
   MAX_PENDING_OPERATION_RUNBOOK_EXECUTIONS,
   OperationsRepository,
+  type AgentRegistryAuditAction,
+  type AgentRegistryAuditEvent,
+  type AgentRegistryAuditEventInput,
   type BeginOperationRunbookExecutionResult,
   type OperationRunbookExecutionRecord,
   type OperationRunbookExecutionStatus,
@@ -122,13 +117,11 @@ export type {
   AgentTeamMember,
   AgentTeamRecord,
   AgentTeamRunRecord,
-  AgentWorkflowPatch,
   ArenaJudgeVerdict,
   ArtifactChunk,
   BeginOperationRunbookExecutionResult,
   ChatSenderRole,
   ChatTargetKind,
-  CreateAgentWorkflowInput,
   CreateScheduleRowInput,
   CreateTaskInput,
   EventMirrorRepairReport,
@@ -186,7 +179,6 @@ export class StateStore {
   private readonly operationsRepo: OperationsRepository;
   private readonly artifactStore: ArtifactStore;
   private readonly taskRepo: TaskRepository;
-  private readonly agentWorkflowRepo: AgentWorkflowRepository;
   private readonly workflowRepo: WorkflowRepository;
   private readonly sessionRepo: SessionRepository;
   private readonly scheduleRepo: ScheduleRepository;
@@ -276,7 +268,6 @@ export class StateStore {
       metricsRepo: this.metricsRepo,
       appendMetricSamples: (samples) => this.appendMetricSamples(samples),
     });
-    this.agentWorkflowRepo = new AgentWorkflowRepository(this.db);
     this.workflowRepo = new WorkflowRepository(this.db);
     this.sessionRepo = new SessionRepository(this.db, {
       nodeId,
@@ -517,34 +508,13 @@ export class StateStore {
     return this.metricsRepo.listLatestMetricSamples(...args);
   }
 
-  // ---- AgentWorkflowRepository ----
+  // ---- Agent Registry Audit Events (OperationsRepository) ----
 
-  public appendAgentRegistryEvent(...args: Parameters<AgentWorkflowRepository['appendAgentRegistryEvent']>): ReturnType<AgentWorkflowRepository['appendAgentRegistryEvent']> {
-    return this.agentWorkflowRepo.appendAgentRegistryEvent(...args);
+  public appendAgentRegistryEvent(...args: Parameters<OperationsRepository['appendAgentRegistryEvent']>): ReturnType<OperationsRepository['appendAgentRegistryEvent']> {
+    return this.operationsRepo.appendAgentRegistryEvent(...args);
   }
-  public getAgentRegistryEvents(...args: Parameters<AgentWorkflowRepository['getAgentRegistryEvents']>): ReturnType<AgentWorkflowRepository['getAgentRegistryEvents']> {
-    return this.agentWorkflowRepo.getAgentRegistryEvents(...args);
-  }
-  public createAgentWorkflow(...args: Parameters<AgentWorkflowRepository['createAgentWorkflow']>): ReturnType<AgentWorkflowRepository['createAgentWorkflow']> {
-    return this.agentWorkflowRepo.createAgentWorkflow(...args);
-  }
-  public getAgentWorkflow(...args: Parameters<AgentWorkflowRepository['getAgentWorkflow']>): ReturnType<AgentWorkflowRepository['getAgentWorkflow']> {
-    return this.agentWorkflowRepo.getAgentWorkflow(...args);
-  }
-  public listAgentWorkflows(...args: Parameters<AgentWorkflowRepository['listAgentWorkflows']>): ReturnType<AgentWorkflowRepository['listAgentWorkflows']> {
-    return this.agentWorkflowRepo.listAgentWorkflows(...args);
-  }
-  public updateAgentWorkflow(...args: Parameters<AgentWorkflowRepository['updateAgentWorkflow']>): ReturnType<AgentWorkflowRepository['updateAgentWorkflow']> {
-    return this.agentWorkflowRepo.updateAgentWorkflow(...args);
-  }
-  public appendAgentWorkflowEvent(...args: Parameters<AgentWorkflowRepository['appendAgentWorkflowEvent']>): ReturnType<AgentWorkflowRepository['appendAgentWorkflowEvent']> {
-    return this.agentWorkflowRepo.appendAgentWorkflowEvent(...args);
-  }
-  public getAgentWorkflowEvents(...args: Parameters<AgentWorkflowRepository['getAgentWorkflowEvents']>): ReturnType<AgentWorkflowRepository['getAgentWorkflowEvents']> {
-    return this.agentWorkflowRepo.getAgentWorkflowEvents(...args);
-  }
-  public recoverInterruptedAgentWorkflows(...args: Parameters<AgentWorkflowRepository['recoverInterruptedAgentWorkflows']>): ReturnType<AgentWorkflowRepository['recoverInterruptedAgentWorkflows']> {
-    return this.agentWorkflowRepo.recoverInterruptedAgentWorkflows(...args);
+  public getAgentRegistryEvents(...args: Parameters<OperationsRepository['getAgentRegistryEvents']>): ReturnType<OperationsRepository['getAgentRegistryEvents']> {
+    return this.operationsRepo.getAgentRegistryEvents(...args);
   }
 
   // ---- WorkflowRepository (P15 Workflow Catalog, Runs & Artifacts) ----
