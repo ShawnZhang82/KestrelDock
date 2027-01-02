@@ -106,6 +106,12 @@ export function GuidedTourOverlay({
 
   useLayoutEffect(() => {
     if (!open || !currentStep) return;
+    const targetEl = document.querySelector<HTMLElement>(currentStep.selector);
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      try {
+        targetEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      } catch { /* ignore */ }
+    }
     const measure = () => {
       const el = document.querySelector<HTMLElement>(currentStep.selector);
       if (!el) {
@@ -187,7 +193,7 @@ export function GuidedTourOverlay({
   const isLast = stepIdx >= activeSteps.length - 1;
 
   return (
-    <div class="guided-tour-backdrop" data-guided-tour>
+    <div class={`guided-tour-backdrop${rect ? ' has-spotlight' : ''}`} data-guided-tour>
       {rect && (
         <div
           class="guided-tour-spotlight"

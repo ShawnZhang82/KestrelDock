@@ -357,7 +357,7 @@ export class OpenAICompatBackend implements InferenceBackend {
     // Graceful compatibility fallback for OpenAI-compatible gateways that reject `stream_options` with 400
     if (wantsStream && res.status === 400 && body['stream_options']) {
       const errPreview = await res.text().catch(() => '');
-      if (/stream_options|unknown|unrecognized|extra_forbidden/i.test(errPreview)) {
+      if (/stream_options|unknown|unrecognized|extra_forbidden|additional properties|unexpected|not supported|invalid/i.test(errPreview)) {
         const retryBody = { ...body };
         delete retryBody['stream_options'];
         res = await doFetch(retryBody);
@@ -449,6 +449,17 @@ export class OpenAICompatBackend implements InferenceBackend {
         if (sseBuf.trim()) {
           for (const ln of sseBuf.split(/\r?\n/)) processLine(ln);
         }
+      } catch (err) {
+        if (signal?.aborted) {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        const isTimeout = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError' || /timeout/i.test(msg));
+        throw new BackendHttpError({
+          backendName: this.name,
+          kind: isTimeout ? 'timeout' : 'network_error',
+          message: `InferenceBackend '${this.name}' stream ${isTimeout ? 'timeout' : 'network error'}: ${msg}`,
+        });
       } finally {
         try { reader.releaseLock(); } catch { /* ignore */ }
       }

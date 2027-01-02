@@ -69,9 +69,9 @@ export function SetupWizardModal({
 
   useEffect(() => {
     if (!open) return;
+    setStep(1);
     setErrorState(null);
     setResult(null);
-    // If local runtimes were detected, default tab to local if user hasn't picked one yet
     if (detectedLocals.length > 0 && detectedEnvKeys.length === 0) {
       setTab('local');
     } else if (detectedEnvKeys.length > 0) {
@@ -147,13 +147,15 @@ export function SetupWizardModal({
   function handleCloudSubmit(e: Event) {
     e.preventDefault();
     const isCustom = selectedProvider === 'custom';
+    const targetUrl = isCustom ? customUrl.trim() : (activePreset?.baseUrl ?? '');
+    const customIsLocal = isCustom && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(targetUrl);
     void runQuickSetup({
       provider: isCustom ? undefined : selectedProvider,
       name: isCustom ? customName.trim() || 'custom_openai' : selectedProvider,
-      base_url: isCustom ? customUrl.trim() : activePreset?.baseUrl,
+      base_url: targetUrl,
       api_key: apiKey.trim() || undefined,
       model_id: modelId.trim() || undefined,
-      is_local: false,
+      is_local: customIsLocal,
       overwrite_existing_slots: true,
     });
   }

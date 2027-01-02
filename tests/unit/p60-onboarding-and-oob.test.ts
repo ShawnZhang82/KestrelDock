@@ -157,7 +157,25 @@ test('P60.1 + P60.4: 1-step atomic quick-setup API & HTTP endpoints reject bad k
       'failed quick-setup must not persist dirty backend',
     );
 
-    // 4. POST /api/onboarding/quick-setup with valid key atomically saves backend, picks recommended deepseek-chat, and binds 4 core slots
+    // 4. Reject invalid api_key_env & unset env var cleanly with 400 (no 500)
+    const badEnvRes = await runOnboardingQuickSetup(dispatcher, {
+      provider: 'deepseek',
+      base_url: mockBaseUrl,
+      api_key_env: 'BAD;ENV',
+      is_local: false,
+    });
+    assert.equal(badEnvRes.ok, false);
+    assert.equal(badEnvRes.errorCategory, 'invalid_input');
+
+    const missingKeyRes = await runOnboardingQuickSetup(dispatcher, {
+      provider: 'deepseek',
+      base_url: mockBaseUrl,
+      is_local: false,
+    });
+    assert.equal(missingKeyRes.ok, false);
+    assert.equal(missingKeyRes.errorCategory, 'invalid_input');
+
+    // 5. POST /api/onboarding/quick-setup with valid key atomically saves backend, picks recommended deepseek-chat, and binds 4 core slots
     const goodRes = await fetch(`${info.url}/api/onboarding/quick-setup`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

@@ -546,17 +546,31 @@ export async function runOnboardingQuickSetup(
   }
 
   const apiKey = typeof input.api_key === 'string' && input.api_key.trim() ? input.api_key.trim() : undefined;
-  const apiKeyEnv = typeof input.api_key_env === 'string' && input.api_key_env.trim()
-    ? input.api_key_env.trim()
-    : (!apiKey && !isLocal && preset?.apiKeyEnv ? preset.apiKeyEnv : '');
-
-  if (!isLocal && !apiKey && !apiKeyEnv) {
+  const rawApiKeyEnv = typeof input.api_key_env === 'string' ? input.api_key_env.trim() : '';
+  if (rawApiKeyEnv && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawApiKeyEnv)) {
     return {
       ok: false,
       errorCategory: 'invalid_input',
-      error: 'API key or api_key_env is required for cloud providers',
-      hintZh: '云端模型需要填写 API Key（或选择已配置的环境变量）。',
-      hintEn: 'Provide an API key or select a configured environment variable.',
+      error: `Invalid api_key_env '${rawApiKeyEnv}'`,
+      hintZh: '环境变量名称只能包含字母、数字和下划线，且不能以数字开头。',
+      hintEn: 'Environment variable name must match [A-Za-z_][A-Za-z0-9_]*.',
+    };
+  }
+  const apiKeyEnv = rawApiKeyEnv || (!apiKey && !isLocal && preset?.apiKeyEnv ? preset.apiKeyEnv : '');
+
+  if (!isLocal && !apiKey && (!apiKeyEnv || !process.env[apiKeyEnv]?.trim())) {
+    return {
+      ok: false,
+      errorCategory: 'invalid_input',
+      error: apiKeyEnv
+        ? `API key is required (environment variable $${apiKeyEnv} is not set)`
+        : 'API key or api_key_env is required for cloud providers',
+      hintZh: apiKeyEnv
+        ? `请填写 API Key（当前进程环境变量 $${apiKeyEnv} 未设置）。`
+        : '云端模型需要填写 API Key（或选择已配置的环境变量）。',
+      hintEn: apiKeyEnv
+        ? `Enter an API key ($${apiKeyEnv} is not set in the current environment).`
+        : 'Provide an API key or select a configured environment variable.',
     };
   }
 
@@ -615,14 +629,24 @@ export async function runOnboardingQuickSetup(
   }
 
   // Persist backend + bind core capability slots atomically
-  dispatcher.backendStore.saveBackend(backendName, {
-    driver,
-    base_url: baseUrl,
-    health_check: healthCheck,
-    ...(apiKey !== undefined ? { api_key: apiKey } : {}),
-    api_key_env: apiKeyEnv,
-    is_local: isLocal,
-  });
+  try {
+    dispatcher.backendStore.saveBackend(backendName, {
+      driver,
+      base_url: baseUrl,
+      health_check: healthCheck,
+      ...(apiKey !== undefined ? { api_key: apiKey } : {}),
+      api_key_env: apiKeyEnv,
+      is_local: isLocal,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      errorCategory: 'invalid_input',
+      error: err instanceof Error ? err.message : String(err),
+      hintZh: '保存模型后端配置失败，请核对后端名称、地址与密钥参数。',
+      hintEn: 'Failed to save backend configuration. Check name, URL, and credentials.',
+    };
+  }
 
   const snapshotBefore = dispatcher.backendStore.getPublicSnapshot();
   const profileOnlyBackends = new Set(

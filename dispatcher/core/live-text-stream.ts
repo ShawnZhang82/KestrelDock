@@ -249,6 +249,9 @@ export class LiveTextStreamBus {
       const cur = this.runs.get(runId);
       if (!cur) return;
       cur.listeners.delete(listener);
+      if (cur.listeners.size === 0 && !cur.accumulated && !cur.pending && !cur.evictTimer) {
+        this.deleteState(runId);
+      }
     };
   }
 

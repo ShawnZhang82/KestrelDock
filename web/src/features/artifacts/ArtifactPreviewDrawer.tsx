@@ -60,6 +60,13 @@ export function ArtifactPreviewBody({ lang, artifact }: ArtifactPreviewDrawerPro
   const hasDirectUrl = Boolean(artifact.downloadUrl);
 
   useEffect(() => {
+    setRollbackPreview(null);
+    setRollbackMsg(null);
+    setRollbackErr(null);
+    setRollbackBusy(false);
+  }, [artifact.taskRunId, artifact.name]);
+
+  useEffect(() => {
     if (!isText) {
       setTextContent(null);
       setError(null);

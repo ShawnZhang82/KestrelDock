@@ -204,6 +204,24 @@ test('P58.2b: RunFileJournal computes unified diff, detects external conflicts, 
       (err: unknown) => err instanceof PolicyViolationError && err.code === 'already_rolled_back',
     );
 
+    // Directory replacing journaled file is detected safely as non-regular-file conflict (never crashes with EISDIR)
+    const dirFile = path.join(ws, 'replaced.txt');
+    fs.writeFileSync(dirFile, 'v1\n', 'utf8');
+    const runDir2 = makeTmpDir('kdk-journal-dir-');
+    try {
+      captureBeforeFileMutation({ runDir: runDir2, workspaceRoot: ws, relativePath: 'replaced.txt' });
+      fs.writeFileSync(dirFile, 'v2\n', 'utf8');
+      recordAfterFileMutation({ runDir: runDir2, workspaceRoot: ws, relativePath: 'replaced.txt' });
+      fs.unlinkSync(dirFile);
+      fs.mkdirSync(dirFile);
+      const dirPreview = previewRunRollback(runDir2);
+      assert.equal(dirPreview.conflict_count, 1);
+      assert.equal(dirPreview.files[0]?.reason, 'not_regular_file');
+      assert.throws(() => executeRunRollback(runDir2, { force: true }), /Refusing to overwrite non-file path/);
+    } finally {
+      fs.rmSync(runDir2, { recursive: true, force: true });
+    }
+
     // Group artifact version diff & non-destructive restore
     const gWs = makeTmpDir('kdk-p582b-group-');
     try {

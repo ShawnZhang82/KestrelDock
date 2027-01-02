@@ -3565,14 +3565,18 @@ select.field-input {
   position: fixed;
   inset: 0;
   z-index: 220;
-  background: rgba(15, 23, 42, 0.45);
+  background: rgba(15, 23, 42, 0.5);
+}
+
+.guided-tour-backdrop.has-spotlight {
+  background: transparent;
 }
 
 .guided-tour-spotlight {
   position: fixed;
   border-radius: 10px;
   border: 2px solid var(--accent);
-  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.48);
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.52);
   pointer-events: none;
   transition: top 180ms ease, left 180ms ease, width 180ms ease, height 180ms ease;
 }

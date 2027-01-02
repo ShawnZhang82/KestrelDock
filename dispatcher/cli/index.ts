@@ -1785,9 +1785,11 @@ async function main(): Promise<void> {
   try {
     switch (parsed.command) {
       case 'setup':
+        await dispatcher.init({ recoverOrphaned: false });
         await runInteractiveSetup(dispatcher);
         break;
       case 'doctor': {
+        await dispatcher.init({ recoverOrphaned: false });
         const report = await runDoctorCheck(dispatcher);
         if (asJson) {
           console.log(JSON.stringify(report, null, 2));

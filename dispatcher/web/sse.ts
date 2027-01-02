@@ -166,7 +166,22 @@ export class SseStreamManager {
       }
     };
 
-    const unsubscribeTextDelta = this.dispatcher.liveTextStream?.subscribe(runId, (chunk) => {
+    let unsubscribeTextDelta: (() => void) | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      unsubscribeTextDelta?.();
+      if (timer) clearInterval(timer);
+      this.activeStreams.delete(cleanup);
+      try {
+        res.end();
+      } catch {
+        // ignore
+      }
+    };
+
+    unsubscribeTextDelta = this.dispatcher.liveTextStream?.subscribe(runId, (chunk) => {
       if (closed || res.writableEnded || res.destroyed) return;
       try {
         if ((res.writableLength ?? 0) > this.hardBufferLimitBytes) {
@@ -179,7 +194,7 @@ export class SseStreamManager {
       }
     });
 
-    const timer = setInterval(() => {
+    timer = setInterval(() => {
       if (closed) return;
       try {
         if (res.writableEnded || res.destroyed) {
@@ -230,19 +245,6 @@ export class SseStreamManager {
       }
     }, this.taskStreamIntervalMs);
     timer.unref();
-
-    const cleanup = () => {
-      if (closed) return;
-      closed = true;
-      unsubscribeTextDelta?.();
-      clearInterval(timer);
-      this.activeStreams.delete(cleanup);
-      try {
-        res.end();
-      } catch {
-        // ignore
-      }
-    };
 
     this.activeStreams.add(cleanup);
     res.once('close', cleanup);

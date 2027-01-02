@@ -164,7 +164,15 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
       sendJson(res, 404, { error: { code: 'not_found', message: `Task not found: ${runId}` } });
       return true;
     }
-    const body = await readJsonBody(req);
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendJson(res, 400, {
+        error: { code: 'invalid_rollback_request', message: 'Invalid or oversized JSON request body' },
+      });
+      return true;
+    }
     const force = body['force'] === true;
     try {
       sendJson(res, 200, dispatcher.rollbackTaskChanges(runId, { force }));

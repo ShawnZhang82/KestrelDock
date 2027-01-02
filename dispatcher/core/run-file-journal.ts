@@ -141,7 +141,7 @@ function saveManifest(runDir: string, manifest: RunFileJournalManifest): void {
   const dir = journalDirOf(runDir);
   fs.mkdirSync(dir, { recursive: true });
   const file = manifestPathOf(runDir);
-  const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+  const tmp = `${file}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
   fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2), 'utf8');
   fs.renameSync(tmp, file);
 }
@@ -445,7 +445,10 @@ export function previewRunRollback(runDir: string): RunRollbackPreview {
       continue;
     }
 
-    if (!fs.existsSync(target.absPath)) {
+    let lst: fs.Stats;
+    try {
+      lst = fs.lstatSync(target.absPath);
+    } catch {
       const conflict = entry.afterSha256 !== null;
       if (conflict) conflictCount += 1;
       files.push({
@@ -455,6 +458,32 @@ export function previewRunRollback(runDir: string): RunRollbackPreview {
         conflict,
         current_state: 'missing',
         ...(conflict ? { reason: 'file_missing_since_task' } : {}),
+      });
+      continue;
+    }
+
+    if (!lst.isFile() || lst.isSymbolicLink()) {
+      conflictCount += 1;
+      files.push({
+        path: entry.path,
+        action,
+        rollbackable: false,
+        conflict: true,
+        current_state: 'modified_externally',
+        reason: 'not_regular_file',
+      });
+      continue;
+    }
+
+    if (lst.size > MAX_FILE_SNAPSHOT_BYTES) {
+      conflictCount += 1;
+      files.push({
+        path: entry.path,
+        action,
+        rollbackable: true,
+        conflict: true,
+        current_state: 'modified_externally',
+        reason: 'exceeds_snapshot_limit',
       });
       continue;
     }
@@ -529,11 +558,21 @@ export function executeRunRollback(
         skipped.push(entry.path);
         continue;
       }
+      if (fs.existsSync(target.absPath)) {
+        const curStat = fs.lstatSync(target.absPath);
+        if (!curStat.isFile() || curStat.isSymbolicLink()) {
+          throw new PolicyViolationError('rollback_unsafe_path', `Refusing to overwrite non-file path '${entry.path}'`);
+        }
+      }
       fs.mkdirSync(path.dirname(target.absPath), { recursive: true });
       fs.writeFileSync(target.absPath, fs.readFileSync(snapAbs));
       restored.push(entry.path);
     } else {
       if (fs.existsSync(target.absPath)) {
+        const curStat = fs.lstatSync(target.absPath);
+        if (!curStat.isFile() || curStat.isSymbolicLink()) {
+          throw new PolicyViolationError('rollback_unsafe_path', `Refusing to unlink non-file path '${entry.path}'`);
+        }
         fs.unlinkSync(target.absPath);
         deleted.push(entry.path);
       } else {
