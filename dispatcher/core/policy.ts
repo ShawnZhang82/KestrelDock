@@ -257,10 +257,15 @@ const ALLOWED_INPUT_FIELDS = new Set([
   'workspace',
   'base_revision',
   'paths',
+  'inline_images',
   'tool',
   'tool_args',
   'extra',
 ]);
+
+const ALLOWED_INLINE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const MAX_INLINE_IMAGES = 5;
+const MAX_INLINE_IMAGE_B64_CHARS = Math.ceil((4 * 1024 * 1024 * 4) / 3) + 16;
 
 const ALLOWED_CONSTRAINT_FIELDS = new Set(['max_findings', 'focus', 'notes', 'worker', 'network_scope']);
 const CONSTRAINT_WORKER_REF_RE =
@@ -615,6 +620,25 @@ export function validateDispatchRequest(
     ) {
       throw new PolicyViolationError('invalid_request', '"inputs.paths" must be a string array');
     }
+    let validatedInlineImages: Array<{ name: string; mime_type: string; data_base64: string }> | undefined;
+    if (inp['inline_images'] !== undefined) {
+      if (!Array.isArray(inp['inline_images']) || inp['inline_images'].length > MAX_INLINE_IMAGES) {
+        throw new PolicyViolationError('invalid_request', `"inputs.inline_images" must be an array of at most ${MAX_INLINE_IMAGES} items`);
+      }
+      validatedInlineImages = inp['inline_images'].map((rawImg, idx) => {
+        if (!rawImg || typeof rawImg !== 'object' || Array.isArray(rawImg)) {
+          throw new PolicyViolationError('invalid_request', `"inputs.inline_images[${idx}]" must be an object`);
+        }
+        const rec = rawImg as Record<string, unknown>;
+        const name = typeof rec['name'] === 'string' ? rec['name'].trim() : '';
+        const mime = typeof rec['mime_type'] === 'string' ? rec['mime_type'].trim().toLowerCase() : '';
+        const b64 = typeof rec['data_base64'] === 'string' ? rec['data_base64'].trim() : '';
+        if (!name || name.length > 160 || !ALLOWED_INLINE_IMAGE_MIMES.has(mime) || !b64 || b64.length > MAX_INLINE_IMAGE_B64_CHARS) {
+          throw new PolicyViolationError('invalid_request', `"inputs.inline_images[${idx}]" has invalid name, mime_type, or size`);
+        }
+        return { name, mime_type: mime, data_base64: b64 };
+      });
+    }
     if (inp['tool'] !== undefined && typeof inp['tool'] !== 'string') {
       throw new PolicyViolationError('invalid_request', '"inputs.tool" must be a string');
     }
@@ -658,6 +682,7 @@ export function validateDispatchRequest(
       workspace: inp['workspace'] as string | undefined,
       base_revision: inp['base_revision'] as string | undefined,
       paths: inp['paths'] as string[] | undefined,
+      ...(validatedInlineImages && validatedInlineImages.length > 0 ? { inline_images: validatedInlineImages } : {}),
       tool: inp['tool'] as string | undefined,
       tool_args: inp['tool_args'] as Record<string, unknown> | undefined,
       extra: inp['extra'] as Record<string, unknown> | undefined,

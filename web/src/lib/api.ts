@@ -712,6 +712,31 @@ export interface AgentMemorySearchHit {
   matchSource: 'fts5' | 'lexical';
 }
 
+export interface ChatInputAttachmentPayload {
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+}
+
+export interface ChatInputAttachmentMetaView {
+  name: string;
+  kind: 'image' | 'office' | 'text';
+  mimeType: string;
+  sizeBytes: number;
+  truncated?: boolean;
+}
+
+export interface ThreadContextStatsView {
+  totalMessages: number;
+  activeMessages: number;
+  activeEstTokens: number;
+  contextWindowTokens: number;
+  utilizationPct: number;
+  recommendCompact: boolean;
+  lastCompactedAt: string | null;
+  lastCompactedCount: number;
+}
+
 export interface ThreadAnalyticsLedger {
   threadId: string;
   totalTokens: number;
@@ -2567,6 +2592,7 @@ export const api = {
     thread_id?: string;
     team_id: string;
     message: string;
+    attachments?: ChatInputAttachmentPayload[];
     mention_member_ids?: string[];
     policy?: string;
     members?: Array<Record<string, unknown>>;
@@ -2607,6 +2633,30 @@ export const api = {
       undefined,
       8000,
     ),
+  getThreadContextStats: (threadId: string) =>
+    apiJson<{ threadId: string; contextStats: ThreadContextStatsView }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/context-stats`,
+      undefined,
+      8000,
+    ),
+  compactChatThread: (threadId: string, keepRecent = 4) =>
+    apiJson<{
+      threadId: string;
+      stats: ThreadContextStatsView;
+      compactedCount: number;
+      keptRecentCount: number;
+      savedTokens: number;
+    }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/compact`,
+      { method: 'POST', body: JSON.stringify({ keep_recent: keepRecent }) },
+      12000,
+    ),
+  forkChatThread: (threadId: string, upToMessageId?: number) =>
+    apiJson<{ threadId: string; title: string; copiedCount: number }>(
+      `/api/agent-chat/threads/${encodeURIComponent(threadId)}/fork`,
+      { method: 'POST', body: JSON.stringify(upToMessageId !== undefined ? { up_to_message_id: upToMessageId } : {}) },
+      12000,
+    ),
   getTaskTimeline: (runId: string) =>
     apiJson<{ timeline: TaskTraceTimelineView }>(
       `/api/tasks/${encodeURIComponent(runId)}/timeline`,
@@ -2646,6 +2696,7 @@ export const api = {
     target_id?: string;
     team_ids?: string[];
     message: string;
+    attachments?: ChatInputAttachmentPayload[];
     target_node?: string;
     workspace?: string;
     allow_runtime_delegation?: boolean;

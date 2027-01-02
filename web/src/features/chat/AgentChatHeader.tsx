@@ -1,5 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api, type AgentSummary, type ChatThreadSummary, type ThreadAnalyticsLedger } from '../../lib/api';
+import {
+  api,
+  type AgentSummary,
+  type ChatThreadSummary,
+  type ThreadAnalyticsLedger,
+  type ThreadContextStatsView,
+} from '../../lib/api';
 import { chatAgentLabel } from '../../lib/domain-normalizers';
 import { isSystemAssistantId } from '../../lib/chat-tree-model';
 import { AgentAvatar } from '../../components/AgentAvatar';
@@ -11,6 +17,9 @@ interface AgentChatHeaderProps {
   activeThread: ChatThreadSummary | null;
   hasMessages?: boolean;
   projectLabel?: string | null;
+  initialContextStats?: ThreadContextStatsView | null;
+  onCompactThread?: (threadId: string) => Promise<{ compactedCount: number; savedTokens: number; stats: ThreadContextStatsView }>;
+  onCompacted?: () => void;
   onNewThread: () => void;
   onEditAgent?: () => void;
   onOpenMemory?: () => void;
@@ -26,6 +35,9 @@ export function AgentChatHeader({
   activeThread,
   hasMessages = false,
   projectLabel,
+  initialContextStats,
+  onCompactThread,
+  onCompacted,
   onNewThread,
   onEditAgent,
   onOpenMemory,
@@ -35,6 +47,7 @@ export function AgentChatHeader({
 }: AgentChatHeaderProps) {
   const [busy, setBusy] = useState(false);
   const [ledger, setLedger] = useState<ThreadAnalyticsLedger | null>(null);
+  const [contextStats, setContextStats] = useState<ThreadContextStatsView | null>(initialContextStats ?? null);
   const id = agent?.id ?? fallbackAgentId ?? '';
   const isSystem = isSystemAssistantId(id);
   const title = agent ? chatAgentLabel(agent) : (id || (zh ? '通用助手' : 'Assistant'));
@@ -42,17 +55,47 @@ export function AgentChatHeader({
   const mcpCount = agent?.mcp_tools?.length ?? 0;
 
   useEffect(() => {
+    if (initialContextStats !== undefined) {
+      setContextStats(initialContextStats);
+      return;
+    }
     const tid = activeThread?.threadId;
     if (!tid || !hasMessages) {
       setLedger(null);
+      setContextStats(null);
       return;
     }
     let alive = true;
     api.getThreadAnalytics(tid)
       .then((res) => { if (alive) setLedger(res.ledger ?? null); })
       .catch(() => { if (alive) setLedger(null); });
+    api.getThreadContextStats(tid)
+      .then((res) => { if (alive) setContextStats(res.contextStats ?? null); })
+      .catch(() => { if (alive) setContextStats(null); });
     return () => { alive = false; };
-  }, [activeThread?.threadId, hasMessages]);
+  }, [activeThread?.threadId, hasMessages, initialContextStats]);
+
+  async function handleCompact() {
+    const tid = activeThread?.threadId;
+    if (!tid) return;
+    setBusy(true);
+    try {
+      const fn = onCompactThread ?? ((tId: string) => api.compactChatThread(tId, 4));
+      const res = await fn(tid);
+      if (res.stats) setContextStats(res.stats);
+      onNotify?.(
+        'ok',
+        zh
+          ? `已压缩 ${res.compactedCount} 条历史消息（节省约 ${res.savedTokens.toLocaleString()} tok）`
+          : `Compacted ${res.compactedCount} messages (~${res.savedTokens.toLocaleString()} tok saved)`,
+      );
+      onCompacted?.();
+    } catch (err) {
+      onNotify?.('err', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div class="agent-chat-header" data-agent-chat-header={id}>
@@ -86,6 +129,30 @@ export function AgentChatHeader({
       </div>
 
       <div class="agent-chat-header-actions">
+        {contextStats && contextStats.activeMessages > 0 && (
+          <span
+            class={`status-chip ${contextStats.utilizationPct >= 85 ? 'err' : contextStats.utilizationPct >= 55 || contextStats.recommendCompact ? 'warn' : ''}`}
+            data-thread-context-meter
+            style={{ fontSize: '10.5px' }}
+            title={zh
+              ? `当前活跃上下文约 ${contextStats.activeEstTokens.toLocaleString()} / ${contextStats.contextWindowTokens.toLocaleString()} tok（${contextStats.activeMessages} 条活跃消息）`
+              : `Active context ~${contextStats.activeEstTokens.toLocaleString()} / ${contextStats.contextWindowTokens.toLocaleString()} tok (${contextStats.activeMessages} active msgs)`}
+          >
+            {zh ? `上下文 ${contextStats.utilizationPct}%` : `Ctx ${contextStats.utilizationPct}%`}
+          </span>
+        )}
+        {activeThread && hasMessages && (!contextStats || contextStats.activeMessages >= 4) && (
+          <button
+            type="button"
+            class={`pill-btn ${contextStats?.recommendCompact ? 'primary' : ''}`}
+            data-agent-compact-thread
+            disabled={busy}
+            title={zh ? '将早期历史对话压缩为结构化摘要检查点，节省上下文窗口与 Token 费用' : 'Compact older messages into a structured summary checkpoint'}
+            onClick={() => void handleCompact()}
+          >
+            🗜 {zh ? '压缩上下文' : 'Compact'}
+          </button>
+        )}
         {ledger && ledger.totalTokens > 0 && (
           <span
             class="status-chip"

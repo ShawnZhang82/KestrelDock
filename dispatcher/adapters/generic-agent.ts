@@ -219,6 +219,15 @@ export class GenericAgentAdapter implements WorkerAdapter {
       ctx.workspace.workdir,
       ctx.request.inputs?.paths,
     );
+    const inlineImages = ctx.request.inputs?.inline_images ?? [];
+    for (const inlineImg of inlineImages) {
+      if (!inlineImg.data_base64 || !inlineImg.mime_type) continue;
+      images.parts.push({
+        type: 'image_url',
+        image_url: { url: `data:${inlineImg.mime_type};base64,${inlineImg.data_base64}` },
+      });
+      images.loadedPaths.push(inlineImg.name);
+    }
 
     if (isVisionRole && images.loadedPaths.length === 0) {
       throw new PolicyViolationError(

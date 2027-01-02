@@ -179,6 +179,7 @@ For each completed item, record:
 | P60 | 新手开箱即用与全链路体验收口（后端真·就绪探测与 1-Step 配通、Web 配置向导/聚光灯导览/结构瘦身、CLI `setup`/`doctor`/`update`、场景化快速开始文档） | **已完成（P60.1–P60.4 + `kdk update`，2027-01-02 · 随 `v0.16.1 / v0.16.2` 全网发布）**：彻底解决全新安装占位后端「假就绪」问题，落地 `onboarding-service.ts` 本地推理自动探测 + 1-Step 原子配通 API、Web 3 步首次配置向导 + 上手清单 + 页面聚光灯导览 + 概念速查 + 报错自愈卡、简洁模式深度减负、`kdk setup`/`doctor`/`web --open`/`update`（自动识别 Hub/成员/单机身份并支持交互或 `--source` 手动选源）、分层 `--help` 与 3 路径快速开始文档 | 下文 P60 记录 |
 | P61 | 日常内置助手矩阵、通用 Skills 扩充、开箱群聊模板与一键免 Key 联网搜索 | **已完成（P61.1–P61.4，2027-01-02）**：将内置系统助手从 2 个扩展为 4 个日常高频专家（新增 `coding-assistant` 编程助手与 `office-assistant` 文档与数据助手，单节点简洁模式下 `ops-assistant` 自动收纳至「更多助手」减噪）；扩充 `roles/_skills/` 通用技能库（`5 → 9`）；群聊创建弹窗新增 3 套一键场景模板；新手上手清单新增「🌐 一键开启免 Key 搜索」（DuckDuckGo MCP 自动装配并授权 `general-assistant`） | 下文 P61 记录 |
 | P62 | 外部 Worker 与内置 Role 解耦（厂商无关 `general/cli_writer`、动态文件写入通道、能力标签选路与一键建助手） | **已完成（P62.1–P62.4，2027-01-02）**：消除 `kimi_code` 硬编码进 built-in Role/文件通道/群聊正则的耦合——新增厂商无关内置角色 `general/cli_writer`（`allowed_workers: [external:*]`，将 `general/kimi_code_writer` 降级为向后兼容别名）；为外部 Worker 增加声明式 `capabilities` 标签，文件写入通道改为按 `WorkerRegistry` + `data_policy` 动态发现所有可用外部 Worker（清理残留个人称谓）；群聊主写手打分改按能力/外部 Worker 属性而非厂商正则；Web 外部 Worker 卡片新增「🤖 一键建为日常助手」按需创建用户级助手 | 下文 P62 记录 |
+| P63 | 对话多模态附件即贴即问、长会话上下文一键压缩与消息分叉/重生 | **已完成（P63.1–P63.3，2027-01-02）**：补齐日常高频对话主路径——`OmniComposer` 支持剪贴板截图粘贴（`Ctrl+V`/`⌘V`）、拖拽与文件选择（图片走无污染 `inputs.inline_images` 多模态直传，`.docx`/`.xlsx`/`.pptx` 自动 OOXML 提取，代码/CSV/日志有界摘录注入）；后端与对话头部新增实时上下文占用仪表与一键 `POST /api/agent-chat/threads/:id/compact` 历史压缩检查点（`buildConversationContext` 自动接管）；支持从任意消息 `⑂ 分叉新话题`（`POST /api/agent-chat/threads/:id/fork`）与最新回复 `↻ 重新生成` | 下文 P63 记录 |
 
 ---
 
@@ -573,4 +574,21 @@ For each completed item, record:
   - 移除 `group-artifact-flow.ts` 中的 `/kimi_code|claude|codex/i` 硬编码厂商正则，改按外部 Worker 能力与角色写权限打分。
 - **P62.4 外部 Worker 一键创建用户级日常助手**：
   - 新增 `POST /api/workers/:id/create-assistant` 与 `WorkersSettingsPanel` 卡片「🤖 建为日常助手」按钮，按需在用户层 `~/.kestreldock/agents.yaml` 生成绑定 `general/cli_writer` + `preferred_worker` 的可自由编辑/删除日常助手。
+
+---
+
+## P63 对话多模态附件即贴即问、长会话上下文一键压缩与消息分叉/重生（已完成 · 2027-01-02）
+
+> **阶段目标**：围绕“每天最常做的 3 个对话动作”深度打磨——截图直接 `Ctrl+V` / 拖文档即问、长会话一键瘦身省 Token、从任意节点分叉新话题或重新生成回复。
+
+- **P63.1 聊天输入多模态附件全链路（剪贴板粘贴 + 拖拽上传 + 零污染多模态直传）**：
+  - 新增 `dispatcher/core/chat-input-attachments.ts` 与严格校验的 `DispatchRequest.inputs.inline_images`（单次最多 5 个、单文件 `<= 4 MB`、白名单 MIME `image/png|jpeg|webp|gif`），`GenericAgentAdapter` 原生直传 `image_url` 多模态内容而不向用户 Git 工作区写入临时文件。
+  - 办公文档（`.docx`/`.xlsx`/`.pptx`）自动经内置 OOXML 提取器解析结构化 Markdown，代码/CSV/日志/JSON 自动做有界安全摘录注入请求上下文；用户气泡展示附件元数据芯片。
+  - `OmniComposer` 新增 `📎 附件` 按钮、剪贴板截图粘贴（`onPaste`）、拖拽高亮投放（`onDragOver`/`onDrop`）与缩略图预览移除条。
+- **P63.2 长会话上下文占用仪表与一键 `/compact` 压缩检查点**：
+  - 新增 `dispatcher/core/chat-context-compaction.ts`：估算当前线程活跃上下文 Token 占用比与压缩建议，提供确定性结构化摘要蒸馏（保留目标需求、关键结论、涉及文件路径与待办，严格有界），并支持 `POST /api/agent-chat/threads/:id/compact` 写入压缩检查点消息。
+  - `buildConversationContext` 自动从最近一次压缩检查点续接（摘要 + 检查点后的最新轮次），大幅降低长对话 Token 消耗；`AgentChatHeader` 展示上下文占用徽标与「🗜 压缩上下文」按钮，对话流以折叠检查点卡展示压缩记录。
+- **P63.3 消息级分叉与重新生成**：
+  - 新增 `POST /api/agent-chat/threads/:id/fork`（租户隔离复制截至目标消息的完整前缀为独立新线程，继承项目与目标 Agent）。
+  - `ConversationStage` 在消息头提供轻量化 `⑂ 分叉` 按钮及最新助手回复的 `↻ 重新生成` 按钮。
 

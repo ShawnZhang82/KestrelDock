@@ -619,6 +619,7 @@ export function App() {
         const sendBody: Parameters<typeof api.sendGroupMessage>[0] = {
           team_id: teamId,
           message: payload.text,
+          ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
           ...(appendableTid ? { thread_id: appendableTid } : (groupChat.customDraft ? {
             policy: groupChat.group.policy,
             members: groupChat.group.members.map((m) => ({
@@ -745,6 +746,7 @@ export function App() {
         ...(payload.mode === 'agent' ? { target_id: payload.agentId } : {}),
         ...(payload.mode === 'arena' ? { team_ids: payload.arenaTeamIds } : {}),
         message: payload.text,
+        ...(payload.attachments?.length ? { attachments: payload.attachments } : {}),
         ...(payload.nodeId && payload.nodeId !== 'auto' ? { target_node: payload.nodeId } : {}),
         ...(payload.workspace
           ? { workspace: payload.workspace }
@@ -1222,6 +1224,7 @@ export function App() {
                     onEditAgent={activeAgentObj ? () => setQuickAgentModal({ mode: 'edit', agentId: activeAgentObj.id }) : undefined}
                     onOpenMemory={activeAgentObj ? () => setQuickAgentModal({ mode: 'memory', agentId: activeAgentObj.id }) : undefined}
                     onDistillWorkflow={activeThreadId && messages.length > 0 ? handleDistillActiveThread : undefined}
+                    onCompacted={() => { if (activeThreadId) void selectThread(activeThreadId); void refreshThreadLists(); }}
                     onCaptureEvalCase={activeThreadId && messages.length > 0 ? handleCaptureActiveEvalCase : undefined}
                     onNotify={(tone, text) => { if (tone === 'err') setSendError(text); else showToast(tone, text); }}
                   />
@@ -1240,6 +1243,7 @@ export function App() {
               hasEarlierMessages={hasEarlierMessages}
               loadingEarlierMessages={loadingEarlierMessages}
               onLoadEarlierMessages={() => void loadEarlierMessages()}
+              onForkedThread={(newTid) => { void refreshThreadLists(); void selectThread(newTid); }}
             />
           )}
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type {
   AgentSummary,
+  ChatInputAttachmentPayload,
   NodeSummary,
   ProjectSummary,
   TeamSummary,
@@ -13,9 +14,21 @@ import { collectGroupMentionIds } from './group-chat-model';
 
 export type ComposerMode = 'agent' | 'team' | 'arena' | 'workflow';
 
+const MAX_COMPOSER_ATTACHMENTS = 5;
+const MAX_COMPOSER_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+const COMPOSER_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,.docx,.xlsx,.pptx,.txt,.md,.csv,.tsv,.json,.yaml,.yml,.log,.ts,.tsx,.js,.jsx,.py,.go,.rs,.sh,.sql,.html,.css,.xml,.toml,.diff,.patch';
+
+interface PendingComposerAttachment extends ChatInputAttachmentPayload {
+  id: string;
+  sizeBytes: number;
+  isImage: boolean;
+  previewUrl?: string;
+}
+
 export interface OmniSubmitPayload {
   mode: ComposerMode;
   text: string;
+  attachments?: ChatInputAttachmentPayload[];
   agentId: string;
   teamId: string;
   arenaTeamIds: string[];
@@ -91,7 +104,65 @@ export function OmniComposer({
   const [reasoningSetting, setReasoningSetting] = useState<string>(() =>
     normalizeReasoningModeSetting(typeof localStorage !== 'undefined' ? localStorage.getItem('kdk_composer_reasoning_mode') : null),
   );
+  const [attachments, setAttachments] = useState<PendingComposerAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  function readFileToPendingAttachment(file: File): Promise<PendingComposerAttachment> {
+    return new Promise((resolve, reject) => {
+      if (file.size > MAX_COMPOSER_ATTACHMENT_BYTES) {
+        reject(new Error(zh ? `附件「${file.name}」超过 4 MB 上限` : `Attachment "${file.name}" exceeds 4 MB limit`));
+        return;
+      }
+      if (file.size === 0) {
+        reject(new Error(zh ? `附件「${file.name}」为空文件` : `Attachment "${file.name}" is empty`));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error(zh ? `读取附件失败：${file.name}` : `Failed to read ${file.name}`));
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const comma = result.indexOf(',');
+        const dataBase64 = comma >= 0 ? result.slice(comma + 1) : result;
+        const mimeType = file.type || 'application/octet-stream';
+        const isImage = mimeType.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+        resolve({
+          id: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name || `pasted-image-${Date.now().toString(36)}.png`,
+          mimeType,
+          sizeBytes: file.size,
+          dataBase64,
+          isImage,
+          ...(isImage && result.startsWith('data:image/') ? { previewUrl: result } : {}),
+        });
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addFiles(fileList: readonly File[]) {
+    if (fileList.length === 0) return;
+    setAttachError(null);
+    const remaining = MAX_COMPOSER_ATTACHMENTS - attachments.length;
+    if (remaining <= 0) {
+      setAttachError(zh ? `单条消息最多附加 ${MAX_COMPOSER_ATTACHMENTS} 个文件` : `At most ${MAX_COMPOSER_ATTACHMENTS} attachments per message`);
+      return;
+    }
+    const picked = fileList.slice(0, remaining);
+    const loaded: PendingComposerAttachment[] = [];
+    for (const f of picked) {
+      try {
+        loaded.push(await readFileToPendingAttachment(f));
+      } catch (err) {
+        setAttachError(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (loaded.length > 0) {
+      setAttachments((prev) => [...prev, ...loaded].slice(0, MAX_COMPOSER_ATTACHMENTS));
+    }
+  }
 
   useEffect(() => {
     if (!prefillRequest || !prefillRequest.text) return;
@@ -170,7 +241,7 @@ export function OmniComposer({
 
   const canSend =
     !sending &&
-    (effectiveMode === 'workflow' || draft.trim().length > 0) &&
+    (effectiveMode === 'workflow' || draft.trim().length > 0 || attachments.length > 0) &&
     (effectiveMode !== 'arena' || arenaTeamIds.length >= 2) &&
     (effectiveMode !== 'team' || Boolean(effectiveTeamId)) &&
     (effectiveMode !== 'workflow' || Boolean(effectiveWorkflowId)) &&
@@ -178,13 +249,21 @@ export function OmniComposer({
 
   function handleSend() {
     if (!canSend) return;
-    const text = draft.trim();
+    const rawText = draft.trim();
+    const text = rawText || (attachments.length > 0 ? (zh ? '请查看并分析我附加的内容。' : 'Please inspect and analyze the attached content.') : '');
     const submitMode = effectiveMode;
+    const submitAttachments: ChatInputAttachmentPayload[] | undefined =
+      attachments.length > 0
+        ? attachments.map(({ name, mimeType, dataBase64 }) => ({ name, mimeType, dataBase64 }))
+        : undefined;
     setDraft('');
+    setAttachments([]);
+    setAttachError(null);
     if (workflowActive) setWorkflowActive(false);
     onSubmit({
       mode: submitMode,
       text,
+      ...(submitAttachments ? { attachments: submitAttachments } : {}),
       agentId: selectedAgentId || agents[0]?.id || '',
       teamId: effectiveTeamId,
       arenaTeamIds,
@@ -213,7 +292,28 @@ export function OmniComposer({
 
   return (
     <div class="composer-dock">
-      <div class="composer-box" data-tour="composer" style={{ position: 'relative' }}>
+      <div
+        class="composer-box"
+        data-tour="composer"
+        data-composer-drag-active={dragActive ? '1' : undefined}
+        style={{
+          position: 'relative',
+          ...(dragActive ? { outline: '2px dashed var(--accent, #2563eb)', outlineOffset: '2px' } : {}),
+        }}
+        onDragOver={(e) => {
+          if (effectiveMode === 'workflow') return;
+          e.preventDefault();
+          if (!dragActive) setDragActive(true);
+        }}
+        onDragLeave={() => { if (dragActive) setDragActive(false); }}
+        onDrop={(e) => {
+          if (effectiveMode === 'workflow') return;
+          e.preventDefault();
+          setDragActive(false);
+          const files = Array.from(e.dataTransfer?.files ?? []);
+          if (files.length > 0) void addFiles(files);
+        }}
+      >
         {mentionState && mentionState.options.length > 0 && (
           <div class="mention-menu" role="listbox" aria-label="Quick Mentions">
             {mentionState.options.map((opt) => (
@@ -298,12 +398,71 @@ export function OmniComposer({
           </div>
         )}
 
+        {attachments.length > 0 && (
+          <div
+            data-composer-attachments
+            style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '4px' }}
+          >
+            {attachments.map((att) => (
+              <span
+                key={att.id}
+                class="status-chip"
+                data-composer-attachment={att.name}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '3px 8px', fontSize: '11.5px' }}
+              >
+                {att.isImage && att.previewUrl ? (
+                  <img
+                    src={att.previewUrl}
+                    alt={att.name}
+                    style={{ width: '20px', height: '20px', objectFit: 'cover', borderRadius: '4px' }}
+                  />
+                ) : (
+                  <span aria-hidden="true">{att.isImage ? '🖼' : '📄'}</span>
+                )}
+                <span style={{ maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{att.name}</span>
+                <span class="mono" style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>
+                  {att.sizeBytes >= 1024 ? `${Math.round(att.sizeBytes / 1024)}KB` : `${att.sizeBytes}B`}
+                </span>
+                <button
+                  type="button"
+                  aria-label={zh ? `移除附件 ${att.name}` : `Remove attachment ${att.name}`}
+                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: '0 2px', color: 'inherit', fontSize: '11px' }}
+                  onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {attachError && (
+          <div class="status-chip" role="alert" style={{ color: 'var(--err)', fontSize: '11.5px', marginBottom: '4px' }}>
+            {attachError}
+          </div>
+        )}
+
         <textarea
           ref={textareaRef}
           class="composer-input"
           rows={2}
           value={draft}
           onInput={(e) => setDraft((e.currentTarget as HTMLTextAreaElement).value)}
+          onPaste={(e) => {
+            if (effectiveMode === 'workflow') return;
+            const items = Array.from(e.clipboardData?.items ?? []);
+            const pastedFiles: File[] = [];
+            for (const item of items) {
+              if (item.kind === 'file') {
+                const f = item.getAsFile();
+                if (f) pastedFiles.push(f);
+              }
+            }
+            if (pastedFiles.length > 0) {
+              e.preventDefault();
+              void addFiles(pastedFiles);
+            }
+          }}
           onKeyDown={(e) => {
             if (e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -317,6 +476,35 @@ export function OmniComposer({
 
         <div class="composer-toolbar">
           <div class="composer-selectors">
+            {effectiveMode !== 'workflow' && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={COMPOSER_ACCEPT}
+                  style={{ display: 'none' }}
+                  aria-hidden="true"
+                  tabIndex={-1}
+                  onChange={(e) => {
+                    const inputEl = e.currentTarget as HTMLInputElement;
+                    const files = Array.from(inputEl.files ?? []);
+                    inputEl.value = '';
+                    if (files.length > 0) void addFiles(files);
+                  }}
+                />
+                <button
+                  type="button"
+                  class="pill-btn"
+                  data-composer-attach-btn
+                  style={{ fontSize: '12px', padding: '4px 9px' }}
+                  title={zh ? '附加图片、Word/Excel/PPT 或代码/日志文件（也支持直接粘贴截图或拖拽到此）' : 'Attach images, Office docs, or code/logs (or paste/drop directly)'}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  📎 {zh ? '附件' : 'Attach'}{attachments.length > 0 ? ` (${attachments.length})` : ''}
+                </button>
+              </>
+            )}
             {mode === 'agent' && workflows.length > 0 && (
               <button
                 type="button"

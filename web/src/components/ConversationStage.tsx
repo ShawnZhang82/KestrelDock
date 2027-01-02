@@ -5,18 +5,20 @@ import {
   WriterDiffCard,
 } from '../features/chat/InlineCards';
 import { OmniComposer, type OmniSubmitPayload } from '../features/chat/OmniComposer';
-import type {
-  AgentSummary,
-  ChatMessageItem,
-  NodeSummary,
-  PendingApprovalItem,
-  ProjectSummary,
-  TaskSummary,
-  TeamSummary,
-  ChatFileAttachment,
-  WorkflowCatalogSummary,
-  WorkflowRunSummary,
-  SubagentProposalView,
+import {
+  api,
+  type AgentSummary,
+  type ChatInputAttachmentMetaView,
+  type ChatMessageItem,
+  type NodeSummary,
+  type PendingApprovalItem,
+  type ProjectSummary,
+  type TaskSummary,
+  type TeamSummary,
+  type ChatFileAttachment,
+  type WorkflowCatalogSummary,
+  type WorkflowRunSummary,
+  type SubagentProposalView,
 } from '../lib/api';
 import { type Lang, t } from '../lib/i18n';
 import { getWorkingIndicatorText } from '../lib/chat-status';
@@ -101,6 +103,8 @@ interface ConversationStageProps {
   onOpenMcpSetup?: () => void;
   onOpenModelSetup?: () => void;
   onWebSearchEnabled?: () => void;
+  onForkedThread?: (newThreadId: string) => void;
+  onForkThread?: (threadId: string, upToMessageId: number) => Promise<{ threadId: string; title?: string; copiedCount?: number }>;
   topSlot?: ComponentChildren;
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
@@ -166,6 +170,8 @@ export function ConversationStage({
   onOpenMcpSetup,
   onOpenModelSetup,
   onWebSearchEnabled,
+  onForkedThread,
+  onForkThread,
   topSlot,
   subagentProposals = [],
   subagentBusyId = null,
@@ -183,6 +189,21 @@ export function ConversationStage({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [prefillRequest, setPrefillRequest] = useState<{ nonce: number; text: string } | null>(null);
+  const [forkingMsgId, setForkingMsgId] = useState<string | null>(null);
+
+  async function handleForkAtMessage(messageId: number) {
+    if (!activeThreadId) return;
+    setForkingMsgId(String(messageId));
+    try {
+      const fn = onForkThread ?? ((tid: string, upTo: number) => api.forkChatThread(tid, upTo));
+      const res = await fn(activeThreadId, messageId);
+      if (res.threadId) onForkedThread?.(res.threadId);
+    } catch {
+      // handled gracefully by keeping current thread open
+    } finally {
+      setForkingMsgId(null);
+    }
+  }
   const starterPrompts = getStarterPrompts({
     lang: lang === 'zh' ? 'zh' : 'en',
     mode: composerMode === 'team' ? 'team' : 'agent',
@@ -448,6 +469,29 @@ export function ConversationStage({
                 const childChips = m.child_runs && m.child_runs.length > 0 ? m.child_runs : (m.metadata?.childRuns ?? []);
                 const msgProposals = m.id !== undefined ? (proposalPartition.byMessageId.get(String(m.id)) ?? []) : [];
                 const metaObj = (m.metadata ?? {}) as Record<string, unknown>;
+                const compactionMeta = metaObj['contextCompaction'] && typeof metaObj['contextCompaction'] === 'object'
+                  ? (metaObj['contextCompaction'] as { compactedCount?: number; beforeEstTokens?: number; afterEstTokens?: number })
+                  : null;
+                if (compactionMeta) {
+                  const saved = Math.max(0, (compactionMeta.beforeEstTokens ?? 0) - (compactionMeta.afterEstTokens ?? 0));
+                  return (
+                    <details
+                      key={m.id ?? idx}
+                      class="inline-card"
+                      data-compaction-checkpoint
+                      style={{ maxWidth: 720, margin: '6px auto', padding: '8px 12px' }}
+                    >
+                      <summary style={{ cursor: 'pointer', fontSize: '12px', color: 'var(--text-secondary)', fontWeight: 500 }}>
+                        🗜 {lang === 'zh'
+                          ? `已压缩 ${compactionMeta.compactedCount ?? 0} 条早期消息（节省约 ${saved.toLocaleString()} tok）· 点击查看摘要`
+                          : `Compacted ${compactionMeta.compactedCount ?? 0} older messages (~${saved.toLocaleString()} tok saved) · View summary`}
+                      </summary>
+                      <div class="msg-body md-msg-body" style={{ marginTop: '8px', fontSize: '12.5px' }}>
+                        <MarkdownMessage text={m.content} lang={lang} />
+                      </div>
+                    </details>
+                  );
+                }
                 if (m.role === 'system' || metaObj['speakerKind'] === 'system') {
                   const isTurnError = metaObj['stage'] === 'error';
                   if (isTurnError) {
@@ -469,6 +513,16 @@ export function ConversationStage({
                 const msgFiles: ChatFileAttachment[] = m.role === 'assistant' && Array.isArray(metaObj['files'])
                   ? (metaObj['files'] as ChatFileAttachment[]).filter((f) => f && typeof f.downloadUrl === 'string' && typeof f.name === 'string')
                   : [];
+                const userInputAttachments: ChatInputAttachmentMetaView[] = m.role === 'user' && Array.isArray(metaObj['inputAttachments'])
+                  ? (metaObj['inputAttachments'] as ChatInputAttachmentMetaView[]).filter((a) => a && typeof a.name === 'string')
+                  : [];
+                const numericMsgId = typeof m.id === 'number'
+                  ? m.id
+                  : (typeof m.id === 'string' && /^\d+$/.test(m.id) ? Number(m.id) : null);
+                const isLastAssistantMsg = m.role === 'assistant' && idx === messages.length - 1;
+                const prevUserPrompt = isLastAssistantMsg
+                  ? [...messages.slice(0, idx)].reverse().find((pm) => pm.role === 'user')?.content
+                  : undefined;
                 return (
                   <div key={m.id ?? idx} class={`msg-bubble ${m.role === 'user' ? 'user' : m.role}`} data-group-speaker-kind={metaObj['groupTurnId'] ? String(metaObj['speakerKind'] ?? '') : undefined} data-group-stage={metaObj['groupTurnId'] ? String(metaObj['stage'] ?? '') : undefined}>
                     <div class="msg-meta">
@@ -554,7 +608,51 @@ export function ConversationStage({
                       })()}
                       {m.createdAt && <span class="mono">{new Date(m.createdAt).toLocaleTimeString()}</span>}
                       {m.role !== 'user' && <MarkdownCopyButton text={m.content} zh={lang !== 'en'} />}
+                      {isLastAssistantMsg && prevUserPrompt && composerMode === 'agent' && !sending && (
+                        <button
+                          type="button"
+                          class="pill-btn"
+                          data-regenerate-last-btn
+                          style={{ padding: '1px 7px', fontSize: '11px' }}
+                          title={lang === 'zh' ? '使用上一条提问重新生成回复' : 'Regenerate reply from previous prompt'}
+                          onClick={() => onSubmitOmni({
+                            mode: 'agent',
+                            text: prevUserPrompt,
+                            agentId: selectedAgentId || agents[0]?.id || '',
+                            teamId: selectedTeamId,
+                            arenaTeamIds,
+                            workflowId: '',
+                            nodeId: selectedNodeId,
+                            allowRuntimeDelegation: false,
+                          })}
+                        >
+                          ↻ {lang === 'zh' ? '重新生成' : 'Regenerate'}
+                        </button>
+                      )}
+                      {activeThreadId && numericMsgId !== null && !sending && (
+                        <button
+                          type="button"
+                          class="pill-btn"
+                          data-fork-message-btn={String(numericMsgId)}
+                          disabled={forkingMsgId === String(numericMsgId)}
+                          style={{ padding: '1px 7px', fontSize: '11px' }}
+                          title={lang === 'zh' ? '从此处复制历史并分叉为新会话' : 'Fork a new conversation from this message'}
+                          onClick={() => void handleForkAtMessage(numericMsgId)}
+                        >
+                          ⑂ {forkingMsgId === String(numericMsgId) ? '…' : (lang === 'zh' ? '分叉' : 'Fork')}
+                        </button>
+                      )}
                     </div>
+                    {userInputAttachments.length > 0 && (
+                      <div data-user-attachments style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                        {userInputAttachments.map((att, aIdx) => (
+                          <span key={`${att.name}:${aIdx}`} class="status-chip" style={{ fontSize: '11px' }}>
+                            <span aria-hidden="true">{att.kind === 'image' ? '🖼' : '📄'}</span> {att.name}
+                            {formatAttachmentSize(att.sizeBytes) ? ` · ${formatAttachmentSize(att.sizeBytes)}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     {m.role === 'user'
                       ? <div class="msg-body">{m.content}</div>
                       : <div class="msg-body md-msg-body"><MarkdownMessage text={m.content} lang={lang} /></div>}

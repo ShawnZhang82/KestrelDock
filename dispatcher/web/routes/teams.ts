@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PolicyViolationError } from '../../core/policy.js';
 import { resolveSafeWorkspaceFileForDelivery, getWorkspaceFileResponseHeaders } from '../../core/chat-file-attachments.js';
+import { prepareChatInputAttachments, type RawChatInputAttachment } from '../../core/chat-input-attachments.js';
 import { normalizeLimit, normalizeOffset } from '../../core/store/sqlite-helpers.js';
 import { ChatSyncError } from '../../core/chat-session-sync.js';
 import type {
@@ -372,8 +373,13 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   // ---- Group Chat (session-scoped members, async group turns) ----
 
   if (method === 'POST' && pathname === '/api/agent-chat/group/send') {
-    const body = (await readJsonBody(req)) as Record<string, unknown>;
+    const body = (await readJsonBody(req, 12 * 1024 * 1024)) as Record<string, unknown>;
     try {
+      const preparedGroupAttachments = await prepareChatInputAttachments(body['attachments']);
+      const rawGroupMsg = strField(body, 'message', 'prompt', 'content') ?? '';
+      const groupMessage = preparedGroupAttachments.promptSection
+        ? `${rawGroupMsg || '请各位查看并分析我附加的内容。'}\n\n${preparedGroupAttachments.promptSection}`
+        : rawGroupMsg;
       const mentionRaw = body['mention_member_ids'] ?? body['mentionMemberIds'];
       const mentionMemberIds = Array.isArray(mentionRaw) ? mentionRaw.map((x) => String(x)).filter(Boolean) : undefined;
       const rawRounds = 'discussion_rounds' in body ? body['discussion_rounds'] : body['discussionRounds'];
@@ -404,7 +410,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       const result = dispatcher.agentTeams.startGroupTurn({
         threadId: optStrOrNull(body, 'thread_id', 'threadId') ?? null,
         teamId: strField(body, 'team_id', 'teamId') ?? '',
-        message: strField(body, 'message', 'prompt', 'content') ?? '',
+        message: groupMessage,
         ...(mentionMemberIds ? { mentionMemberIds } : {}),
         ...(members ? { members } : {}),
         ...(groupPolicy ? { policy: groupPolicy } : {}),
@@ -679,7 +685,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
   }
 
   if (method === 'POST' && pathname === '/api/agent-chat/send') {
-    const body = (await readJsonBody(req, 4 * 1024 * 1024)) as Record<string, unknown>;
+    const body = (await readJsonBody(req, 12 * 1024 * 1024)) as Record<string, unknown>;
     const rm = body['reasoning_mode'];
     if (rm !== undefined && rm !== 'off' && rm !== 'low' && rm !== 'medium' && rm !== 'high') {
       sendJson(res, 400, { error: { code: 'invalid_request', message: 'reasoning_mode must be off, low, medium, or high' } });
@@ -704,6 +710,7 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
         targetId: strField(body, 'target_id', 'targetId'),
         teamIds,
         message: strField(body, 'message', 'prompt', 'content') ?? '',
+        ...(Array.isArray(body['attachments']) ? { attachments: body['attachments'] as RawChatInputAttachment[] } : {}),
         rubric,
         judgeAgentId: optStrOrNull(body, 'judge_agent_id', 'judgeAgentId'),
         judgeRoleId: optStrOrNull(body, 'judge_role_id', 'judgeRoleId'),
@@ -848,6 +855,55 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
     return false;
   }
 
+  const chatThreadContextMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)\/(context-stats|compact|fork)$/);
+  if (chatThreadContextMatch?.[1]) {
+    const threadId = safeDecodePathSegment(chatThreadContextMatch[1]);
+    const action = chatThreadContextMatch[2];
+    try {
+      if (method === 'GET' && action === 'context-stats') {
+        const stats = dispatcher.agentTeams.getThreadContextStats(threadId, tenantId);
+        sendJson(res, 200, { threadId, contextStats: stats });
+        return true;
+      }
+      if (method === 'POST' && action === 'compact') {
+        const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+        const keepRecent = typeof body['keep_recent'] === 'number'
+          ? body['keep_recent']
+          : typeof body['keepRecent'] === 'number'
+            ? body['keepRecent']
+            : undefined;
+        const out = dispatcher.agentTeams.compactChatThread({
+          threadId,
+          ...(keepRecent !== undefined ? { keepRecent } : {}),
+          tenantId,
+        });
+        sendJson(res, 200, out);
+        return true;
+      }
+      if (method === 'POST' && action === 'fork') {
+        const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>;
+        const upToRaw = body['up_to_message_id'] ?? body['upToMessageId'];
+        const upToMessageId = typeof upToRaw === 'number' && Number.isFinite(upToRaw) ? upToRaw : undefined;
+        const out = dispatcher.agentTeams.forkChatThread({
+          sourceThreadId: threadId,
+          ...(upToMessageId !== undefined ? { upToMessageId } : {}),
+          title: optStrOrNull(body, 'title'),
+          tenantId,
+        });
+        sendJson(res, 201, out);
+        return true;
+      }
+    } catch (err) {
+      if (err instanceof PolicyViolationError && err.code === 'unknown_chat_thread') {
+        sendJson(res, 404, { error: { code: err.code, message: err.message } });
+      } else {
+        sendJson(res, 400, { error: { code: 'thread_context_action_failed', message: err instanceof Error ? err.message : String(err) } });
+      }
+      return true;
+    }
+    return false;
+  }
+
   const chatThreadMatch = pathname.match(/^\/api\/agent-chat\/threads\/([^/]+)$/);
   if (chatThreadMatch?.[1]) {
     const threadId = safeDecodePathSegment(chatThreadMatch[1]);
@@ -859,11 +915,15 @@ export async function handleTeamsRoutes(ctx: WebRouteContext): Promise<boolean> 
       const rows = dispatcher.agentTeams.listChatMessages(threadId, tenantId, limit + 1, beforeId);
       const hasMore = rows.length > limit;
       const messages = hasMore ? rows.slice(rows.length - limit) : rows;
+      const contextStats = beforeId === undefined
+        ? dispatcher.agentTeams.getThreadContextStats(threadId, tenantId)
+        : undefined;
       sendJson(res, 200, {
         threadId,
         messages,
         hasMore,
         nextBeforeId: hasMore && messages[0] ? messages[0].id : null,
+        ...(contextStats ? { contextStats } : {}),
       });
       return true;
     }

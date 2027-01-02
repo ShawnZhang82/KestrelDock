@@ -738,6 +738,12 @@ export interface AgentRoutingRequirementsRequest {
   verify?: boolean;
 }
 
+export interface InlineImageInput {
+  name: string;
+  mime_type: string;
+  data_base64: string;
+}
+
 export interface DispatchRequest {
   role: string;
   task: string;
@@ -755,6 +761,7 @@ export interface DispatchRequest {
     workspace?: string;
     base_revision?: string;
     paths?: string[];
+    inline_images?: InlineImageInput[];
     tool?: string;
     tool_args?: Record<string, unknown>;
     extra?: Record<string, unknown>;

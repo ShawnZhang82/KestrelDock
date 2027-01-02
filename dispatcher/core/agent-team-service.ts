@@ -11,6 +11,16 @@ import {
   type InterrogateReport,
 } from './arena-governance.js';
 import { buildFederatedTaskFileAttachments, enrichChatMessageWithFiles, type ChatFileAttachment } from './chat-file-attachments.js';
+import {
+  buildCompactedSummary,
+  buildCompactionAwareConversationContext,
+  computeThreadContextStats,
+  estimateTextTokens,
+  findLatestCompactionIndex,
+  isCompactionCheckpointMessage,
+  type ThreadContextStats,
+} from './chat-context-compaction.js';
+import { prepareChatInputAttachments, type RawChatInputAttachment } from './chat-input-attachments.js';
 import { parseFederatedRunId } from './node-federation.js';
 import type { ScheduledTaskView } from './agent-scheduler.js';
 import type {
@@ -28,7 +38,7 @@ import type {
 } from './state-store.js';
 import { PolicyViolationError } from './policy.js';
 import { detectReviewVerificationIntent, type SubagentPolicy } from './subagent-instance.js';
-import { TERMINAL_TASK_STATUSES, type ReasoningMode, type TaskAuditContext } from './types.js';
+import { TERMINAL_TASK_STATUSES, type InlineImageInput, type ReasoningMode, type TaskAuditContext } from './types.js';
 import { OPS_ASSISTANT_AGENT_ID, OPS_CONSULT_EVENT } from './ops-consult.js';
 import {
   GroupChatOrchestrator,
@@ -719,6 +729,7 @@ export class AgentTeamService {
     targetNode?: string | null;
     prompt: string;
     workspace?: string;
+    inlineImages?: InlineImageInput[];
     traceId: string;
     tenantId?: string | null;
     chatThreadId?: string | null;
@@ -765,7 +776,16 @@ export class AgentTeamService {
         task: params.prompt,
         wait_seconds: 0,
         ...(params.reasoningMode ? { reasoning_mode: params.reasoningMode } : {}),
-        ...(params.workspace ? { inputs: { workspace: params.workspace } } : {}),
+        ...(params.workspace || (params.inlineImages && params.inlineImages.length > 0)
+          ? {
+              inputs: {
+                ...(params.workspace ? { workspace: params.workspace } : {}),
+                ...(params.inlineImages && params.inlineImages.length > 0
+                  ? { inline_images: params.inlineImages }
+                  : {}),
+              },
+            }
+          : {}),
       },
       {
         auditContext,
@@ -1744,17 +1764,166 @@ export class AgentTeamService {
   }
 
   private buildConversationContext(threadId: string, tenantId?: string): string {
-    const recent = this.deps.stateStore.listRecentChatMessages(threadId, { tenantId, limit: 6 });
-    if (recent.length === 0) return '';
-    const lines = ['## Recent Conversation Context'];
-    for (const msg of recent) {
-      const who = msg.senderLabel || msg.senderRole;
-      lines.push(`- **${who}**: ${msg.content.slice(0, 600)}`);
+    const recent = this.deps.stateStore.listRecentChatMessages(threadId, { tenantId, limit: 40 });
+    return buildCompactionAwareConversationContext(recent, MAX_CONVERSATION_CONTEXT_CHARS);
+  }
+
+  public getThreadContextStats(
+    threadId: string,
+    tenantId?: string,
+    contextWindowTokens?: number,
+  ): ThreadContextStats {
+    const all = this.listChatMessages(threadId, tenantId, 500);
+    return computeThreadContextStats(all, contextWindowTokens);
+  }
+
+  public compactChatThread(input: {
+    threadId: string;
+    keepRecent?: number;
+    tenantId?: string;
+    contextWindowTokens?: number;
+  }): {
+    threadId: string;
+    checkpointMessage: AgentChatMessageRecord;
+    stats: ThreadContextStats;
+    compactedCount: number;
+    keptRecentCount: number;
+    savedTokens: number;
+  } {
+    const threadId = input.threadId.trim();
+    if (!threadId) throw new Error('threadId is required');
+    const thread = this.deps.stateStore.getChatThread(threadId, input.tenantId);
+    if (!thread) {
+      throw new PolicyViolationError('unknown_chat_thread', `Chat thread '${threadId}' was not found`);
     }
-    const text = lines.join('\n');
-    return text.length > MAX_CONVERSATION_CONTEXT_CHARS
-      ? `${text.slice(0, MAX_CONVERSATION_CONTEXT_CHARS)}\n...(truncated)`
-      : text;
+    const all = this.listChatMessages(threadId, input.tenantId, 500);
+    const latestIdx = findLatestCompactionIndex(all);
+    const previousSummary = latestIdx >= 0 ? all[latestIdx]!.content : null;
+    const activeNonCheckpoint = (latestIdx >= 0 ? all.slice(latestIdx + 1) : all).filter(
+      (m) => !isCompactionCheckpointMessage(m),
+    );
+    if (activeNonCheckpoint.length < 4) {
+      throw new Error('At least 4 active messages are required before compacting conversation context');
+    }
+    const requestedKeep = typeof input.keepRecent === 'number' && Number.isFinite(input.keepRecent)
+      ? Math.max(0, Math.min(8, Math.floor(input.keepRecent)))
+      : 4;
+    const keptRecentCount = Math.min(requestedKeep, Math.max(1, activeNonCheckpoint.length - 2));
+    const toCompact = activeNonCheckpoint.slice(0, activeNonCheckpoint.length - keptRecentCount);
+    const beforeEstTokens =
+      (previousSummary ? estimateTextTokens(previousSummary) : 0) +
+      toCompact.reduce((sum, m) => sum + estimateTextTokens(m.content || ''), 0);
+
+    const summaryText = buildCompactedSummary(toCompact, previousSummary);
+    const afterEstTokens = estimateTextTokens(summaryText);
+    const compactedUpToMessageId = toCompact[toCompact.length - 1]?.id ?? 0;
+    const compactedAt = new Date().toISOString();
+
+    const checkpointMessage = this.deps.stateStore.appendChatMessage({
+      threadId,
+      targetKind: thread.targetKind,
+      targetId: thread.targetId,
+      senderRole: 'assistant',
+      senderLabel: 'Context Compaction',
+      content: summaryText,
+      metadata: {
+        contextCompaction: {
+          compactedCount: toCompact.length,
+          keptRecentCount,
+          beforeEstTokens,
+          afterEstTokens,
+          compactedUpToMessageId,
+          compactedAt,
+        },
+      },
+      tenantId: input.tenantId ?? null,
+    });
+
+    const updatedMessages = this.listChatMessages(threadId, input.tenantId, 500);
+    const stats = computeThreadContextStats(updatedMessages, input.contextWindowTokens);
+    return {
+      threadId,
+      checkpointMessage,
+      stats,
+      compactedCount: toCompact.length,
+      keptRecentCount,
+      savedTokens: Math.max(0, beforeEstTokens - afterEstTokens),
+    };
+  }
+
+  public forkChatThread(input: {
+    sourceThreadId: string;
+    upToMessageId?: number | null;
+    title?: string | null;
+    tenantId?: string;
+  }): {
+    threadId: string;
+    title: string;
+    copiedCount: number;
+    targetKind: ChatTargetKind;
+    targetId: string;
+  } {
+    const sourceId = input.sourceThreadId.trim();
+    if (!sourceId) throw new Error('sourceThreadId is required');
+    const sourceThread = this.deps.stateStore.getChatThread(sourceId, input.tenantId);
+    if (!sourceThread) {
+      throw new PolicyViolationError('unknown_chat_thread', `Chat thread '${sourceId}' was not found`);
+    }
+    const all = this.listChatMessages(sourceId, input.tenantId, 500);
+    if (all.length === 0) {
+      throw new Error('Cannot fork an empty conversation');
+    }
+    const slice =
+      typeof input.upToMessageId === 'number' && Number.isFinite(input.upToMessageId)
+        ? all.filter((m) => m.id <= input.upToMessageId!)
+        : all;
+    if (slice.length === 0) {
+      throw new Error(`Message #${input.upToMessageId} was not found in thread '${sourceId}'`);
+    }
+
+    const newThreadId = `chat_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+    const baseTitle = (input.title?.trim() || sourceThread.title || 'New Chat').replace(/\s*\(分支\)\s*$/, '').slice(0, 48);
+    const forkedTitle = `${baseTitle} (分支)`;
+
+    for (let i = 0; i < slice.length; i += 1) {
+      const m = slice[i]!;
+      this.deps.stateStore.appendChatMessage({
+        threadId: newThreadId,
+        ...(i === 0 ? { title: forkedTitle } : {}),
+        targetKind: m.targetKind,
+        targetId: m.targetId,
+        senderRole: m.senderRole,
+        senderLabel: m.senderLabel,
+        content: m.content,
+        metadata: {
+          ...(m.metadata ?? {}),
+          forkedFromThreadId: sourceId,
+          forkedFromMessageId: m.id,
+        },
+        tenantId: input.tenantId ?? null,
+      });
+    }
+
+    const sourceMeta = this.deps.stateStore.getChatThreadMeta?.(sourceId);
+    if (sourceMeta?.projectId || sourceMeta?.lastWorkspace) {
+      try {
+        this.deps.stateStore.upsertChatThreadMeta?.({
+          threadId: newThreadId,
+          title: forkedTitle,
+          ...(sourceMeta.projectId ? { projectId: sourceMeta.projectId } : {}),
+          ...(sourceMeta.lastWorkspace ? { lastWorkspace: sourceMeta.lastWorkspace } : {}),
+          tenantId: input.tenantId ?? null,
+        });
+      } catch { /* non-fatal */ }
+    }
+
+    return {
+      threadId: newThreadId,
+      title: forkedTitle,
+      copiedCount: slice.length,
+      targetKind: sourceThread.targetKind,
+      targetId: sourceThread.targetId,
+    };
   }
 
   public async startChatWorkflow(input: {
@@ -1896,6 +2065,7 @@ export class AgentTeamService {
     targetId?: string;
     teamIds?: string[];
     message: string;
+    attachments?: RawChatInputAttachment[];
     rubric?: string[];
     judgeAgentId?: string | null;
     judgeRoleId?: string | null;
@@ -1919,7 +2089,9 @@ export class AgentTeamService {
       summary: string | null;
     }>;
   }> {
-    const message = String(input.message ?? '').trim();
+    const preparedAttachments = await prepareChatInputAttachments(input.attachments);
+    const rawMessage = String(input.message ?? '').trim();
+    const message = rawMessage || (preparedAttachments.metadataItems.length > 0 ? '请查看并分析我附加的内容。' : '');
     if (!message) throw new Error('Message content is required');
     const threadId =
       input.threadId?.trim() || `chat_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
@@ -1960,12 +2132,18 @@ export class AgentTeamService {
       senderRole: 'user',
       senderLabel: 'You',
       content: message,
+      ...(preparedAttachments.metadataItems.length > 0
+        ? { metadata: { inputAttachments: preparedAttachments.metadataItems } }
+        : {}),
       tenantId: input.tenantId ?? null,
     });
 
-    let contextualPrompt = priorContext
-      ? `${priorContext}\n\n## Current Request\n${message}`
+    const enrichedMessage = preparedAttachments.promptSection
+      ? `${message}\n\n${preparedAttachments.promptSection}`
       : message;
+    let contextualPrompt = priorContext
+      ? `${priorContext}\n\n## Current Request\n${enrichedMessage}`
+      : enrichedMessage;
 
     if (input.targetKind === 'agent') {
       const resolved = resolvedAgent ?? this.deps.resolveAgentTarget(targetId);
@@ -1984,6 +2162,7 @@ export class AgentTeamService {
         targetNode: input.targetNode,
         prompt: contextualPrompt,
         workspace: input.workspace,
+        ...(preparedAttachments.inlineImages.length > 0 ? { inlineImages: preparedAttachments.inlineImages } : {}),
         ...(input.reasoningMode ? { reasoningMode: input.reasoningMode } : {}),
         traceId: `tr_chat_${randomUUID().slice(0, 12)}`,
         tenantId: input.tenantId ?? null,
