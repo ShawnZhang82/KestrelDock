@@ -737,7 +737,8 @@ function mergeMcpServerWildcard(
 /**
  * P61.4: Idempotently installs the built-in keyless DuckDuckGo MCP preset,
  * authorizes it via a user-layer role override on general-assistant's backing role
- * (never mutating shipped built-in role.yaml files), and binds it to general-assistant.
+ * Idempotently configures the built-in keyless DuckDuckGo MCP server and binds it
+ * directly on general-assistant (with cloud_allowed) without mutating shared Role blueprints.
  */
 export async function enableKeylessWebSearch(
   dispatcher: KestrelDockDispatcher,
@@ -775,67 +776,24 @@ export async function enableKeylessWebSearch(
     };
   }
 
-  const roleHasDuck = role.data_policy === 'cloud_allowed' &&
-    role.mcp_tools.some((b) => b.server === 'duckduckgo' && (b.allow.includes('*') || b.allow.includes('search')));
-
-  if (!roleHasDuck) {
-    const slash = roleId.indexOf('/');
-    if (slash <= 0 || slash === roleId.length - 1) {
-      return { ok: false, error: `Invalid canonical role id '${roleId}'` };
-    }
-    const group = roleId.slice(0, slash);
-    const name = roleId.slice(slash + 1);
-    const nextRoleMcp = mergeMcpServerWildcard(role.mcp_tools, 'duckduckgo');
-    await dispatcher.roleManager.saveRole({
-      group,
-      name,
-      description: role.description,
-      enabled: role.enabled,
-      adapter: role.adapter,
-      ...(role.worker_id ? { worker_id: role.worker_id } : {}),
-      ...(role.allowed_workers?.length ? { allowed_workers: [...role.allowed_workers] } : {}),
-      ...(role.default_worker ? { default_worker: role.default_worker } : {}),
-      capability: role.capability,
-      data_policy: 'cloud_allowed',
-      pre_pipeline: role.pre_pipeline,
-      post_pipeline: role.post_pipeline,
-      ...(role.tool_command_profile ? { tool_command_profile: role.tool_command_profile } : {}),
-      ...(role.on_failure_adapter ? { on_failure_adapter: role.on_failure_adapter } : {}),
-      tools: [...role.tools],
-      mcp_tools: nextRoleMcp,
-      skills: [...role.skills],
-      sandbox_profile: role.sandbox_profile,
-      write_access: role.write_access,
-      permission_tier: role.permission_tier,
-      allow_nested_subagents: role.allow_nested_subagents,
-      idempotent: role.idempotent,
-      max_retries: role.max_retries,
-      queue_priority: role.queue_priority,
-      max_concurrent_tasks: role.max_concurrent_tasks ?? null,
-      timeout_seconds: role.timeout_seconds,
-      max_turns: role.max_turns,
-      ...(role.result_schema ? { result_schema: role.result_schema } : {}),
-      soulContent: role.soulContent,
-    });
-    dispatcher.reloadRegistry();
-  }
-
-  const refreshedAgent = dispatcher.agentRegistry.getAgent('general-assistant');
+  // P64: Independent daily assistants own their MCP bindings directly (validated by
+  // McpClientPool + Agent data_policy), so enabling DuckDuckGo on general-assistant no
+  // longer mutates the shared backing Role blueprint.
   const agentAlreadyBound = Boolean(
-    refreshedAgent &&
-    refreshedAgent.data_policy === 'cloud_allowed' &&
-    (refreshedAgent.mcp_tools ?? []).some((b) => b.server === 'duckduckgo' && (b.allow.includes('*') || b.allow.includes('search'))),
+    generalAgent &&
+    generalAgent.data_policy === 'cloud_allowed' &&
+    (generalAgent.mcp_tools ?? []).some((b) => b.server === 'duckduckgo' && (b.allow.includes('*') || b.allow.includes('search'))),
   );
 
   if (!agentAlreadyBound) {
-    const nextAgentMcp = mergeMcpServerWildcard(refreshedAgent?.mcp_tools, 'duckduckgo');
+    const nextAgentMcp = mergeMcpServerWildcard(generalAgent?.mcp_tools, 'duckduckgo');
     dispatcher.agentRegistry.upsertAgentOverlay('general-assistant', {
       data_policy: 'cloud_allowed',
       mcp_tools: nextAgentMcp,
     });
   }
 
-  const alreadyConfigured = serverAlreadyEnabled && roleHasDuck && agentAlreadyBound;
+  const alreadyConfigured = serverAlreadyEnabled && agentAlreadyBound;
   return {
     ok: true,
     serverId: 'duckduckgo',

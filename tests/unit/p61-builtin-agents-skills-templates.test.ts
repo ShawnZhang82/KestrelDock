@@ -197,14 +197,13 @@ test('P61.4: enableKeylessWebSearch & POST /api/onboarding/enable-web-search ide
     assert.equal(srv.enabled, true);
     assert.equal(srv.network_policy, 'allow_egress');
 
-    // Verify user-layer role override took effect AND built-in role.yaml was untouched
+    // P64: Neither built-in role.yaml nor shared user-layer general/researcher role is mutated
     const effectiveRole = dispatcher.registry.get('general/researcher');
     assert.ok(effectiveRole);
-    assert.equal(effectiveRole.data_policy, 'cloud_allowed');
-    assert.ok(effectiveRole.mcp_tools.some((b) => b.server === 'duckduckgo' && b.allow.includes('*')));
+    assert.equal(effectiveRole.mcp_tools.some((b) => b.server === 'duckduckgo'), false, 'shared backing role must remain unpolluted');
     assert.equal(fs.readFileSync(builtinResearcherYaml, 'utf8'), builtinBefore, 'shipped role.yaml must never be mutated');
 
-    // Verify general-assistant overlay bound duckduckgo + cloud_allowed
+    // Verify general-assistant overlay bound duckduckgo + cloud_allowed directly
     const ga = dispatcher.agentRegistry.getAgent('general-assistant')!;
     assert.equal(ga.data_policy, 'cloud_allowed');
     assert.ok((ga.mcp_tools ?? []).some((b) => b.server === 'duckduckgo' && b.allow.includes('*')));

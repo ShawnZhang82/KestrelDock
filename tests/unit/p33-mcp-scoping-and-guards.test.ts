@@ -144,14 +144,13 @@ describe('P33 tighten-only MCP scoping and runtime call guards', () => {
       assert.deepEqual(fast.mcp_tools, []);
 
       assert.throws(() => narrowRoleMcpTools(role.mcp_tools, [{ server: 'fetch', allow: ['fetch'] }]), /not authorized by its role/i);
-      assert.throws(
-        () => agentRegistry.upsertAgent({
-          id: 'independent_drafter',
-          role: role.id,
-          mcp_tools: [{ server: 'fetch', allow: ['fetch'] }],
-        }),
-        /cannot widen mcp_tools/,
-      );
+      // P64: Independent configured Agents bind any pool-validated MCP server directly
+      const independentDrafter = agentRegistry.upsertAgent({
+        id: 'independent_drafter',
+        role: role.id,
+        mcp_tools: [{ server: 'fetch', allow: ['fetch'] }],
+      });
+      assert.deepEqual(independentDrafter.mcp_tools, [{ server: 'fetch', allow: ['fetch'] }]);
       const narrowed = agentRegistry.upsertAgent({
         id: 'narrowed_drafter',
         role: role.id,

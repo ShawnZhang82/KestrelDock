@@ -78,24 +78,27 @@ test('custom subagent and assistant exposure and delegation defaults with indepe
     assert.equal(asst?.chat_exposure, 'assistant');
     assert.deepEqual(getEffectiveDelegationConfig(asst!), { enabled: true });
 
-    assert.throws(
-      () => registry.upsertAgent({
-        id: 'audit_sub',
-        role: 'coding/scout',
-        data_policy: 'cloud_allowed',
-        mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
-      }),
-      /cannot widen mcp_tools/,
-    );
+    // P64: Independent custom subagent can directly bind a pool-registered MCP server when data_policy allows it
     registry.upsertAgent({
       id: 'audit_sub',
-      role: 'custom/mcp_host',
+      role: 'coding/scout',
       data_policy: 'cloud_allowed',
       mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
     });
     const updatedSub = registry.getAgent('audit_sub');
     assert.equal(updatedSub?.mcp_tools?.[0]?.server, 'ctx7');
     assert.deepEqual(updatedSub?.mcp_tools?.[0]?.allow, ['*']);
+
+    // Unregistered MCP server is still strictly rejected by the pool validator
+    assert.throws(
+      () => registry.upsertAgent({
+        id: 'audit_sub',
+        role: 'coding/scout',
+        data_policy: 'cloud_allowed',
+        mcp_tools: [{ server: 'evil-unregistered', allow: ['*'] }],
+      }),
+      /unknown MCP server/,
+    );
   } finally {
     fs.rmSync(ctx.tmp, { recursive: true, force: true });
   }
@@ -185,16 +188,24 @@ test('builtin subagent overlay edits persist, tombstone delete hides and restore
   }
 });
 
-test('general-assistant is configurable, clearable and protected from deletion', () => {
+test('general-assistant is configurable (including direct MCP binding), clearable and protected from deletion', () => {
   const ctx = setup();
   try {
     const registry = ctx.makeRegistry();
+    // P64: general-assistant can bind a registered local MCP directly without mutating general/researcher role.yaml
+    registry.upsertAgent({
+      id: 'general-assistant',
+      mcp_tools: [{ server: 'local-rag', allow: ['*'] }],
+    });
+    assert.deepEqual(registry.getAgent('general-assistant')?.mcp_tools, [{ server: 'local-rag', allow: ['*'] }]);
+    // But local_only still blocks egress MCP (ctx7) until data_policy is cloud_allowed
     assert.throws(
       () => registry.upsertAgent({
         id: 'general-assistant',
-        mcp_tools: [{ server: 'local-rag', allow: ['*'] }],
+        data_policy: 'local_only',
+        mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
       }),
-      /cannot widen mcp_tools/,
+      /data_policy_violation/,
     );
     registry.upsertAgent({
       id: 'general-assistant',

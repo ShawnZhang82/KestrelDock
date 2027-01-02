@@ -22,9 +22,17 @@ function setup() {
   const overlaysPath = path.join(tmp, 'agent-overlays.yaml');
   const freshRoles = () => RoleRegistry.load(PROJECT_ROOT, base.paths.rolesRegistry, { userRolesDir });
   const roles = freshRoles();
+  const knownServers = new Set(['ctx7', 'duckduckgo', 'local-rag']);
   const registry = new AgentRegistry(roles, agentPath, {
     overlaysPath,
-    validateMcpBindings: () => {},
+    validateMcpBindings: (_id, dp, bindings) => {
+      for (const b of bindings) {
+        if (!knownServers.has(b.server)) throw new Error(`unknown MCP server '${b.server}'`);
+        if (dp === 'local_only' && (b.server === 'ctx7' || b.server === 'duckduckgo')) {
+          throw new Error(`data_policy_violation: '${b.server}' requires cloud_allowed`);
+        }
+      }
+    },
   });
   const svc = Object.create(AgentOperationsService.prototype) as AgentOperationsService;
   (svc as unknown as Record<string, unknown>)['agentRegistry'] = registry;
@@ -221,13 +229,28 @@ test('unchanged legacy out-of-ceiling mcp_tools/skills do not block persona PATC
     assert.equal(ok.json.agent.soul, '新的人格设定');
     assert.deepEqual(ok.json.agent.mcp_tools, [{ server: 'ctx7', allow: ['*'] }]);
 
-    // Changing mcp_tools to a *different* out-of-ceiling server must still be rejected atomically
+    // Changing mcp_tools to an unregistered server must still be rejected atomically
     const bad = await ctx.callRoute('PATCH', '/api/agents/legacy_pa/persona', {
       nickname: '第三次昵称',
       mcp_tools: [{ server: 'other_evil_srv', allow: ['*'] }],
     });
     assert.equal(bad.status, 400);
     assert.equal(ctx.registry.getAgent('legacy_pa')?.nickname, '新昵称K');
+
+    // P64: Persona PATCH rejects egress MCP on local_only assistant, then succeeds atomically when switching to cloud_allowed
+    const blocked = await ctx.callRoute('PATCH', '/api/agents/coding-assistant/persona', {
+      mcp_tools: [{ server: 'duckduckgo', allow: ['*'] }],
+    });
+    assert.equal(blocked.status, 400);
+    assert.match(blocked.json.error.message, /data_policy_violation/);
+
+    const upgraded = await ctx.callRoute('PATCH', '/api/agents/coding-assistant/persona', {
+      data_policy: 'cloud_allowed',
+      mcp_tools: [{ server: 'duckduckgo', allow: ['*'] }],
+    });
+    assert.equal(upgraded.status, 200, JSON.stringify(upgraded.json));
+    assert.equal(upgraded.json.agent.data_policy, 'cloud_allowed');
+    assert.deepEqual(upgraded.json.agent.mcp_tools, [{ server: 'duckduckgo', allow: ['*'] }]);
   } finally {
     fs.rmSync(ctx.tmp, { recursive: true, force: true });
   }

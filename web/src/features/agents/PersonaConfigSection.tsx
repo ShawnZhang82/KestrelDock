@@ -33,6 +33,7 @@ interface PersonaConfigSectionProps {
     mcp_tools: Array<{ server: string; allow: string[] }>;
     mcp_tools_mode?: 'inherit' | 'custom' | 'none';
     data_policy: 'local_only' | 'cloud_allowed';
+    persona_data_policy_override?: 'local_only' | 'cloud_allowed';
   };
   patch: (p: Partial<PersonaConfigSectionProps['v']> & Record<string, unknown>) => void;
   mode: 'assistant' | 'subagent';
@@ -77,7 +78,6 @@ export function PersonaConfigSection({
   zh,
 }: PersonaConfigSectionProps) {
   const [skillQuery, setSkillQuery] = useState('');
-  const [addMcpId, setAddMcpId] = useState('');
   const [mcpDiscovered, setMcpDiscovered] = useState<Record<string, string[]>>({});
   const [mcpBusy, setMcpBusy] = useState<Record<string, boolean>>({});
   const [localHint, setLocalHint] = useState<string | null>(null);
@@ -103,11 +103,31 @@ export function PersonaConfigSection({
   });
 
   const boundMcpServers = new Set(mcpDraft.map((m) => m.server));
-  const policyWarningServers = mcpDraft.filter((m) => {
-    if (v.data_policy !== 'local_only') return false;
-    const s = mcpServers.find((srv) => srv.id === m.server);
-    return s ? (s.network_policy ?? 'local_only') !== 'local_only' : false;
-  });
+  const registeredMcpIds = new Set(mcpServers.map((s) => s.id));
+  const orphanMcpBindings = mcpDraft.filter((m) => !registeredMcpIds.has(m.server));
+  const policyWarningServers = (v.mcp_tools_mode ?? 'inherit') === 'custom'
+    ? mcpDraft.filter((m) => {
+        if (v.data_policy !== 'local_only') return false;
+        const s = mcpServers.find((srv) => srv.id === m.server);
+        return s ? (s.network_policy ?? 'local_only') !== 'local_only' : false;
+      })
+    : [];
+
+  function toggleMcpServerBinding(serverId: string, enabled: boolean) {
+    if (enabled) {
+      const next = boundMcpServers.has(serverId)
+        ? mcpDraft
+        : [...mcpDraft, { server: serverId, allowText: '*' }];
+      setMcpDraft(next);
+      patch({ mcp_tools_mode: 'custom' });
+      return;
+    }
+    const next = mcpDraft.filter((m) => m.server !== serverId);
+    setMcpDraft(next);
+    if (next.length === 0) {
+      patch({ mcp_tools_mode: 'none' });
+    }
+  }
 
   async function discoverTools(serverId: string) {
     setMcpBusy((p) => ({ ...p, [serverId]: true }));
@@ -295,81 +315,160 @@ export function PersonaConfigSection({
           <span class="field-label">MCP {zh ? '外部工具' : 'tools'}</span>
           <button type="button" class="pill-btn" onClick={() => onOpenMcpEditor()}>+ {zh ? '新增 / 管理 MCP Server' : 'New / manage MCP'}</button>
         </div>
-        <label class="field-group" style={{ marginBottom: '6px' }}>
-          <span class="field-label">MCP 授权方式 (mcp_tools_mode)</span>
+        <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '6px' }}>
+          {zh
+            ? '直接勾选全局已注册的 MCP Server 即可授权给当前 Agent，无需修改底层 Role 蓝图；外网 MCP 仍受 data_policy 安全约束。'
+            : 'Toggle registered MCP servers directly on this Agent without editing Role blueprints; data_policy guardrails still apply.'}
+        </span>
+        <label class="field-group" style={{ marginBottom: '8px' }}>
+          <span class="field-label">{zh ? 'MCP 授权模式' : 'MCP binding mode'}</span>
           <select class="field-select" data-field="mcp-tools-mode" value={v.mcp_tools_mode ?? 'inherit'} onChange={(e) => patch({ mcp_tools_mode: (e.currentTarget as HTMLSelectElement).value as 'inherit' | 'custom' | 'none' })}>
-            <option value="inherit">{zh ? '继承 Role 的 MCP 配置' : 'Inherit Role MCP'}</option>
-            <option value="custom">{zh ? '自定义 MCP 子集（在 Role 白名单内收窄）' : 'Custom MCP subset'}</option>
-            <option value="none">{zh ? '禁用所有外部 MCP' : 'Disable all MCP'}</option>
+            <option value="custom">{zh ? '自主选择 MCP 工具（推荐）' : 'Custom MCP servers (recommended)'}</option>
+            <option value="inherit">{zh ? '跟随底层 Role 默认模板' : 'Follow Role default template'}</option>
+            <option value="none">{zh ? '禁用所有外部 MCP' : 'Disable all external MCP'}</option>
           </select>
         </label>
-        {(v.mcp_tools_mode ?? 'inherit') !== 'inherit' && (<>
-          {mcpDraft.map((m, idx) => (
-            <div key={m.server} style={{ marginBottom: '6px' }}>
-              <div class="mcp-binding-row">
-                <span class="mono" style={{ fontWeight: 600 }}>{m.server}</span>
-                <input
-                  class="field-input mono"
-                  style={{ flex: '1 1 200px' }}
-                  value={m.allowText}
-                  onInput={(e) => {
-                    const text = (e.currentTarget as HTMLInputElement).value;
-                    setMcpDraft(mcpDraft.map((x, i) => i === idx ? { ...x, allowText: text } : x));
+
+        {mcpServers.length === 0 ? (
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)', padding: '8px 10px', border: '1px dashed var(--border-subtle)', borderRadius: '8px' }}>
+            {zh
+              ? '尚未注册任何 MCP Server。点击右上角「+ 新增 / 管理 MCP Server」完成注册后，即可在此直接勾选绑定。'
+              : 'No MCP servers registered yet. Click "+ New / manage MCP" above to register one and bind it here.'}
+          </div>
+        ) : (
+          <div data-mcp-server-checklist style={{ display: 'grid', gap: '6px' }}>
+            {mcpServers.map((s) => {
+              const isCustomMode = (v.mcp_tools_mode ?? 'inherit') === 'custom';
+              const draftIdx = mcpDraft.findIndex((m) => m.server === s.id);
+              const checked = isCustomMode && draftIdx >= 0;
+              const isEgress = (s.network_policy ?? 'local_only') !== 'local_only';
+              const isDisabled = s.enabled === false;
+              return (
+                <div
+                  key={s.id}
+                  data-mcp-server-card={s.id}
+                  style={{
+                    border: `1px solid ${checked ? 'var(--accent)' : 'var(--border-subtle)'}`,
+                    borderRadius: '8px',
+                    padding: '8px 10px',
+                    background: checked ? 'color-mix(in srgb, var(--accent) 6%, transparent)' : 'transparent',
                   }}
-                  placeholder="*"
-                />
-                <button
-                  type="button"
-                  class="pill-btn"
-                  disabled={Boolean(mcpBusy[m.server])}
-                  onClick={() => void discoverTools(m.server)}
                 >
-                  {mcpBusy[m.server] ? '…' : (zh ? '发现工具' : 'Discover')}
-                </button>
-                <button type="button" class="pill-btn" onClick={() => onOpenMcpEditor(m.server)}>{zh ? 'Server' : 'Server'}</button>
-                <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => setMcpDraft(mcpDraft.filter((_, i) => i !== idx))}>✕</button>
-              </div>
-              {(mcpDiscovered[m.server]?.length ?? 0) > 0 && (
-                <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', marginTop: '4px', fontSize: '11.5px' }}>
-                  <span style={{ color: 'var(--text-muted)' }}>{zh ? `发现 ${mcpDiscovered[m.server]!.length} 个工具` : `${mcpDiscovered[m.server]!.length} tools`}</span>
-                  <button
-                    type="button"
-                    class="pill-btn"
-                    style={{ fontSize: '11px' }}
-                    onClick={() => setMcpDraft(mcpDraft.map((x, i) => i === idx ? { ...x, allowText: mcpDiscovered[m.server]!.join(', ') } : x))}
-                  >
-                    {zh ? '填入全部工具名' : 'Fill all'}
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 200px', cursor: isDisabled && !checked ? 'not-allowed' : 'pointer', minWidth: 0 }}>
+                      <input
+                        type="checkbox"
+                        data-mcp-server-toggle={s.id}
+                        checked={checked}
+                        disabled={isDisabled && !checked}
+                        onChange={(e) => toggleMcpServerBinding(s.id, (e.currentTarget as HTMLInputElement).checked)}
+                      />
+                      <span class="mono" style={{ fontWeight: 600, fontSize: '12.5px' }}>{s.id}</span>
+                      <span class={`status-chip ${isEgress ? 'warn' : ''}`} style={{ fontSize: '10.5px' }}>
+                        {isEgress ? (zh ? '联网 egress' : 'egress') : (zh ? '仅本地' : 'local')}
+                      </span>
+                      {isDisabled && (
+                        <span class="status-chip" style={{ fontSize: '10.5px', color: 'var(--err)' }}>
+                          {zh ? '已禁用' : 'disabled'}
+                        </span>
+                      )}
+                    </label>
+                    <button type="button" class="pill-btn" style={{ fontSize: '11px' }} onClick={() => onOpenMcpEditor(s.id)}>
+                      {zh ? '配置 Server' : 'Edit server'}
+                    </button>
+                  </div>
+                  {checked && draftIdx >= 0 && (
+                    <div style={{ marginTop: '8px', paddingLeft: '22px' }}>
+                      <div class="mcp-binding-row">
+                        <input
+                          class="field-input mono"
+                          style={{ flex: '1 1 200px' }}
+                          aria-label={zh ? `${s.id} 允许的工具列表` : `Allowed tools for ${s.id}`}
+                          value={mcpDraft[draftIdx]!.allowText}
+                          onInput={(e) => {
+                            const text = (e.currentTarget as HTMLInputElement).value;
+                            setMcpDraft(mcpDraft.map((x, i) => i === draftIdx ? { ...x, allowText: text } : x));
+                          }}
+                          placeholder="*"
+                        />
+                        <button
+                          type="button"
+                          class="pill-btn"
+                          disabled={Boolean(mcpBusy[s.id])}
+                          onClick={() => void discoverTools(s.id)}
+                        >
+                          {mcpBusy[s.id] ? '…' : (zh ? '发现工具' : 'Discover')}
+                        </button>
+                      </div>
+                      {(mcpDiscovered[s.id]?.length ?? 0) > 0 && (
+                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', marginTop: '4px', fontSize: '11.5px' }}>
+                          <span style={{ color: 'var(--text-muted)' }}>{zh ? `发现 ${mcpDiscovered[s.id]!.length} 个工具` : `${mcpDiscovered[s.id]!.length} tools`}</span>
+                          <button
+                            type="button"
+                            class="pill-btn"
+                            style={{ fontSize: '11px' }}
+                            onClick={() => setMcpDraft(mcpDraft.map((x, i) => i === draftIdx ? { ...x, allowText: mcpDiscovered[s.id]!.join(', ') } : x))}
+                          >
+                            {zh ? '填入全部工具名' : 'Fill all'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          ))}
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            <select class="compact-select" value={addMcpId} onChange={(e) => setAddMcpId((e.currentTarget as HTMLSelectElement).value)}>
-              <option value="">{zh ? '选择要添加的 MCP Server…' : 'Select MCP server…'}</option>
-              {mcpServers.filter((s) => !boundMcpServers.has(s.id)).map((s) => (
-                <option key={s.id} value={s.id}>{s.id}{s.network_policy && s.network_policy !== 'local_only' ? ' (egress)' : ''}</option>
-              ))}
-            </select>
+              );
+            })}
+          </div>
+        )}
+
+        {(v.mcp_tools_mode ?? 'inherit') === 'custom' && orphanMcpBindings.length > 0 && (
+          <div style={{ marginTop: '6px', display: 'grid', gap: '4px' }}>
+            {orphanMcpBindings.map((m) => (
+              <div key={m.server} class="mcp-binding-row">
+                <span class="mono" style={{ fontWeight: 600, color: 'var(--err)' }}>{m.server}</span>
+                <span style={{ fontSize: '11.5px', color: 'var(--text-muted)', flex: 1 }}>
+                  {zh ? '该 MCP Server 当前未在全局池中注册' : 'Not registered in MCP pool'}
+                </span>
+                <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} onClick={() => toggleMcpServerBinding(m.server, false)}>✕</button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {policyWarningServers.length > 0 && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-mcp-policy-warning
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              flexWrap: 'wrap',
+              marginTop: '8px',
+              padding: '8px 10px',
+              borderRadius: '8px',
+              border: '1px solid var(--err)',
+              fontSize: '12px',
+              color: 'var(--err)',
+            }}
+          >
+            <span>
+              {zh
+                ? `当前助手数据策略为仅本地（local_only），外网 MCP（${policyWarningServers.map((m) => m.server).join(', ')}）需切换为允许云端后才能保存。`
+                : `Current data_policy is local_only; switch to cloud_allowed to bind egress MCP (${policyWarningServers.map((m) => m.server).join(', ')}).`}
+            </span>
             <button
               type="button"
-              class="pill-btn"
-              disabled={!addMcpId}
-              onClick={() => {
-                setMcpDraft([...mcpDraft, { server: addMcpId, allowText: '*' }]);
-                patch({ mcp_tools_mode: 'custom' });
-                setAddMcpId('');
-              }}
+              class="pill-btn primary"
+              data-switch-cloud-allowed
+              onClick={() => patch({ data_policy: 'cloud_allowed', persona_data_policy_override: 'cloud_allowed' })}
             >
-              + {zh ? '绑定' : 'Bind'}
+              {zh ? '一键切换为允许云端 (cloud_allowed)' : 'Switch to cloud_allowed'}
             </button>
           </div>
-          {policyWarningServers.length > 0 && (
-            <div class="status-chip" style={{ color: 'var(--err)', marginTop: '6px' }}>
-              {zh ? `当前 data_policy 为 local_only，不能绑定外网 MCP：${policyWarningServers.map((m) => m.server).join(', ')}` : 'local_only policy conflicts with egress MCP servers'}
-            </div>
-          )}
-        </>)}
+        )}
       </div>
 
       {/* Layer 2: Fine-tuning & Builtin Workspace Tool Ceiling (collapsed by default) */}

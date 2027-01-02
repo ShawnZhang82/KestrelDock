@@ -274,6 +274,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p61-builtin-agents-skills-templates.test.js',
   'unit/p62-worker-decoupling-and-dynamic-channels.test.js',
   'unit/p63-chat-attachments-compaction-fork.test.js',
+  'unit/p64-independent-mcp-and-parallel-delegation.test.js',
   'unit/mcp-remote-shell-and-instructions.test.js',
   'unit/cli-update-command.test.js',
 ]);

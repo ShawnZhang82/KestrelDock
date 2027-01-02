@@ -72,6 +72,10 @@ test('personaValuesToPatchBody sends null for clear, [] for explicit tools, and 
   assert.deepEqual(personaValuesToPatchBody(noneMcp).mcp_tools, []);
   const inheritMcp = { ...inherit, mcp_tools_mode: 'inherit' as const };
   assert.equal(personaValuesToPatchBody(inheritMcp).mcp_tools, null);
+  assert.equal('data_policy' in personaValuesToPatchBody(inheritMcp), false);
+
+  const upgradedDp = { ...inherit, data_policy: 'cloud_allowed' as const, persona_data_policy_override: 'cloud_allowed' as const };
+  assert.equal(personaValuesToPatchBody(upgradedDp).data_policy, 'cloud_allowed');
 });
 
 test('personaValuesToPatchBody rejects empty custom MCP to avoid silent disable-all', () => {

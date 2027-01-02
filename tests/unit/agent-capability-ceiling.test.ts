@@ -143,20 +143,62 @@ test('skills cannot auto-grant required_tools in strict save but legacy runtime 
   }
 });
 
-test('explicit mcp_tools outside role allowlist rejected on strict save', () => {
+test('P64: independent Agents bind pool-validated MCP directly without Role pre-authorization while non-independent callers stay narrow-only', () => {
   const ctx = setup({ validateMcp: false });
   try {
-    const registry = ctx.makeRegistry();
+    const roles = ctx.freshRoles();
+    const role = roles.get('general/researcher')!;
+    // Non-independent callers (e.g. runtime agent_spec) still enforce Role mcp_tools subset strictly
     assert.throws(
-      () => registry.upsertAgent({
-        id: 'mcp_strict',
-        role: 'general/researcher',
-        chat_exposure: 'assistant',
-        mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
-        data_policy: 'cloud_allowed',
+      () => resolveEffectiveAgentRuntime({
+        role,
+        agent: { mcp_tools: [{ server: 'ctx7', allow: ['*'] }], data_policy: 'cloud_allowed' },
+        chatExposure: 'subagent',
+        independent: false,
+        subjectId: 'ephemeral_subagent',
+        roleRegistry: roles,
       }),
       /cannot widen mcp_tools/,
     );
+
+    // Independent configured Agents validate against McpClientPool + data_policy instead of Role mcp_tools
+    const poolValidatedRegistry = new AgentRegistry(roles, ctx.agentPath, {
+      overlaysPath: path.join(ctx.tmp, 'ov-p64.yaml'),
+      validateMcpBindings: (_id, dp, bindings) => {
+        for (const b of bindings) {
+          if (b.server !== 'ctx7' && b.server !== 'local-rag') throw new Error(`unknown MCP server '${b.server}'`);
+          if (dp === 'local_only' && b.server === 'ctx7') throw new Error(`data_policy_violation: '${b.server}' requires cloud_allowed`);
+        }
+      },
+    });
+    assert.throws(
+      () => poolValidatedRegistry.upsertAgent({
+        id: 'mcp_unknown',
+        role: 'general/researcher',
+        chat_exposure: 'assistant',
+        mcp_tools: [{ server: 'not_registered', allow: ['*'] }],
+        data_policy: 'cloud_allowed',
+      }),
+      /unknown MCP server/,
+    );
+    assert.throws(
+      () => poolValidatedRegistry.upsertAgent({
+        id: 'mcp_local_egress',
+        role: 'general/researcher',
+        chat_exposure: 'assistant',
+        mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
+        data_policy: 'local_only',
+      }),
+      /data_policy_violation/,
+    );
+    const saved = poolValidatedRegistry.upsertAgent({
+      id: 'mcp_independent_ok',
+      role: 'general/researcher',
+      chat_exposure: 'assistant',
+      mcp_tools: [{ server: 'ctx7', allow: ['*'] }],
+      data_policy: 'cloud_allowed',
+    });
+    assert.deepEqual(saved.mcp_tools, [{ server: 'ctx7', allow: ['*'] }]);
   } finally {
     fs.rmSync(ctx.tmp, { recursive: true, force: true });
   }
@@ -219,11 +261,16 @@ test('read_only write_access filters write extra_tools in ceiling preview and pr
     assert.ok(AGENT_WRITE_CAPABLE_TOOLS.has('write'));
     const preview = buildAgentEffectivePreview({
       role,
-      agent: { permission_profile: 'read_only', mcp_tools: [{ server: 'ctx7', allow: ['*'] }] },
+      agent: { permission_profile: 'read_only', mcp_tools: [{ server: 'ctx7', allow: ['*'] }], data_policy: 'local_only' },
       chatExposure: 'assistant',
       independent: true,
       subjectId: 'preview_agent',
       roleRegistry: roles,
+      validateMcpBindings: (_id, dp, bindings) => {
+        if (dp === 'local_only' && bindings.some((b) => b.server === 'ctx7')) {
+          throw new Error('data_policy_violation: ctx7 requires cloud_allowed');
+        }
+      },
     });
     const writeOpt = preview.tool_ceiling.find((t) => t.id === 'write');
     const editOpt = preview.tool_ceiling.find((t) => t.id === 'edit');

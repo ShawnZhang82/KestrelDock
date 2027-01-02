@@ -37,6 +37,7 @@ export interface AgentFormSubmitValues {
   preferred_worker: string;
   network_scope: 'local_only' | 'any' | '';
   data_policy: 'local_only' | 'cloud_allowed';
+  persona_data_policy_override?: 'local_only' | 'cloud_allowed';
   model_backend: string;
   model_id: string;
   extra_tools: string[];
@@ -191,6 +192,9 @@ export function personaValuesToPatchBody(v: AgentFormSubmitValues): Record<strin
     reasoning_style: v.reasoning_style || null,
     focus_bias: Array.from(new Set(v.focus_bias.map((s) => s.trim()).filter(Boolean))),
   };
+  if (v.persona_data_policy_override) {
+    body['data_policy'] = v.persona_data_policy_override;
+  }
   if (v.tools_mode === 'custom') {
     body['extra_tools'] = [];
   }

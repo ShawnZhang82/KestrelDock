@@ -1141,7 +1141,7 @@ export class AgentRegistry {
         roleRegistry: this.roleRegistry,
         strictCapabilityCeiling: true,
         relaxedFields: [
-          ...('mcp_tools' in cleanPatch ? [] : (['mcp_tools'] as const)),
+          ...('mcp_tools' in cleanPatch || 'data_policy' in cleanPatch ? [] : (['mcp_tools'] as const)),
           ...(!('skills' in cleanPatch) && !('tools' in cleanPatch) && !('extra_tools' in cleanPatch)
             ? (['skills'] as const)
             : []),
@@ -1190,11 +1190,20 @@ export class AgentRegistry {
     }
     const runtimeKeys = [
       'soul', 'persona_overlay', 'skills', 'tools', 'extra_tools', 'mcp_tools',
-      'reasoning_style', 'model_tier', 'focus_bias',
+      'data_policy', 'reasoning_style', 'model_tier', 'focus_bias',
     ] as const;
     const allowed = new Set<string>(['nickname', 'avatar', 'chat_pinned', 'description', ...runtimeKeys]);
     for (const k of Object.keys(patch)) {
       if (!allowed.has(k)) throw new Error(`Unknown persona field '${k}'`);
+    }
+    if (
+      'data_policy' in patch &&
+      patch['data_policy'] !== null &&
+      patch['data_policy'] !== undefined &&
+      patch['data_policy'] !== 'local_only' &&
+      patch['data_policy'] !== 'cloud_allowed'
+    ) {
+      throw new Error('data_policy must be "local_only", "cloud_allowed", or null');
     }
     if (!this.getAgent(id)) throw new Error(`Agent '${id}' not found`);
 
@@ -1223,7 +1232,11 @@ export class AgentRegistry {
       : ((this.catalogs.get(id)?.releases[this.catalogs.get(id)!.active_version] ?? {}) as unknown as Record<string, unknown>);
     const isUnchanged = (k: string): boolean => k in patch && canon(k, patch[k]) === canon(k, currentDef[k]);
     const isRelaxed = (k: 'skills' | 'mcp_tools' | 'extra_tools'): boolean => {
-      if (k === 'mcp_tools') return !('mcp_tools' in patch) || isUnchanged('mcp_tools');
+      if (k === 'mcp_tools') {
+        const mcpUntouched = !('mcp_tools' in patch) || isUnchanged('mcp_tools');
+        const dpUntouched = !('data_policy' in patch) || isUnchanged('data_policy');
+        return mcpUntouched && dpUntouched;
+      }
       const toolsUntouched = !('tools' in patch) || isUnchanged('tools');
       const extraUntouched = !('extra_tools' in patch) || isUnchanged('extra_tools');
       if (k === 'skills') return (!('skills' in patch) && toolsUntouched && extraUntouched) || (isUnchanged('skills') && toolsUntouched && extraUntouched);
@@ -1623,7 +1636,7 @@ export class AgentRegistry {
       roleRegistry: this.roleRegistry,
       strictCapabilityCeiling: true,
       relaxedFields: [
-        ...(input.mcp_tools !== undefined ? [] : (['mcp_tools'] as const)),
+        ...(input.mcp_tools !== undefined || input.data_policy !== undefined ? [] : (['mcp_tools'] as const)),
         ...(input.skills !== undefined || input.tools !== undefined || input.extra_tools !== undefined
           ? []
           : (['skills'] as const)),

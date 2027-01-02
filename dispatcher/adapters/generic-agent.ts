@@ -314,7 +314,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           type: 'function',
           function: {
             name: 'delegate_subtask',
-            description: `Delegate a bounded subtask to an allowed KestrelDock Subagent, or dynamically create a bounded runtime subagent via agent_spec (tighten-only persona_overlay/skills/mcp subset/preferred_worker, never overriding Role soul/tools ceiling). Reuse an earlier runtime instance in the same conversation with instance_id. Depending on subagent policy, write-capable or cloud-egress delegations may return decision='proposed' for user confirmation instead of running immediately. Available registered Subagent agent_id values: ${candidateText || '(none)'}`,
+            description: `Delegate a bounded subtask to an allowed KestrelDock Subagent, or dynamically create a bounded runtime subagent via agent_spec (tighten-only persona_overlay/skills/mcp subset/preferred_worker, never overriding Role soul/tools ceiling). Reuse an earlier runtime instance in the same conversation with instance_id. You may issue multiple independent delegate_subtask calls in the same turn; KestrelDock runs up to 4 concurrently and returns all results together. Depending on subagent policy, write-capable or cloud-egress delegations may return decision='proposed' for user confirmation instead of running immediately. Available registered Subagent agent_id values: ${candidateText || '(none)'}`,
             parameters: {
               type: 'object',
               required: ['task'],
@@ -384,7 +384,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           function: {
             name: 'delegate_subtask',
             description:
-              'Delegate a bounded subtask to a specialist Role or Agent through KestrelDock P14.3 policy enforcement (tighten-only scope, bounded depth <= 2).',
+              'Delegate a bounded subtask to a specialist Role or Agent through KestrelDock P14.3 policy enforcement (tighten-only scope, bounded depth <= 2). Multiple independent delegate_subtask calls in the same turn execute concurrently (up to 4 in parallel).',
             parameters: {
               type: 'object',
               required: ['task'],
@@ -462,6 +462,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
     const collaborationToolSet = new Set(collaborationToolDefs.map((d) => d.function.name));
     let delegationsUsedInRun = 0;
     const MAX_DELEGATIONS_PER_RUN = 6;
+    const MAX_CONCURRENT_DELEGATIONS = 4;
     let workflowInvocationsUsedInRun = 0;
     const MAX_WORKFLOW_INVOCATIONS_PER_RUN = 4;
     let opsConsultUsedInRun = 0;
@@ -772,7 +773,208 @@ export class GenericAgentAdapter implements WorkerAdapter {
         tool_calls: resp.toolCalls,
       });
 
-      for (const tc of resp.toolCalls) {
+      for (let tcIdx = 0; tcIdx < resp.toolCalls.length; tcIdx++) {
+        // P64.3: Execute consecutive same-turn delegate_subtask calls with bounded parallelism
+        // (up to MAX_CONCURRENT_DELEGATIONS=4) while preserving strict budget, validation, and
+        // deterministic tool-message ordering.
+        if (ctx.delegation && resp.toolCalls[tcIdx]!.function.name === 'delegate_subtask') {
+          let batchEnd = tcIdx + 1;
+          while (batchEnd < resp.toolCalls.length && resp.toolCalls[batchEnd]!.function.name === 'delegate_subtask') {
+            batchEnd += 1;
+          }
+          if (batchEnd - tcIdx >= 2) {
+            interface PreparedDelegationItem {
+              tc: (typeof resp.toolCalls)[number];
+              callId: string;
+              argParseError: string | null;
+              immediateStatus?: 'denied' | 'failed';
+              immediatePayload?: Record<string, unknown>;
+              parsedArgs?: Record<string, unknown>;
+              finalStatus?: 'succeeded' | 'denied' | 'failed';
+              finalPayload?: Record<string, unknown>;
+            }
+            const batchItems: PreparedDelegationItem[] = [];
+            const runnableIndices: number[] = [];
+
+            for (let i = tcIdx; i < batchEnd; i++) {
+              const itemTc = resp.toolCalls[i]!;
+              totalToolCalls += 1;
+              const itemCallId = itemTc.id || `call_${turn}_${totalToolCalls}`;
+              if (session) {
+                const toolBudget = session.beginToolCall(itemCallId, itemTc.function.name, Date.now() - start);
+                persistCheckpoint();
+                if (!toolBudget.allowed) {
+                  emitSanitizedSessionEvent('budget_exceeded', {
+                    turn,
+                    tool: itemTc.function.name,
+                    stopReason: toolBudget.stopReason ?? 'tool_call_limit_reached',
+                  });
+                  throw new PolicyViolationError(
+                    'budget_exhausted',
+                    toolBudget.reason ?? `Agent tool call budget exceeded (${toolBudget.stopReason ?? 'tool_call_limit_reached'})`,
+                  );
+                }
+                emitSanitizedSessionEvent('tool_call_state_changed', {
+                  turn,
+                  callId: itemCallId,
+                  tool: itemTc.function.name,
+                  idempotency: toolBudget.idempotency,
+                }, 'waiting_tool');
+              }
+
+              let itemArgs: Record<string, unknown> = {};
+              let itemParseError: string | null = null;
+              try {
+                const raw = itemTc.function.arguments?.trim() || '{}';
+                const parsed = JSON.parse(raw) as unknown;
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                  itemParseError = 'Tool arguments must be a JSON object.';
+                } else {
+                  itemArgs = parsed as Record<string, unknown>;
+                }
+              } catch (err) {
+                itemParseError = `Invalid JSON tool arguments: ${err instanceof Error ? err.message : String(err)}`;
+              }
+
+              if (itemParseError) {
+                batchItems.push({ tc: itemTc, callId: itemCallId, argParseError: itemParseError });
+                continue;
+              }
+              if (delegationsUsedInRun >= MAX_DELEGATIONS_PER_RUN) {
+                batchItems.push({
+                  tc: itemTc,
+                  callId: itemCallId,
+                  argParseError: null,
+                  immediateStatus: 'denied',
+                  immediatePayload: {
+                    ok: false,
+                    decision: 'denied',
+                    errorCode: 'delegation_limit_reached',
+                    errorMessage: `Per-run delegation limit (${MAX_DELEGATIONS_PER_RUN}) reached.`,
+                  },
+                });
+                continue;
+              }
+              if (ctx.delegationSubagentsOnly && !hasValidSubagentTargetArgs(itemArgs, ctx.delegationCandidates)) {
+                batchItems.push({
+                  tc: itemTc,
+                  callId: itemCallId,
+                  argParseError: null,
+                  immediateStatus: 'denied',
+                  immediatePayload: {
+                    ok: false,
+                    decision: 'denied',
+                    errorCode: 'delegation_not_allowed',
+                    errorMessage: 'Provide agent_id from allowed candidates, instance_id, or agent_spec.',
+                  },
+                });
+                continue;
+              }
+              delegationsUsedInRun += 1;
+              const idx = batchItems.length;
+              batchItems.push({ tc: itemTc, callId: itemCallId, argParseError: null, parsedArgs: itemArgs });
+              runnableIndices.push(idx);
+            }
+
+            if (runnableIndices.length > 0) {
+              const batchStartMs = Date.now();
+              const concurrency = Math.min(MAX_CONCURRENT_DELEGATIONS, runnableIndices.length);
+              if (runnableIndices.length >= 2) {
+                ctx.onEvent({
+                  type: 'delegation_parallel_batch_start',
+                  turn,
+                  count: runnableIndices.length,
+                  maxConcurrency: concurrency,
+                });
+              }
+              let cursor = 0;
+              const delegationHook = ctx.delegation;
+              const worker = async () => {
+                while (true) {
+                  const pos = cursor;
+                  cursor += 1;
+                  if (pos >= runnableIndices.length) return;
+                  const item = batchItems[runnableIndices[pos]!]!;
+                  const args = item.parsedArgs!;
+                  try {
+                    const delRes = await delegationHook.delegateSubtask({
+                      role: typeof args['role'] === 'string' ? args['role'] : undefined,
+                      targetAgentId: typeof args['agent_id'] === 'string' ? args['agent_id'] : undefined,
+                      ...(typeof args['instance_id'] === 'string' && args['instance_id'].trim()
+                        ? { instanceId: args['instance_id'] }
+                        : {}),
+                      ...(args['agent_spec'] && typeof args['agent_spec'] === 'object' && !Array.isArray(args['agent_spec'])
+                        ? { agentSpec: args['agent_spec'] as Record<string, unknown> }
+                        : {}),
+                      task: typeof args['task'] === 'string' ? args['task'] : '',
+                      inputs:
+                        args['inputs'] && typeof args['inputs'] === 'object' && !Array.isArray(args['inputs'])
+                          ? (args['inputs'] as Record<string, unknown>)
+                          : undefined,
+                      waitSeconds: typeof args['wait_seconds'] === 'number' ? args['wait_seconds'] : 30,
+                    });
+                    item.finalPayload = delRes as unknown as Record<string, unknown>;
+                    item.finalStatus = delRes.ok ? 'succeeded' : delRes.decision === 'approved' ? 'failed' : 'denied';
+                  } catch (err) {
+                    item.finalPayload = {
+                      ok: false,
+                      decision: 'denied',
+                      errorCode: 'delegation_error',
+                      errorMessage: err instanceof Error ? err.message : String(err),
+                    };
+                    item.finalStatus = 'failed';
+                  }
+                }
+              };
+              await Promise.all(Array.from({ length: concurrency }, () => worker()));
+              if (runnableIndices.length >= 2) {
+                const succeeded = runnableIndices.filter((i) => batchItems[i]!.finalStatus === 'succeeded').length;
+                ctx.onEvent({
+                  type: 'delegation_parallel_batch_end',
+                  turn,
+                  count: runnableIndices.length,
+                  succeeded,
+                  failedOrDenied: runnableIndices.length - succeeded,
+                  durationMs: Date.now() - batchStartMs,
+                });
+              }
+            }
+
+            for (const item of batchItems) {
+              if (item.argParseError) {
+                session?.finishToolCall(item.callId, 'failed', Buffer.byteLength(item.argParseError, 'utf8'), Date.now() - start);
+                messages.push({
+                  role: 'tool',
+                  tool_call_id: item.tc.id,
+                  name: item.tc.function.name,
+                  content: item.argParseError,
+                });
+                continue;
+              }
+              const payload = item.immediatePayload ?? item.finalPayload ?? { ok: false, error: 'Missing delegation result' };
+              const status = item.immediateStatus ?? item.finalStatus ?? 'failed';
+              const resultStr = JSON.stringify(summarizeDelegationResultForTool(payload));
+              session?.finishToolCall(item.callId, status, Buffer.byteLength(resultStr, 'utf8'), Date.now() - start);
+              ctx.onEvent({
+                type: 'collaboration_tool_result',
+                turn,
+                tool: item.tc.function.name,
+                status,
+              });
+              messages.push({
+                role: 'tool',
+                tool_call_id: item.tc.id,
+                name: item.tc.function.name,
+                content: resultStr,
+              });
+            }
+            persistCheckpoint();
+            tcIdx = batchEnd - 1;
+            continue;
+          }
+        }
+
+        const tc = resp.toolCalls[tcIdx]!;
         totalToolCalls += 1;
         const callId = tc.id || `call_${turn}_${totalToolCalls}`;
         if (session) {

@@ -96,6 +96,26 @@ export function getEffectiveDelegationConfig(agent: {
   };
 }
 
+function normalizeMcpBindings(
+  bindings: readonly RoleMcpToolBinding[],
+): RoleMcpToolBinding[] {
+  if (bindings.length === 0) return [];
+  const byServer = new Map<string, Set<string>>();
+  for (const binding of bindings) {
+    const server = binding.server.trim();
+    if (!server) continue;
+    const target = byServer.get(server) ?? new Set<string>();
+    for (const tool of binding.allow) {
+      const trimmed = tool.trim();
+      if (trimmed) target.add(trimmed);
+    }
+    if (target.size > 0) byServer.set(server, target);
+  }
+  return Array.from(byServer.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([server, allowSet]) => ({ server, allow: Array.from(allowSet).sort() }));
+}
+
 function narrowMcpSubset(
   roleMcpTools: readonly RoleMcpToolBinding[],
   agentMcpTools: readonly RoleMcpToolBinding[] | undefined,
@@ -190,17 +210,15 @@ export function resolveEffectiveAgentRuntime(args: {
     throw new Error(`Agent '${subjectId}' network_scope 'any' violates data_policy 'local_only'`);
   }
 
-  let mcpTools: RoleMcpToolBinding[];
-  if (strictCapabilityCeiling && !relaxedFields.includes('mcp_tools')) {
-    mcpTools = narrowMcpSubset(role.mcp_tools, agent.mcp_tools, subjectId);
-  } else {
-    mcpTools = independent
-      ? agent.mcp_tools !== undefined
-        ? agent.mcp_tools.map((b) => ({ server: b.server, allow: [...b.allow] }))
-        : role.mcp_tools.map((b) => ({ server: b.server, allow: [...b.allow] }))
-      : narrowMcpSubset(role.mcp_tools, agent.mcp_tools, subjectId);
-  }
-  if (validateMcpBindings) {
+  // P64: Independent configured Agents (daily assistants, custom subagents, explicit overlays)
+  // manage their own MCP bindings directly — gated by McpClientPool registration + data_policy
+  // rather than being blocked by the backing Role's default mcp_tools template.
+  // Non-independent callers (e.g. LLM-minted runtime subagent agent_spec) remain strictly
+  // tighten-only against role.mcp_tools via narrowMcpSubset.
+  const mcpTools: RoleMcpToolBinding[] = independent
+    ? normalizeMcpBindings(agent.mcp_tools !== undefined ? agent.mcp_tools : role.mcp_tools)
+    : narrowMcpSubset(role.mcp_tools, agent.mcp_tools, subjectId);
+  if (validateMcpBindings && !(strictCapabilityCeiling && relaxedFields.includes('mcp_tools'))) {
     validateMcpBindings(subjectId, dataPolicy, mcpTools);
   }
 
@@ -340,7 +358,11 @@ export interface AgentEffectivePreview {
 export function buildAgentEffectivePreview(
   args: Parameters<typeof resolveEffectiveAgentRuntime>[0] & { avatar?: string },
 ): AgentEffectivePreview {
-  const rt = resolveEffectiveAgentRuntime({ ...args, strictCapabilityCeiling: false });
+  const rt = resolveEffectiveAgentRuntime({
+    ...args,
+    strictCapabilityCeiling: false,
+    validateMcpBindings: undefined,
+  });
   const roleEnvelope = applyPermissionProfileEnvelope(args.role, args.agent.permission_profile ?? null);
   const toolCeiling = getAgentBuiltinToolCeiling(roleEnvelope);
   const warnings: string[] = [];

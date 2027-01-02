@@ -592,3 +592,18 @@ For each completed item, record:
   - 新增 `POST /api/agent-chat/threads/:id/fork`（租户隔离复制截至目标消息的完整前缀为独立新线程，继承项目与目标 Agent）。
   - `ConversationStage` 在消息头提供轻量化 `⑂ 分叉` 按钮及最新助手回复的 `↻ 重新生成` 按钮。
 
+---
+
+## P64 Agent 独立 MCP 自主绑定与交互简化（已完成 · 2027-01-03）
+
+> **阶段目标**：消除“先改底层 Role 蓝图、再给日常助手绑 MCP”的两步割裂体验，让所有已配置 Agent 直接绑定全局 `McpClientPool` 内已启用且符合 `data_policy` 的 MCP Server，同时保留非独立运行期子代理的严格收窄上限。
+
+- **P64.1 解耦独立 Agent 的 Role MCP 上限，保留全局池与 `data_policy` 双重安全红线**：
+  - `resolveEffectiveAgentRuntime`（`dispatcher/core/agent-effective-config.ts`）对独立配置的 Agent（4 个内置日常助手、自定义助手、自定义 Subagent 与显式覆盖层）允许直接绑定 `McpClientPool` 中已注册启用的 MCP Server，并通过 `validateMcpBindings` 严格强制校验 Server 存在/启用与 `local_only` 禁止外网 `allow_egress` MCP；非独立调用（如 LLM 动态创建的 `agent_spec` 运行期子代理）继续走 `narrowMcpSubset` 严格收窄基线。
+  - `updateAgentPersona` / `upsertAgentOverlay` / `upsertAgent` 在变更 `data_policy` 时同步强制复检既有 `mcp_tools`，防止先绑外网 MCP 再降级 `local_only` 的绕过路径；`updateAgentPersona` 支持可选原子切换 `data_policy`。
+  - `enableKeylessWebSearch`（P61.4）简化为直接绑定至 `general-assistant`，不再污染共享底层 Role `general/researcher`。
+- **P64.2 Dashboard Agent MCP 卡片化勾选与一键策略自愈**：
+  - `PersonaConfigSection.tsx` 将“收窄 Role 白名单”下拉升级为直观的全局已注册 MCP Server 勾选卡片清单（标明 `仅本地` / `联网 egress` / `已禁用` 状态，支持内联工具白名单过滤与 `发现工具`）；遇到 `local_only` 冲突时内联提供「一键切换为允许云端 (`cloud_allowed`)」操作并随人设保存原子提交。
+- **P64.3 单聊日常助手同轮 Subagent 真并行 Fan-Out**：
+  - `GenericAgentAdapter`（`dispatcher/adapters/generic-agent.ts`）识别同轮连续发出的多条 `delegate_subtask` 调用，按 `MAX_CONCURRENT_DELEGATIONS = 4`（对齐底层 `maxConcurrentChildren: 4`）有界并行执行，同时严格保持单轮 `MAX_DELEGATIONS_PER_RUN = 6` 预算、`AgentSession` 工具追踪、单子任务异常隔离与按原始 `tool_call_id` 顺序回填结果，并发出 `delegation_parallel_batch_start/end` 可观测事件。
+
