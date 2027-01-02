@@ -147,7 +147,8 @@ export function buildChatTree(input: {
       input.uiMode === 'simple' &&
       input.localNodeOnly === true &&
       all.length === 0 &&
-      !q;
+      !q &&
+      agent.chat_pinned_explicit !== true;
     const chatPinned = autoFoldOpsInSimpleSingleNode ? false : agent.chat_pinned !== false;
     (chatPinned ? agentNodes : unpinnedAgentNodes).push({
       key: agentTreeKey(agent.id),

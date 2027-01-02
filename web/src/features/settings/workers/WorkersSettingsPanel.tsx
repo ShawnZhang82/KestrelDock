@@ -16,6 +16,7 @@ import { PaginatedItems } from '../../../components/PaginationBar';
 interface WorkersSettingsPanelProps {
   lang: Lang;
   onNotify?: (tone: 'ok' | 'err' | 'accent', text: string) => void;
+  onAgentCreated?: () => void;
   initialWorkers?: WorkerSummary[];
   onCreateAssistant?: (workerId: string) => Promise<{
     ok: boolean;
@@ -29,6 +30,7 @@ interface WorkersSettingsPanelProps {
 export function WorkersSettingsPanel({
   lang,
   onNotify,
+  onAgentCreated,
   initialWorkers,
   onCreateAssistant,
 }: WorkersSettingsPanelProps) {
@@ -114,6 +116,7 @@ export function WorkersSettingsPanel({
           (zh ? res.messageZh : res.messageEn)
             || (zh ? `已为 ${w.id} 创建日常助手 ${res.agentId ?? ''}` : `Created assistant ${res.agentId ?? ''} for ${w.id}`),
         );
+        onAgentCreated?.();
       } else {
         notify('err', res.error || (zh ? '创建日常助手失败' : 'Failed to create assistant'));
       }

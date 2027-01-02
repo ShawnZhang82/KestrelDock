@@ -164,9 +164,19 @@ export function defaultSingleChoiceItemId(items: ReadonlyArray<{ itemId: string 
   return items[0]?.itemId ?? '';
 }
 
-export function subagentChannelBadgeLabel(channelId: string | undefined, lang: string): string {
+export function subagentChannelBadgeLabel(
+  channelId: string | undefined,
+  lang: string,
+  workerRef?: string | null,
+): string {
   const zh = lang === 'zh';
   if (channelId === 'direct_write') return zh ? '本地 · 零模型秒级' : 'Local · zero-model instant';
+  if (channelId === 'external_worker_write') {
+    const cleanRef = workerRef?.trim();
+    return zh
+      ? (cleanRef ? `外部执行器 · ${cleanRef}` : '外部 CLI/ACP 执行器')
+      : (cleanRef ? `External worker · ${cleanRef}` : 'External CLI/ACP worker');
+  }
   if (channelId === 'kimi_code_write') return zh ? '云端 · Kimi 订阅推理' : 'Cloud · Kimi subscription';
   if (channelId === 'worktree_writer') return zh ? '本地 · worktree 工程流' : 'Local · worktree workflow';
   return '';

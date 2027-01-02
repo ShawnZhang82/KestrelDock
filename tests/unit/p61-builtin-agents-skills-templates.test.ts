@@ -258,6 +258,22 @@ test('P61.1 + P61.3 + P61.4 UI contracts: chat-tree single-node Simple-mode fold
     ['ops-assistant'],
   );
 
+  // Explicit user pin (chat_pinned_explicit: true) keeps ops-assistant in agentNodes even in Simple single-node mode
+  const explicitPinSimple = buildChatTree({
+    agents: sampleAgents.map((a) => (a.id === 'ops-assistant' ? { ...a, chat_pinned_explicit: true } : a)),
+    teams: [],
+    threads: [],
+    showArchived: false,
+    query: '',
+    uiMode: 'simple',
+    localNodeOnly: true,
+  });
+  assert.deepEqual(
+    Array.from(explicitPinSimple.agentNodes, (n: { id: string }) => n.id),
+    ['general-assistant', 'coding-assistant', 'office-assistant', 'ops-assistant'],
+  );
+  assert.equal(explicitPinSimple.unpinnedAgentNodes.length, 0);
+
   // Pro Mode or Multi-node -> all 4 stay in agentNodes in canonical rank order
   const proSingle = buildChatTree({
     agents: sampleAgents,

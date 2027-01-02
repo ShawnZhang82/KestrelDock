@@ -33,7 +33,7 @@ interface AgentChatTreeProps {
   onThreadAction: (thread: ChatThreadSummary, action: ThreadMenuAction, title?: string) => void;
   onCreateAgent: () => void;
   onCreateGroup: () => void;
-  onAgentMenuAction: (agentId: string, action: NodeMenuAction) => void;
+  onAgentMenuAction: (agentId: string, action: NodeMenuAction, currentPinned?: boolean) => void;
   onGroupMenuAction: (groupId: string, action: NodeMenuAction) => void;
 }
 
@@ -182,7 +182,7 @@ export function AgentChatTree({
                   title={zh ? '恢复常驻到助手列表' : 'Restore to pinned assistants'}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onAgentMenuAction(node.id, 'toggle_pin');
+                    onAgentMenuAction(node.id, 'toggle_pin', node.chatPinned);
                   }}
                 >
                   {zh ? '恢复' : 'Pin'}
@@ -451,7 +451,7 @@ export function AgentChatTree({
               onClick={() => {
                 const m = nodeMenu;
                 setNodeMenu(null);
-                onAgentMenuAction(m.id, 'toggle_pin');
+                onAgentMenuAction(m.id, 'toggle_pin', m.chatPinned);
               }}
             >
               <span class="thread-menu-icon" aria-hidden="true">{nodeMenu.chatPinned === false ? '📌' : '👁'}</span>

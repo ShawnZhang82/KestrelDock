@@ -398,6 +398,8 @@ export interface AgentRegistryEntry extends AgentDefinition {
   nickname?: string;
   avatar?: string;
   chat_pinned?: boolean;
+  /** True only when user explicitly saved chat_pinned: true in overlay (overrides auto-folding). */
+  chat_pinned_explicit?: boolean;
   name?: string;
   display_name?: string;
   source: 'builtin_role' | 'role_alias' | 'local_registry' | 'ephemeral_instance';
@@ -621,6 +623,7 @@ export class AgentRegistry {
       ...(metadata.nickname ? { nickname: metadata.nickname } : {}),
       ...(metadata.avatar ? { avatar: metadata.avatar } : {}),
       chat_pinned: metadata.chatPinned !== false,
+      ...(metadata.chatPinned === true ? { chat_pinned_explicit: true } : {}),
       display_name: displayName,
       name: displayName,
       chat_exposure: chatExposure,

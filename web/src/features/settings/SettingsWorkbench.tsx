@@ -193,7 +193,11 @@ export function SettingsWorkbench({
       )}
 
       {tab === 'workers' && (
-        <WorkersSettingsPanel lang={lang} onNotify={(tone, text) => { setNotice({ tone, text }); showToast(tone, text); }} />
+        <WorkersSettingsPanel
+          lang={lang}
+          onNotify={(tone, text) => { setNotice({ tone, text }); showToast(tone, text); }}
+          onAgentCreated={onRefresh}
+        />
       )}
 
       {tab === 'roles' && (

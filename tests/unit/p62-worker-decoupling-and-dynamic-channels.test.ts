@@ -134,10 +134,42 @@ test('P62.1: general/cli_writer uses external:* wildcard, enforces registered/en
     });
     const rr = health.role_readiness.find((r) => r.role_id === 'general/cli_writer');
     assert.ok(rr);
+    assert.deepEqual(rr.allowed_workers, ['codex', 'local_coder']);
+    assert.equal(rr.default_worker, 'codex');
     assert.deepEqual(
       (rr.workers ?? []).map((w) => w.worker_ref),
       ['codex', 'local_coder'],
     );
+
+    // 0 external workers -> role_readiness reports unavailable (not unknown)
+    const emptyHealth = buildNodeWorkerHealthProfile({
+      backends: [],
+      roles: [
+        {
+          id: cliWriter.id,
+          enabled: true,
+          adapter: cliWriter.adapter,
+          capability: cliWriter.capability,
+          data_policy: cliWriter.data_policy,
+          tools: cliWriter.tools,
+          allowed_workers: cliWriter.allowed_workers,
+          default_worker: cliWriter.default_worker,
+        },
+      ],
+      externalWorkers: [],
+      capabilityBindings: {},
+      scheduler: {
+        activeModel: 0,
+        effectiveModelLimit: 1,
+        activeTool: 0,
+        activeToolLimit: 1,
+        queuedTotal: 0,
+        maxQueueSize: 10,
+      },
+    });
+    const emptyRr = emptyHealth.role_readiness.find((r) => r.role_id === 'general/cli_writer');
+    assert.equal(emptyRr?.state, 'unavailable');
+    assert.equal(emptyRr?.reason_code, 'worker_not_registered');
   } finally {
     dispatcher.shutdown();
     for (const [k, v] of Object.entries(prevEnv)) {
@@ -337,12 +369,18 @@ test('P62.4: POST /api/workers/:id/create-assistant & WorkersSettingsPanel creat
     dispatcher.agentRegistry.deleteAgent('codex-assistant');
     assert.equal(dispatcher.agentRegistry.getAgent('codex-assistant'), undefined);
 
-    // Frontend WorkersSettingsPanel behavioral contract
+    // Frontend WorkersSettingsPanel + subagentChannelBadgeLabel behavioral contract
     const loader = createWebModuleLoader();
+    const { subagentChannelBadgeLabel } = loader.load('web/src/lib/subagent-cards.ts');
+    assert.equal(subagentChannelBadgeLabel('external_worker_write', 'zh', 'codex'), '外部执行器 · codex');
+    assert.equal(subagentChannelBadgeLabel('external_worker_write', 'en', 'codex'), 'External worker · codex');
+
     const { WorkersSettingsPanel } = loader.load('web/src/features/settings/workers/WorkersSettingsPanel.tsx');
     let invokedWith = '';
+    let refreshedAgents = 0;
     const panel = loader.mount(WorkersSettingsPanel, {
       lang: 'zh',
+      onAgentCreated: () => { refreshedAgents += 1; },
       initialWorkers: [
         {
           id: 'codex',
@@ -371,6 +409,7 @@ test('P62.4: POST /api/workers/:id/create-assistant & WorkersSettingsPanel creat
     await new Promise((r) => setTimeout(r, 15));
     panel.rerender();
     assert.equal(invokedWith, 'codex');
+    assert.equal(refreshedAgents, 1);
     assert.ok(panel.query('[data-workers-notice]'));
     assert.ok(panel.text().includes('codex-assistant'));
     panel.unmount();

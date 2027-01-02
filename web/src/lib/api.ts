@@ -403,6 +403,7 @@ export interface AgentSummary {
   name?: string;
   nickname?: string;
   chat_pinned?: boolean;
+  chat_pinned_explicit?: boolean;
   avatar?: string | null;
   display_name?: string;
   tools?: string[];
@@ -571,6 +572,7 @@ export interface AgentConfigDetail {
   id: string;
   nickname?: string;
   chat_pinned?: boolean;
+  chat_pinned_explicit?: boolean;
   avatar?: string | null;
   display_name?: string;
   name?: string;
@@ -1381,7 +1383,8 @@ export interface SubagentProposalItemView {
   run_summary?: string | null;
   prompt_tokens?: number | null;
   completion_tokens?: number | null;
-  channelId?: 'direct_write' | 'kimi_code_write' | 'worktree_writer';
+  channelId?: 'direct_write' | 'external_worker_write' | 'kimi_code_write' | 'worktree_writer';
+  workerRef?: string;
   fileContentRef?: { stagedPath: string; sha256: string; bytes: number; preview: string };
 }
 

@@ -145,7 +145,7 @@ export function useChatTreeActions({
     openNewGroupThread(groupId);
   }, [activeThreadId, composerMode, ensureTreeExpanded, groupChatTeamId, openNewGroupThread, selectThread, setWorkbench, threads]);
 
-  const handleAgentNodeMenuAction = useCallback(async (agentId: string, action: NodeMenuAction) => {
+  const handleAgentNodeMenuAction = useCallback(async (agentId: string, action: NodeMenuAction, currentPinned?: boolean) => {
     if (action === 'new_thread') {
       openNewAgentThread(agentId);
       return;
@@ -161,7 +161,8 @@ export function useChatTreeActions({
     if (action === 'toggle_pin') {
       const ag = agents.find((a) => a.id === agentId);
       const label = ag?.nickname || ag?.name || ag?.description || agentId;
-      const nextPinned = ag?.chat_pinned === false;
+      const effectivelyPinned = currentPinned !== undefined ? currentPinned : ag?.chat_pinned !== false;
+      const nextPinned = !effectivelyPinned;
       try {
         await api.updateAgentPersona(agentId, { chat_pinned: nextPinned });
         showToast(

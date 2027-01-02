@@ -934,7 +934,7 @@ export function App() {
             onThreadAction={(th, action, title) => void handleThreadMenuAction(th, action, title)}
             onCreateAgent={() => setQuickAgentModal({ mode: 'create' })}
             onCreateGroup={() => setCreateGroupOpen(true)}
-            onAgentMenuAction={(aid, act) => void handleAgentNodeMenuAction(aid, act)}
+            onAgentMenuAction={(aid, act, pinned) => void handleAgentNodeMenuAction(aid, act, pinned)}
             onGroupMenuAction={(gid, act) => void handleGroupNodeMenuAction(gid, act)}
           />
           {!threadQuery.trim() && (showArchivedThreads ? archivedThreads.length : threads.length) > 0

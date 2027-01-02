@@ -165,7 +165,7 @@ export function SubagentProposalCard({ lang, proposal, busy, onDecide, onInspect
               {isSingle && it.channelId && (
                 <div style={{ marginTop: '3px', fontSize: '11.5px' }}>
                   <span class="status-chip" data-channel-badge>
-                    {subagentChannelBadgeLabel(it.channelId, lang)}
+                    {subagentChannelBadgeLabel(it.channelId, lang, it.workerRef)}
                     {it.fileContentRef ? ` · ${it.fileContentRef.bytes} B` : ''}
                   </span>
                 </div>

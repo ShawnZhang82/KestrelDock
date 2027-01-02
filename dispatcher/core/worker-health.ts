@@ -273,7 +273,14 @@ export function buildNodeWorkerHealthProfile(
       let verificationState: NodeRoleWorkerReadiness['verification_state'];
 
       if (!isBuiltin) {
-        if (!external) return { ...item, state: 'unknown', reason_code: 'worker_not_registered' };
+        if (!external) {
+          return {
+            ...item,
+            state: workerRef === 'external:*' ? 'unavailable' : 'unknown',
+            reason_code: 'worker_not_registered',
+            ...(workerRef === 'external:*' ? { verification_state: 'unavailable' as const } : {}),
+          };
+        }
         const externalState = external.state ?? (!external.enabled ? 'disabled' : external.available ? 'ready' : 'binary_missing');
         if (!external.enabled || externalState === 'disabled') {
           return { ...item, state: 'disabled', reason_code: 'worker_disabled', verification_state: 'unavailable' };
@@ -350,12 +357,17 @@ export function buildNodeWorkerHealthProfile(
       };
     });
 
+    const expandedAllowedWorkers = refs.filter((r) => r !== 'external:*');
+    const effectiveDefaultWorker =
+      role.default_worker === 'external:*'
+        ? expandedAllowedWorkers[0]
+        : role.default_worker;
     const base = {
       role_id: role.id,
       capability: role.capability,
       backend,
-      ...(role.allowed_workers && role.allowed_workers.length > 0 ? { allowed_workers: [...role.allowed_workers] } : {}),
-      ...(role.default_worker ? { default_worker: role.default_worker } : {}),
+      ...(expandedAllowedWorkers.length > 0 ? { allowed_workers: expandedAllowedWorkers } : {}),
+      ...(effectiveDefaultWorker ? { default_worker: effectiveDefaultWorker } : {}),
       workers,
     };
     if (!role.enabled) return { ...base, state: 'disabled' as const, reason_code: 'role_disabled' };
