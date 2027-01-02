@@ -180,6 +180,7 @@ For each completed item, record:
 | P57 | 核心大文件模块化拆分（`BUG-020` 架构债务收敛） | **已完成（Wave 1–3c 全量收官，2026-12-31）**：四大超大核心文件全部完成无环模块化拆解与合理目录重构：① `workflow-coordinator.ts`（`5,518 → 1,466` 行，-73.4%）→ `dispatcher/core/workflow/` 5 模块；② `mcp-server.ts`（`3,618 → 128` 行，-96.5%）→ `dispatcher/core/mcp/` 四域 1:1 对称目录；③ `task-execution-engine.ts`（`3,716 → 1,042` 行，-72.0%）→ `dispatcher/core/dispatcher/execution/` 3 模块；④ `web/src/App.tsx`（`2,328 → 1,497` 行，-35.7%）→ `web/src/hooks/` 6 个自定义 Hooks + `ThreadDialogs.tsx` + `command-actions.ts`；全链路在 `module-boundaries.test.ts` 锁定无反向依赖、对称性与行数上限，`BUG-020` 正式 **Fixed** | 下文 P57 进展 / `architecture-map.md` |
 | P58 | `v0.15.x / v0.16.0` 日常高频主路径打磨（Token 级流式输出、一键产物 Diff/回滚、远程节点运维、IM/移动端审批、3 概念上手收敛） | **主干已完成（P58.0–P58.2b + 远程运维/装机已落地，2027-01-02）**：已完成 `v0.15.0`/`v0.15.1` 发布、零模型 `run_node_shell` / `ops_ssh` / `ops.host-change` / `bootstrap_vps_node`；已落地 **P58.1b Token 级实时流式输出**（`LiveTextStreamBus` 纯内存合批总线 + `OpenAICompatBackend` SSE 流解析与无损降级 + ACP/generic 增量透传 + 前端流式 Markdown 气泡）与 **P58.2b 交付物统一 Diff 与安全快照回滚**（`RunFileJournal` 写前快照 + `changes.diff` 自动归档 + 冲突检测回滚 API + 抽屉内一键回滚 + 群聊版本 Diff/无损恢复）；剩余 P58.3（IM/移动端审批）与 P58.4 收尾待后续迭代 | 下文 P58–P59 规划 |
 | P59 | `v0.16.0` 轻装演进：旧双轨兼容清理、`.kdk/` 项目级标准扩展契约与测试行为契约化 | **主体已完成（P59.1 + P59.2 已落地，2027-01-02）**：① **P59.1** 正式下线旧版 `agent_workflow` 双轨代码（移除 `agent-workflow-runner.ts` / `agent-workflow-repository.ts`、5 条 `/api/agent-workflows*` 路由与 7 个冗余 MCP 工具，总 MCP 工具 88→81，保留 SQLite 历史表与 `migrateLegacyWorkflowSpec`）；② **P59.2** 落地非侵入声明式 `.kdk/` 项目扩展契约（`project-extensions.ts` 只读加载 `instructions.md`、`skills/*/SKILL.md`、`workflows/*.yaml`，严格禁符号链接与零代码执行，派单自动注入非特权项目上下文并暴露 `/api/projects/:id/extensions`）；剩余 P59.3 测试迁移持续推进 | 下文 P58–P59 规划 |
+| P60 | 新手开箱即用与全链路体验收口（后端真·就绪探测与 1-Step 配通、Web 配置向导/聚光灯导览/结构瘦身、CLI `setup`/`doctor`、场景化快速开始文档） | **已完成（P60.1–P60.4，2027-01-02）**：彻底解决全新安装占位后端「假就绪」问题，落地 `onboarding-service.ts` 本地推理自动探测 + 1-Step 原子配通 API、Web 3 步首次配置向导 + 上手清单 + 页面聚光灯导览 + 概念速查 + 报错自愈卡、简洁模式深度减负、`kdk setup`/`doctor`/`web --open`/分层 `--help` 与 3 路径快速开始文档 | 下文 P60 任务拆解 |
 
 ---
 
@@ -515,4 +516,29 @@ For each completed item, record:
 - **P59.1 历史双轨债务清理**：`v0.15` 标注旧版 `agent_workflow`（表/路由/旧 MCP 工具）为 deprecated，`v0.16` 正式下线，统一收敛至 P15 Workflow 平台。
 - **P59.2 `.kdk/` 项目级标准扩展契约**：标准化项目根目录 `.kdk/`（校验 `verification.yaml`、项目级 custom tools、工作流模板与角色/助手提示词覆盖），挂载任意项目即自动获得专属能力。
 - **P59.3 测试体系行为契约化**：逐步将依赖 `fs.readFileSync` 做源码字符串正则匹配的脆弱单测迁移为行为契约测试（HTTP/模型/组件逻辑），保留并扩展 `module-boundaries.test.ts` 的无环依赖与行数天花板门禁。
+
+---
+
+### P60 新手开箱即用与全链路体验收口（`v0.16.x / v0.17.0` · 2027-01-02 启动）
+
+> **阶段目标**：消除全新安装“假就绪”与配置 20+ 工程字段的劝退墙，让任何用户在安装后 **60 秒内**即可接通大模型并成功发出第一轮对话，同时保留全部专业模式能力。
+
+- **P60.1 后端真·就绪探测与 1-Step 原子配通 API**：
+  - 新增 `dispatcher/core/onboarding-service.ts`，修复 Profile 占位本地后端（`local_primary`）未启动却误判 `ready: true` 的“假就绪”问题。
+  - 新增 `GET /api/onboarding/status`：450ms 并行回环扫描本地推理服务（Ollama `11434` / oMLX `8800` / LM Studio `1234` / llama.cpp `8080` / vLLM `8000`），仅以布尔值安全检测云端环境变量（绝不回传 Key 原文），并汇总 4 项上手清单实时进度。
+  - 新增 `POST /api/onboarding/quick-setup`：一次调用原子完成连通测探、推荐模型自动选择、后端写入、云端默认策略授权与 4 个核心能力槽位绑定；连通失败绝不写入脏配置并返回人话排障提示。
+- **P60.2 Web Dashboard 首次配置向导、上手清单、概念速查与报错自愈**：
+  - 新增 `SetupWizardModal.tsx`：仅在未检测到真实可用模型时自动弹出（可跳过，可从顶部 `? 引导` 重开），3 步完成场景选择 → 1 步云端 Key / 本地自动探测接入 → 选定开场任务直达对话。
+  - 新增 `OnboardingChecklistCard.tsx`：对话欢迎区轻量可折叠/可关闭的 4 步上手进度卡（接通模型 / 首次对话 / 挂载项目 / 启用联网搜索或工具）。
+  - 新增 `web/src/lib/chat-error-recovery.ts`：识别 `ECONNREFUSED` / `401` / `429` / `model_not_found` 等典型新手报错，渲染人话解释与一键修复操作按钮。
+  - 顶部栏新增 `? 引导` 下拉菜单（配置向导 / 页面导览 / 30 秒核心概念速查卡 / `⌘K` 命令面板）。
+- **P60.3 非侵入式页面聚光灯导览与 Dashboard 简洁模式深度瘦身**：
+  - 新增零外部依赖的 `GuidedTourOverlay.tsx`（`data-tour` 锚点 + 聚光灯遮罩 + 键盘导航 + 自适应简洁/专业模式）。
+  - `OmniComposer` 瘦身：单节点（`nodes.length <= 1`）自动隐藏节点下拉；简洁模式将「允许委派 / 思考深度」收入折叠选项气泡，主工具栏聚焦 `# 项目`、`⚡ 工作流`、`发送`。
+  - `ModelsSettingsPanel` 与 `BackendEditorModal` 分层：基础模型页将「快速配置默认模型」与厂商预设卡片置顶，推理预算档位后置/折叠；编辑弹窗默认仅展示 4 项核心字段，将 `driver`/多 Key 池/`Probe & Compat` 收入 `<details>` 折叠高级区。
+  - `WorkflowsWorkbench` 接入 `uiMode`（简洁模式隐藏 `.kdkwf` 打包与 `Fleet & Tools` 标签并折叠内置运维工作流）；移除左侧栏底部重复的简洁/专业模式切换器。
+- **P60.4 CLI 开箱体验与场景化快速开始文档重构**：
+  - 新增 `kdk setup`（零依赖 `node:readline/promises` 60 秒交互式配置）、`kdk doctor`（6 项一键体检与可复制修复命令，支持 `--json`）与 `kdk web --open`（自动打开浏览器）。
+  - `kdk --help` 顶部突出 6 条高频新手命令；更新 `scripts/install.sh` / `install.ps1` 安装完成收尾提示优先引导 `kdk setup` 与 `kdk web --open`。
+  - 重塑 `README.md` / `README.zh-CN.md`、重写 `docs/user/getting-started(.zh-CN).md`（3 条独立 5 分钟路径 + 1 分钟模型配置 + 清理“v2 控制平面”等陈旧表述）并同步更新 `dashboard-guide(.zh-CN).md` 与 `docs/README.md`。
 

@@ -9,6 +9,83 @@ export interface AuthSessionState {
   tenantId?: string | null;
 }
 
+export interface OnboardingProviderPreset {
+  id: string;
+  label: string;
+  isLocal: boolean;
+  driver: string;
+  baseUrl: string;
+  healthCheck: string;
+  apiKeyEnv: string;
+  recommendedModels: string[];
+  descriptionZh: string;
+  descriptionEn: string;
+}
+
+export interface DetectedLocalRuntime {
+  presetId: string;
+  label: string;
+  driver: string;
+  baseUrl: string;
+  models: string[];
+  latencyMs: number;
+}
+
+export interface DetectedEnvKey {
+  providerId: string;
+  label: string;
+  envVar: string;
+  present: boolean;
+}
+
+export interface OnboardingStatusSnapshot {
+  modelReady: boolean;
+  modelStatus: 'ready' | 'no_backend' | 'profile_placeholder_unreachable' | 'no_binding';
+  needsSetup: boolean;
+  configuredBackendsCount: number;
+  usableBackendsCount: number;
+  boundCoreSlotsCount: number;
+  activeDefaultBackend: string | null;
+  activeDefaultModel: string | null;
+  detectedLocalRuntimes: DetectedLocalRuntime[];
+  detectedEnvKeys: DetectedEnvKey[];
+  checklist: {
+    modelReady: boolean;
+    hasFirstChat: boolean;
+    hasProject: boolean;
+    hasMcpOrCustomAgent: boolean;
+  };
+  localNodeOnly: boolean;
+  presets: OnboardingProviderPreset[];
+}
+
+export interface OnboardingQuickSetupRequest {
+  provider?: string;
+  name?: string;
+  driver?: string;
+  base_url?: string;
+  health_check?: string;
+  api_key?: string;
+  api_key_env?: string;
+  model_id?: string;
+  is_local?: boolean;
+  overwrite_existing_slots?: boolean;
+}
+
+export interface OnboardingQuickSetupResponse {
+  ok: boolean;
+  backendName?: string;
+  modelId?: string;
+  isLocal?: boolean;
+  latencyMs?: number;
+  discoveredModels?: string[];
+  boundSlots?: string[];
+  error?: string;
+  errorCategory?: string;
+  hintZh?: string;
+  hintEn?: string;
+}
+
 export interface StatusSnapshot {
   version?: string;
   profile?: string;
@@ -2031,6 +2108,18 @@ export const api = {
     restart_hub_services?: boolean;
   }) =>
     apiJson<{ dry_run?: boolean; plan?: Record<string, unknown>; job?: UpgradeJobStatus; upgrade_mode?: string; proxy_hub_url?: string | null }>('/api/system/upgrade', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getOnboardingStatus: (opts?: { scanLocal?: boolean; probe?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.scanLocal === false) params.set('scan_local', '0');
+    if (opts?.probe === false) params.set('probe', '0');
+    const qs = params.toString();
+    return apiJson<OnboardingStatusSnapshot>(`/api/onboarding/status${qs ? `?${qs}` : ''}`);
+  },
+  runOnboardingQuickSetup: (body: OnboardingQuickSetupRequest) =>
+    apiJson<OnboardingQuickSetupResponse>('/api/onboarding/quick-setup', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

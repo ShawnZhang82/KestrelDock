@@ -5,8 +5,10 @@ import { AuthGate } from './components/AuthGate';
 import { CommandPalette } from './components/CommandPalette';
 import { ConversationStage } from './components/ConversationStage';
 import { FleetHealthPopover } from './components/FleetHealthPopover';
+import { HelpGuideMenu, OnboardingModalsHost } from './components/HelpGuideMenu';
 import { type DrawerPayload, InspectorDrawer } from './components/InspectorDrawer';
 import { DeleteThreadModal, ThreadProjectDialog } from './components/ThreadDialogs';
+import { useOnboarding } from './hooks/useOnboarding';
 import { AgentChatTree } from './features/chat/AgentChatTree';
 import { AgentChatHeader } from './features/chat/AgentChatHeader';
 import {
@@ -222,6 +224,8 @@ export function App() {
     setSelectedAgentId,
     setExpandedTreeKeys,
   });
+
+  const ob = useOnboarding(Boolean(auth?.authenticated));
 
   const {
     subagentProposals,
@@ -908,7 +912,7 @@ export function App() {
             placeholder={lang === 'zh' ? '搜索 Agent、群聊或会话…' : 'Filter agents, groups, chats…'}
           />
         )}
-        <div class="rail-threads">
+        <div class="rail-threads" data-tour="agent-tree">
           <AgentChatTree
             zh={lang === 'zh'}
             tree={chatTree}
@@ -942,7 +946,7 @@ export function App() {
           )}
         </div>
 
-        <div class="rail-workbenches">
+        <div class="rail-workbenches" data-tour="workbenches">
           <div class="rail-section-title" style={{ paddingTop: '2px' }}>{t(lang, 'workbenches')}</div>
           {uiMode === 'pro' && (
             <button type="button" class={`rail-nav-item ${workbench === 'work' ? 'active' : ''}`} data-rail-wb="work" onClick={() => setWorkbench('work')}>
@@ -975,30 +979,6 @@ export function App() {
         </div>
 
         <div class="rail-footer">
-          <div class="rail-foot-mode" data-ui-mode-switcher>
-            <div class="seg-group" role="group" aria-label={lang === 'zh' ? '界面模式' : 'UI Mode'} style={{ width: '100%' }}>
-              <button
-                type="button"
-                class={`seg-btn ${uiMode === 'simple' ? 'active' : ''}`}
-                data-ui-mode="simple"
-                style={{ flex: 1 }}
-                title={lang === 'zh' ? '简洁模式：聚焦日常助手、群聊、工作流与基础设置' : 'Simple Mode: everyday chat, workflows, and basic settings'}
-                onClick={() => changeUiMode('simple')}
-              >
-                {lang === 'zh' ? '简洁模式' : 'Simple'}
-              </button>
-              <button
-                type="button"
-                class={`seg-btn ${uiMode === 'pro' ? 'active' : ''}`}
-                data-ui-mode="pro"
-                style={{ flex: 1 }}
-                title={lang === 'zh' ? '专业模式：展开多节点运维、任务审计、外部执行器与角色蓝图' : 'Pro Mode: full fleet ops, tasks, workers, and role blueprints'}
-                onClick={() => changeUiMode('pro')}
-              >
-                {lang === 'zh' ? '专业模式' : 'Pro'}
-              </button>
-            </div>
-          </div>
           <div class="rail-foot-controls">
             <div class="seg-group" role="group" aria-label="Theme">
               {(['system', 'light', 'dark'] as const).map((m) => (
@@ -1055,17 +1035,35 @@ export function App() {
                 <span class="tabular">{onlineNodesCount}/{nodes.length || 1} {t(lang, 'fleetReady')}</span>
               </button>
             )}
-            <button
-              type="button"
-              class="pill-btn"
-              data-topbar-ui-mode
-              onClick={() => changeUiMode(uiMode === 'simple' ? 'pro' : 'simple')}
-              title={uiMode === 'simple'
-                ? (lang === 'zh' ? '当前为简洁模式，点击切换到专业模式' : 'Simple mode active; click for Pro mode')
-                : (lang === 'zh' ? '当前为专业模式，点击切回简洁模式' : 'Pro mode active; click for Simple mode')}
-            >
-              {uiMode === 'simple' ? (lang === 'zh' ? '简洁' : 'Simple') : (lang === 'zh' ? '专业' : 'Pro')}
-            </button>
+            <div class="seg-group" role="group" aria-label={lang === 'zh' ? '界面模式' : 'UI Mode'} data-ui-mode-switcher data-tour="ui-mode">
+              <button
+                type="button"
+                class={`seg-btn ${uiMode === 'simple' ? 'active' : ''}`}
+                data-ui-mode="simple"
+                data-topbar-ui-mode={uiMode === 'simple' ? 'simple' : undefined}
+                title={lang === 'zh' ? '简洁模式：聚焦日常助手、群聊、工作流与基础设置' : 'Simple Mode: everyday chat, workflows, and basic settings'}
+                onClick={() => changeUiMode('simple')}
+              >
+                {lang === 'zh' ? '简洁' : 'Simple'}
+              </button>
+              <button
+                type="button"
+                class={`seg-btn ${uiMode === 'pro' ? 'active' : ''}`}
+                data-ui-mode="pro"
+                data-topbar-ui-mode={uiMode === 'pro' ? 'pro' : undefined}
+                title={lang === 'zh' ? '专业模式：展开多节点运维、任务审计、外部执行器与角色蓝图' : 'Pro Mode: full fleet ops, tasks, workers, and role blueprints'}
+                onClick={() => changeUiMode('pro')}
+              >
+                {lang === 'zh' ? '专业' : 'Pro'}
+              </button>
+            </div>
+            <HelpGuideMenu
+              zh={lang === 'zh'}
+              onOpenWizard={ob.openWizard}
+              onStartTour={() => { setWorkbench('chat'); ob.setTourOpen(true); }}
+              onOpenConcepts={() => ob.setConceptsOpen(true)}
+              onOpenCommandPalette={() => setCmdOpen(true)}
+            />
             {auth?.mode === 'remote' && (
               <button
                 id="dashboardSignOutBtn"
@@ -1156,6 +1154,21 @@ export function App() {
               onCreateAgent={() => setQuickAgentModal({ mode: 'create' })}
               onCreateGroup={() => setCreateGroupOpen(true)}
               modelReadiness={modelReadiness}
+              onboarding={ob.onboarding}
+              uiMode={uiMode}
+              hasThreads={threads.length > 0}
+              hasToolsOrCustomAgents={mcpServers.some((s) => s.enabled !== false) || agents.some((a) => a.chat_exposure === 'assistant' && a.id !== 'general-assistant' && a.id !== 'ops-assistant')}
+              checklistDismissed={ob.checklistDismissed}
+              checklistCollapsed={ob.checklistCollapsed}
+              onToggleChecklistCollapse={ob.toggleChecklistCollapsed}
+              onDismissChecklist={ob.dismissChecklist}
+              onOpenSetupWizard={ob.openWizard}
+              onStartTour={() => ob.setTourOpen(true)}
+              onOpenAttachProject={() => {
+                if (activeChatThreadSummary) void handleThreadMenuAction(activeChatThreadSummary, 'link_project');
+                else { changeUiMode('pro', { silent: true }); navigateTo('work', 'projects'); }
+              }}
+              onOpenMcpSetup={() => navigateTo('settings', 'mcp')}
               onOpenModelSetup={() => navigateTo('settings', 'models')}
               topSlot={isGroupChatView && groupChatTeamId ? (
                 <GroupChatBar
@@ -1236,6 +1249,8 @@ export function App() {
               onPreviewArtifact={(artifact) => setDrawer({ kind: 'artifact', artifact })}
               onOpenRunDetail={(runId) => { setDrawer(null); setActiveWorkflowRunDetailId(runId); }}
               onRefresh={() => void refreshAll()}
+              uiMode={uiMode}
+              onEnableProMode={() => changeUiMode('pro')}
               initialSubTab={(subTabs.workflows as 'catalog' | 'runs' | 'templates' | 'fleet' | undefined) ?? null}
               onSubTabChange={(next) => setSubTabs((prev) => ({ ...prev, workflows: next }))}
             />
@@ -1348,6 +1363,7 @@ export function App() {
                 if (targetTab) navigateTo('settings', targetTab);
                 showToast('accent', lang === 'zh' ? '已开启专业模式并展开系统高级设置' : 'Pro Mode enabled');
               }}
+              onOpenSetupWizard={ob.openWizard}
               onRefresh={() => void refreshAll()}
               onCreateAgentFromRole={(_roleId, exposure) => {
                 if (exposure === 'assistant') setQuickAgentModal({ mode: 'create' });
@@ -1490,6 +1506,28 @@ export function App() {
         lang={lang}
         actions={commandActions}
         onClose={() => setCmdOpen(false)}
+      />
+
+      <OnboardingModalsHost
+        zh={lang === 'zh'}
+        onboarding={ob.onboarding}
+        onboardingLoading={ob.onboardingLoading}
+        wizardOpen={ob.wizardOpen}
+        tourOpen={ob.tourOpen}
+        conceptsOpen={ob.conceptsOpen}
+        onCloseWizard={ob.closeWizard}
+        onOpenWizard={ob.openWizard}
+        onRescan={() => ob.refreshOnboarding({ scanLocal: true, probe: true })}
+        onWizardCompleted={async (res) => {
+          await Promise.allSettled([refreshAll(), ob.refreshOnboarding({ scanLocal: false, probe: true })]);
+          showToast('ok', lang === 'zh' ? `已接通默认模型 ${res.backendName} :: ${res.modelId}` : `Connected ${res.backendName} :: ${res.modelId}`);
+        }}
+        onEnableProMode={() => changeUiMode('pro', { silent: true })}
+        onStartTour={() => { setWorkbench('chat'); ob.setTourOpen(true); }}
+        onCloseTour={() => ob.setTourOpen(false)}
+        onCloseConcepts={() => ob.setConceptsOpen(false)}
+        onAttachProject={() => { changeUiMode('pro', { silent: true }); navigateTo('work', 'projects'); }}
+        onOpenAdvancedModels={() => navigateTo('settings', 'models')}
       />
 
       <GlobalFeedbackHost zh={lang === 'zh'} />

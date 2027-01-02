@@ -127,7 +127,7 @@ export function BackendEditorModal({ zh, backend, preset, drivers, onClose, onSa
         <div class="field-stack" style={{ marginTop: '12px' }}>
           <div class="agent-form-grid">
             <label class="field-group">
-              <span class="field-label">{zh ? '名称 name（字母开头，[a-zA-Z0-9_-]，≤48）' : 'Name'}</span>
+              <span class="field-label">{zh ? '后端名称（字母开头，如 deepseek / my_openai）' : 'Backend Name'}</span>
               <input
                 class="field-input mono"
                 value={form.name}
@@ -138,27 +138,14 @@ export function BackendEditorModal({ zh, backend, preset, drivers, onClose, onSa
               />
             </label>
             <label class="field-group">
-              <span class="field-label">driver</span>
-              <select class="field-select" value={form.driver} onChange={(e) => patch({ driver: (e.currentTarget as HTMLSelectElement).value })}>
-                {driverOptions.map((d) => <option key={d} value={d}>{d}</option>)}
-              </select>
-            </label>
-          </div>
-
-          <div class="agent-form-grid">
-            <label class="field-group">
-              <span class="field-label">base_url</span>
+              <span class="field-label">{zh ? 'API 地址 (base_url)' : 'API Base URL'}</span>
               <input class="field-input mono" value={form.baseUrl} data-field="base-url" onInput={(e) => patch({ baseUrl: (e.currentTarget as HTMLInputElement).value })} placeholder="https://api.example.com/v1" />
             </label>
-            <label class="field-group">
-              <span class="field-label">health_check</span>
-              <input class="field-input mono" value={form.healthCheck} onInput={(e) => patch({ healthCheck: (e.currentTarget as HTMLInputElement).value })} placeholder="/v1/models" />
-            </label>
           </div>
 
           <div class="agent-form-grid">
             <label class="field-group">
-              <span class="field-label">{zh ? `API Key（密码框，绝不预填掩码）` : 'API Key'}</span>
+              <span class="field-label">{zh ? 'API Key（本地模型可留空；密码框绝不预填掩码）' : 'API Key (optional for local runtimes)'}</span>
               <input
                 type="password"
                 class="field-input mono"
@@ -169,22 +156,49 @@ export function BackendEditorModal({ zh, backend, preset, drivers, onClose, onSa
                 onInput={(e) => patch({ apiKey: (e.currentTarget as HTMLInputElement).value })}
               />
             </label>
-            <label class="field-group">
-              <span class="field-label">{zh ? 'api_key_env（环境变量名，清空保存即移除 env 绑定）' : 'api_key_env'}</span>
-              <input class="field-input mono" value={form.apiKeyEnv} data-field="api-key-env" onInput={(e) => patch({ apiKeyEnv: (e.currentTarget as HTMLInputElement).value })} placeholder="OPENAI_API_KEY" />
-            </label>
+            <div style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: '6px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
+                <input type="checkbox" checked={form.isLocal} data-field="is-local" onChange={(e) => patch({ isLocal: (e.currentTarget as HTMLInputElement).checked })} />
+                <span>{zh ? '这是本机/内网本地推理服务 (is_local)' : 'Local inference backend (is_local)'}</span>
+              </label>
+            </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '18px', flexWrap: 'wrap', alignItems: 'center', fontSize: '12.5px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <input type="checkbox" checked={form.isLocal} data-field="is-local" onChange={(e) => patch({ isLocal: (e.currentTarget as HTMLInputElement).checked })} />
-              <span>is_local（{zh ? '本地推理后端' : 'local inference backend'}）</span>
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <input type="checkbox" checked={form.clearApiKey} onChange={(e) => patch({ clearApiKey: (e.currentTarget as HTMLInputElement).checked })} />
-              <span>{zh ? 'clear_api_key（保存时清除已存密钥）' : 'clear_api_key'}</span>
-            </label>
-          </div>
+          <details
+            class="advanced-config-disclosure inline-card"
+            data-backend-editor-advanced
+            open={isEdit && (form.apiKeys.length > 0 || form.probeEnabled || Boolean(form.apiKeyEnv))}
+            style={{ padding: '10px 12px', background: 'var(--bg-surface-2)' }}
+          >
+            <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 600 }}>
+              ⚙ {zh ? '高级选项（驱动类型 / 环境变量名 / 多 Key 池 / 自动探活参数）' : 'Advanced Options (Driver / Env Var / Multi-Key Pool / Probe & Compat)'}
+            </summary>
+            <div class="field-stack" style={{ marginTop: '10px', gap: '10px' }}>
+              <div class="agent-form-grid">
+                <label class="field-group">
+                  <span class="field-label">driver</span>
+                  <select class="field-select" value={form.driver} onChange={(e) => patch({ driver: (e.currentTarget as HTMLSelectElement).value })}>
+                    {driverOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+                  </select>
+                </label>
+                <label class="field-group">
+                  <span class="field-label">health_check</span>
+                  <input class="field-input mono" value={form.healthCheck} onInput={(e) => patch({ healthCheck: (e.currentTarget as HTMLInputElement).value })} placeholder="/v1/models" />
+                </label>
+              </div>
+
+              <div class="agent-form-grid">
+                <label class="field-group">
+                  <span class="field-label">{zh ? 'api_key_env（环境变量名，清空保存即移除 env 绑定）' : 'api_key_env'}</span>
+                  <input class="field-input mono" value={form.apiKeyEnv} data-field="api-key-env" onInput={(e) => patch({ apiKeyEnv: (e.currentTarget as HTMLInputElement).value })} placeholder="OPENAI_API_KEY" />
+                </label>
+                <div style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: '6px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px' }}>
+                    <input type="checkbox" checked={form.clearApiKey} onChange={(e) => patch({ clearApiKey: (e.currentTarget as HTMLInputElement).checked })} />
+                    <span>{zh ? 'clear_api_key（保存时清除已存密钥）' : 'clear_api_key'}</span>
+                  </label>
+                </div>
+              </div>
 
           <div class="inline-card" data-key-pool>
             <div class="inline-card-head">
@@ -263,6 +277,8 @@ export function BackendEditorModal({ zh, backend, preset, drivers, onClose, onSa
               </label>
             </div>
           </div>
+            </div>
+          </details>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
             <button type="button" class="pill-btn" disabled={busy !== null} onClick={() => void runDraftTest()}>

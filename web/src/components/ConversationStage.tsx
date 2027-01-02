@@ -34,6 +34,9 @@ import { formatElapsedDuration } from '../lib/chat-workflow-launch';
 import type { WorkingProgressSnapshot } from '../hooks/useWorkingProgress';
 import { canQuickPreviewInDrawer, classifyArtifactPreviewKind } from '../lib/artifact-preview';
 import { getStarterPrompts } from '../lib/starter-prompts';
+import { diagnoseChatError } from '../lib/chat-error-recovery';
+import { OnboardingChecklistCard } from './OnboardingChecklistCard';
+import type { OnboardingStatusSnapshot } from '../lib/api';
 
 function formatAttachmentSize(bytes?: number): string | null {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return null;
@@ -82,6 +85,18 @@ interface ConversationStageProps {
   onCreateAgent?: () => void;
   onCreateGroup?: () => void;
   modelReadiness?: { ready: boolean; reason?: 'no_backend' | 'no_binding' } | null;
+  onboarding?: OnboardingStatusSnapshot | null;
+  uiMode?: 'simple' | 'pro';
+  hasThreads?: boolean;
+  hasToolsOrCustomAgents?: boolean;
+  checklistDismissed?: boolean;
+  checklistCollapsed?: boolean;
+  onToggleChecklistCollapse?: () => void;
+  onDismissChecklist?: () => void;
+  onOpenSetupWizard?: () => void;
+  onStartTour?: () => void;
+  onOpenAttachProject?: () => void;
+  onOpenMcpSetup?: () => void;
   onOpenModelSetup?: () => void;
   topSlot?: ComponentChildren;
   subagentProposals?: SubagentProposalView[];
@@ -134,6 +149,18 @@ export function ConversationStage({
   onCreateAgent,
   onCreateGroup,
   modelReadiness,
+  onboarding = null,
+  uiMode = 'simple',
+  hasThreads = false,
+  hasToolsOrCustomAgents = false,
+  checklistDismissed = false,
+  checklistCollapsed = false,
+  onToggleChecklistCollapse,
+  onDismissChecklist,
+  onOpenSetupWizard,
+  onStartTour,
+  onOpenAttachProject,
+  onOpenMcpSetup,
   onOpenModelSetup,
   topSlot,
   subagentProposals = [],
@@ -197,7 +224,7 @@ export function ConversationStage({
               </button>
             </div>
           )}
-          {modelReadiness && !modelReadiness.ready && (
+          {((onboarding && onboarding.needsSetup) || (modelReadiness && !modelReadiness.ready)) && (
             <div class="inline-card first-run-banner" data-first-run-model-banner role="status">
               <div class="inline-card-head">
                 <span class="inline-card-title">
@@ -206,22 +233,54 @@ export function ConversationStage({
                     ? '开箱 1 步引导：配置默认模型即可启用「通用助手」与「运维管家」'
                     : 'Quick 1-Step Setup: Configure a default model to activate built-in assistants'}
                 </span>
-                {onOpenModelSetup && (
-                  <button type="button" class="pill-btn primary" data-first-run-setup-btn onClick={onOpenModelSetup}>
-                    ⚡ {lang === 'zh' ? '去配置默认模型' : 'Configure Default Model'}
-                  </button>
-                )}
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {onOpenSetupWizard && (
+                    <button type="button" class="pill-btn primary" data-first-run-setup-btn onClick={onOpenSetupWizard}>
+                      ⚡ {lang === 'zh' ? '1 分钟配置向导' : '1-Min Setup Wizard'}
+                    </button>
+                  )}
+                  {onOpenModelSetup && (
+                    <button type="button" class="pill-btn" onClick={onOpenModelSetup}>
+                      {lang === 'zh' ? '模型设置' : 'Model Settings'}
+                    </button>
+                  )}
+                </div>
               </div>
               <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)' }}>
-                {modelReadiness.reason === 'no_backend'
+                {onboarding?.modelStatus === 'profile_placeholder_unreachable'
                   ? (lang === 'zh'
-                    ? '当前尚未配置可用的模型后端或 API 密钥。填入 1 个厂商 Key 或本地模型地址后，无需理解复杂角色与权限即可直接开聊。'
-                    : 'No usable model backend or API key detected yet. Add 1 provider key or local endpoint to start chatting right away.')
-                  : (lang === 'zh'
-                    ? '已检测到模型后端，但尚未选定默认对话模型。在基础设置中一键选择默认模型即可自动完成绑定。'
-                    : 'A backend exists, but no default model slot is bound yet. Pick a default model in Basic Settings to finish setup.')}
+                    ? '当前仅存在未启动的默认本机占位配置（127.0.0.1），发消息前请先用 1 分钟向导贴 1 个云端 API Key 或一键接入已运行的 Ollama / oMLX。'
+                    : 'Only an unreachable default local placeholder is configured. Use the 1-minute wizard to add a cloud API key or connect Ollama / oMLX.')
+                  : (onboarding?.modelStatus === 'no_backend' || modelReadiness?.reason === 'no_backend')
+                    ? (lang === 'zh'
+                      ? '当前尚未配置可用的模型后端或 API 密钥。填入 1 个厂商 Key 或本地模型地址后，无需理解复杂角色与权限即可直接开聊。'
+                      : 'No usable model backend or API key detected yet. Add 1 provider key or local endpoint to start chatting right away.')
+                    : (lang === 'zh'
+                      ? '已检测到模型后端，但尚未选定默认对话模型。在配置向导或基础设置中一键选择默认模型即可自动完成绑定。'
+                      : 'A backend exists, but no default model slot is bound yet. Pick a default model to finish setup.')}
               </div>
             </div>
+          )}
+          {messages.length === 0 && onboarding && !checklistDismissed && onToggleChecklistCollapse && onDismissChecklist && onOpenSetupWizard && onStartTour && onOpenAttachProject && onOpenMcpSetup && (
+            <OnboardingChecklistCard
+              zh={lang === 'zh'}
+              onboarding={onboarding}
+              hasThreads={hasThreads}
+              hasProjects={projects.length > 0}
+              hasToolsOrCustomAgents={hasToolsOrCustomAgents}
+              collapsed={checklistCollapsed}
+              dismissed={checklistDismissed}
+              onToggleCollapse={onToggleChecklistCollapse}
+              onDismiss={onDismissChecklist}
+              onOpenWizard={onOpenSetupWizard}
+              onTryFirstPrompt={() => {
+                const first = starterPrompts[0];
+                if (first) handlePrefillPrompt(first.prompt);
+              }}
+              onOpenAttachProject={onOpenAttachProject}
+              onOpenMcpSetup={onOpenMcpSetup}
+              onStartTour={onStartTour}
+            />
           )}
           {totalInbox > 0 && (
             <div class="inline-card warn">
@@ -258,7 +317,7 @@ export function ConversationStage({
                             ? `当前群内共 ${groupMembers?.length ?? activeTeam?.members?.length ?? 0} 位成员。直接发送议题，系统将按群策略自动调度协作，也可输入 @成员昵称 点名发言。`
                             : `${groupMembers?.length ?? activeTeam?.members?.length ?? 0} members ready. Send a topic or use @name to address specific members.`)}
                       </p>
-                      <div class="starter-prompts" data-starter-prompts>
+                      <div class="starter-prompts" data-starter-prompts data-tour="starter-prompts">
                         <span class="starter-prompts-label">{lang === 'zh' ? '一键填入常用开场（可编辑后再发送）' : 'Quick starter prompts (editable before sending)'}</span>
                         <div class="starter-prompts-row">
                           {starterPrompts.map((sp) => (
@@ -312,7 +371,7 @@ export function ConversationStage({
                           ? '在下方输入需求即可开启新会话；每个话题独立管理上下文，也可在左侧添加自定义 Agent 或组建群聊。'
                           : 'Type below to start a focused conversation under this Agent, or add custom Agents and groups from the left tree.'))}
                   </p>
-                  <div class="starter-prompts" data-starter-prompts>
+                  <div class="starter-prompts" data-starter-prompts data-tour="starter-prompts">
                     <span class="starter-prompts-label">{lang === 'zh' ? '试试这些常用需求（点击填入输入框，不自动发送）' : 'Try a starter prompt (fills input without auto-sending)'}</span>
                     <div class="starter-prompts-row">
                       {starterPrompts.map((sp) => (
@@ -695,16 +754,57 @@ export function ConversationStage({
             </div>
           )}
 
-          {sendError && (
-            <div class="inline-card" style={{ borderColor: 'var(--err)', color: 'var(--err)', fontSize: '13px' }}>
-              {sendError}
-            </div>
-          )}
+          {sendError && (() => {
+            const advice = diagnoseChatError(sendError, lang === 'zh');
+            const triggerAction = (kind?: 'setup_wizard' | 'open_models') => {
+              if (kind === 'setup_wizard') onOpenSetupWizard?.();
+              else if (kind === 'open_models') onOpenModelSetup?.();
+            };
+            return (
+              <div class="inline-card chat-error-recovery-card" data-chat-error-recovery role="alert">
+                <div class="inline-card-head" style={{ gap: '8px', flexWrap: 'wrap' }}>
+                  <strong style={{ color: 'var(--err)', fontSize: '13px' }}>
+                    ⚠ {advice?.title ?? sendError}
+                  </strong>
+                  {(advice?.primaryActionLabel || advice?.secondaryActionLabel) && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {advice.primaryActionLabel && (
+                        <button type="button" class="pill-btn primary" style={{ fontSize: '11.5px' }} onClick={() => triggerAction(advice.primaryActionKind)}>
+                          {advice.primaryActionLabel}
+                        </button>
+                      )}
+                      {advice.secondaryActionLabel && (
+                        <button type="button" class="pill-btn" style={{ fontSize: '11.5px' }} onClick={() => triggerAction(advice.secondaryActionKind)}>
+                          {advice.secondaryActionLabel}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {advice && advice.explanation !== advice.title && (
+                  <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginTop: '4px', lineHeight: 1.5 }}>
+                    {advice.explanation}
+                  </div>
+                )}
+                {advice && advice.category !== 'generic' && (
+                  <details style={{ marginTop: '6px' }}>
+                    <summary style={{ cursor: 'pointer', fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                      {lang === 'zh' ? '查看原始错误详情' : 'Show raw error detail'}
+                    </summary>
+                    <div class="mono" style={{ fontSize: '11.5px', color: 'var(--err)', marginTop: '4px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                      {sendError}
+                    </div>
+                  </details>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
       <OmniComposer
         lang={lang}
+        uiMode={uiMode}
         agents={agents}
         teams={teams}
         workflows={workflows}

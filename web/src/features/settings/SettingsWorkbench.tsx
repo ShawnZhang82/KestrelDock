@@ -31,6 +31,7 @@ interface SettingsWorkbenchProps {
   skills?: SharedSkillSummary[];
   uiMode?: 'simple' | 'pro';
   onEnableProMode?: (targetTab?: SettingsTab) => void;
+  onOpenSetupWizard?: () => void;
   onRefresh: () => void;
   onCreateAgentFromRole?: (roleId: string, exposure: 'assistant' | 'subagent') => void;
   requestedTab?: { tab: SettingsTab; nonce: number; highlightCapability?: string };
@@ -46,6 +47,7 @@ export function SettingsWorkbench({
   skills = [],
   uiMode = 'pro',
   onEnableProMode,
+  onOpenSetupWizard,
   onRefresh,
   onCreateAgentFromRole,
   requestedTab,
@@ -169,6 +171,7 @@ export function SettingsWorkbench({
           lang={lang}
           tier="basic"
           onNotify={(tone, text) => { setNotice({ tone, text }); showToast(tone, text); }}
+          onOpenSetupWizard={onOpenSetupWizard}
           onOpenAdvancedRouting={() => {
             if (uiMode === 'simple' && onEnableProMode) onEnableProMode('routing');
             else changeTab('routing');

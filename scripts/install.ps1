@@ -648,9 +648,9 @@ try {
     }
 
     if (-not $InstallService) {
-      Write-Log "Done! Gateway service was NOT started (port 8790 closed). Run 'kdk status' or '& `"$targetReleaseDir\scripts\windows\install-service.ps1`" -Action install' to enable the background gateway."
+      Write-Log "Done! Gateway service was NOT started (port 8790 closed). Next steps: run 'kdk web --open' (Web Dashboard + setup wizard), 'kdk setup' (terminal wizard), 'kdk install mcp', or 'kdk doctor'. (Optional: '& `"$targetReleaseDir\scripts\windows\install-service.ps1`" -Action install')"
     } else {
-      Write-Log "Done! Run 'kdk status' or 'kdk install mcp' to get started."
+      Write-Log "Done! Next steps: run 'kdk web --open' (Web Dashboard), 'kdk setup' (terminal wizard), or 'kdk doctor' (health check)."
     }
     return
   }
@@ -709,7 +709,7 @@ try {
     Write-Warn "PowerShell ExecutionPolicy is 'Restricted'. If running 'kdk' is blocked, run: Set-ExecutionPolicy -Scope CurrentUser RemoteSigned"
   }
 
-  Write-Log "Done! Run 'kdk status' or 'kdk install mcp' to get started."
+  Write-Log "Done! Next steps: run 'kdk web --open' (Web Dashboard), 'kdk setup' (terminal wizard), or 'kdk doctor' (health check)."
 } finally {
   if (Test-Path $tmpDir) {
     Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue

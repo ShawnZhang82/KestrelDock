@@ -29,6 +29,7 @@ export interface OmniSubmitPayload {
 
 interface OmniComposerProps {
   lang: Lang;
+  uiMode?: 'simple' | 'pro';
   agents: AgentSummary[];
   teams: TeamSummary[];
   workflows: WorkflowCatalogSummary[];
@@ -61,6 +62,7 @@ interface MentionOption {
 
 export function OmniComposer({
   lang,
+  uiMode = 'pro',
   agents,
   teams,
   workflows,
@@ -211,7 +213,7 @@ export function OmniComposer({
 
   return (
     <div class="composer-dock">
-      <div class="composer-box" style={{ position: 'relative' }}>
+      <div class="composer-box" data-tour="composer" style={{ position: 'relative' }}>
         {mentionState && mentionState.options.length > 0 && (
           <div class="mention-menu" role="listbox" aria-label="Quick Mentions">
             {mentionState.options.map((opt) => (
@@ -328,7 +330,7 @@ export function OmniComposer({
               </button>
             )}
 
-            {effectiveMode !== 'workflow' && (
+            {effectiveMode !== 'workflow' && nodes.length > 1 && (
               <select
                 class="compact-select"
                 aria-label={t(lang, 'targetNode')}
@@ -354,40 +356,83 @@ export function OmniComposer({
               ))}
             </select>
 
-            {effectiveMode === 'agent' && (
-              <label
-                style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap' }}
-                title={zh ? '允许本次对话在运行时调用其获准的子 Agent' : 'Allow runtime subagent delegation for this message'}
-              >
-                <input
-                  type="checkbox"
-                  data-allow-delegation="1"
-                  checked={allowRuntimeDelegation}
-                  onChange={(e) => setAllowRuntimeDelegation((e.currentTarget as HTMLInputElement).checked)}
-                />
-                <span>{zh ? '允许委派' : 'Allow delegation'}</span>
-              </label>
+            {effectiveMode === 'agent' && uiMode === 'pro' && (
+              <>
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '12px', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  title={zh ? '允许本次对话在运行时调用其获准的专业子助手' : 'Allow runtime subagent delegation for this message'}
+                >
+                  <input
+                    type="checkbox"
+                    data-allow-delegation="1"
+                    checked={allowRuntimeDelegation}
+                    onChange={(e) => setAllowRuntimeDelegation((e.currentTarget as HTMLInputElement).checked)}
+                  />
+                  <span>{zh ? '允许委派' : 'Allow delegation'}</span>
+                </label>
+
+                <select
+                  class="compact-select"
+                  data-reasoning-mode-select
+                  aria-label={zh ? '思考深度' : 'Reasoning depth'}
+                  title={zh ? '本次消息的思考深度（主要作用于本地推理模型；选择会记住）' : 'Reasoning depth for this message (mainly local reasoning models; remembered)'}
+                  value={reasoningSetting}
+                  onChange={(e) => {
+                    const v = normalizeReasoningModeSetting((e.currentTarget as HTMLSelectElement).value);
+                    setReasoningSetting(v);
+                    try { localStorage.setItem('kdk_composer_reasoning_mode', v); } catch { /* ignore storage errors */ }
+                  }}
+                >
+                  <option value="">{zh ? '思考：默认' : 'Thinking: Default'}</option>
+                  <option value="off">{zh ? '思考：关闭' : 'Thinking: Off'}</option>
+                  <option value="low">{zh ? '思考：轻量' : 'Thinking: Low'}</option>
+                  <option value="medium">{zh ? '思考：均衡' : 'Thinking: Medium'}</option>
+                  <option value="high">{zh ? '思考：深度' : 'Thinking: High'}</option>
+                </select>
+              </>
             )}
 
-            {effectiveMode === 'agent' && (
-              <select
-                class="compact-select"
-                data-reasoning-mode-select
-                aria-label={zh ? '思考深度' : 'Reasoning depth'}
-                title={zh ? '本次消息的思考深度（主要作用于本地推理模型；选择会记住）' : 'Reasoning depth for this message (mainly local reasoning models; remembered)'}
-                value={reasoningSetting}
-                onChange={(e) => {
-                  const v = normalizeReasoningModeSetting((e.currentTarget as HTMLSelectElement).value);
-                  setReasoningSetting(v);
-                  try { localStorage.setItem('kdk_composer_reasoning_mode', v); } catch { /* ignore storage errors */ }
-                }}
-              >
-                <option value="">{zh ? '思考：默认' : 'Thinking: Default'}</option>
-                <option value="off">{zh ? '思考：关闭' : 'Thinking: Off'}</option>
-                <option value="low">{zh ? '思考：轻量' : 'Thinking: Low'}</option>
-                <option value="medium">{zh ? '思考：均衡' : 'Thinking: Medium'}</option>
-                <option value="high">{zh ? '思考：深度' : 'Thinking: High'}</option>
-              </select>
+            {effectiveMode === 'agent' && uiMode === 'simple' && (
+              <details class="composer-more-options" data-composer-simple-options>
+                <summary class="pill-btn" style={{ fontSize: '12px', padding: '4px 9px', listStyle: 'none', cursor: 'pointer' }}>
+                  ⚙ {zh ? '选项' : 'Options'}
+                  {(allowRuntimeDelegation || reasoningSetting) ? ' •' : ''}
+                </summary>
+                <div class="composer-more-popover">
+                  <label
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' }}
+                    title={zh ? '允许助手在复杂任务中自动调用专业子助手协助' : 'Allow assistant to call specialist subagents when needed'}
+                  >
+                    <input
+                      type="checkbox"
+                      data-allow-delegation="1"
+                      checked={allowRuntimeDelegation}
+                      onChange={(e) => setAllowRuntimeDelegation((e.currentTarget as HTMLInputElement).checked)}
+                    />
+                    <span>{zh ? '允许调用专业子助手' : 'Allow specialist subagents'}</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '12px' }}>
+                    <span>{zh ? '思考深度' : 'Thinking'}</span>
+                    <select
+                      class="compact-select"
+                      data-reasoning-mode-select
+                      aria-label={zh ? '思考深度' : 'Reasoning depth'}
+                      value={reasoningSetting}
+                      onChange={(e) => {
+                        const v = normalizeReasoningModeSetting((e.currentTarget as HTMLSelectElement).value);
+                        setReasoningSetting(v);
+                        try { localStorage.setItem('kdk_composer_reasoning_mode', v); } catch { /* ignore storage errors */ }
+                      }}
+                    >
+                      <option value="">{zh ? '默认' : 'Default'}</option>
+                      <option value="off">{zh ? '关闭' : 'Off'}</option>
+                      <option value="low">{zh ? '轻量' : 'Low'}</option>
+                      <option value="medium">{zh ? '均衡' : 'Medium'}</option>
+                      <option value="high">{zh ? '深度' : 'High'}</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
             )}
           </div>
 

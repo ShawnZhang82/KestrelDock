@@ -3342,3 +3342,279 @@ select.field-input {
 .starter-prompt-title {
   color: var(--text-primary);
 }
+
+/* P60: Setup Wizard, Onboarding Checklist, Help Menu, Guided Tour & Simple Composer Options */
+.setup-wizard-card {
+  max-width: 720px;
+  width: 94vw;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.setup-step-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.setup-progress-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.setup-progress-seg {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  transition: background-color 180ms ease;
+}
+
+.setup-progress-seg.active {
+  background: var(--accent);
+}
+
+.setup-scenario-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 10px;
+}
+
+.setup-scenario-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.setup-scenario-card:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-surface));
+}
+
+.setup-scenario-card.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-surface));
+}
+
+.setup-scenario-card strong {
+  font-size: 13px;
+}
+
+.setup-scenario-card span:last-child {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.setup-scenario-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.setup-provider-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.setup-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.onboarding-checklist-card {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.onboarding-mini-bar {
+  width: 72px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.onboarding-mini-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 200ms ease;
+}
+
+.onboarding-checklist-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.onboarding-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.onboarding-check-row.done {
+  opacity: 0.72;
+}
+
+.onboarding-check-mark {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+  border: 1px solid var(--border-default);
+  color: var(--text-muted);
+}
+
+.onboarding-check-row.done .onboarding-check-mark {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.5);
+  color: #16a34a;
+}
+
+.onboarding-check-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.onboarding-check-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.onboarding-check-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.help-guide-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 260px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.18);
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.help-guide-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.help-guide-item:hover {
+  background: var(--bg-hover);
+}
+
+.help-guide-item small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.guided-tour-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.guided-tour-spotlight {
+  position: fixed;
+  border-radius: 10px;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.48);
+  pointer-events: none;
+  transition: top 180ms ease, left 180ms ease, width 180ms ease, height 180ms ease;
+}
+
+.guided-tour-card {
+  position: fixed;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.25);
+  z-index: 225;
+}
+
+.composer-more-options {
+  position: relative;
+}
+
+.composer-more-options > summary::-webkit-details-marker {
+  display: none;
+}
+
+.composer-more-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  min-width: 220px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-surface);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 90;
+}
+
+.chat-error-recovery-card {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.06);
+  padding: 10px 12px;
+}

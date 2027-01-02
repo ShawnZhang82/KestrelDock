@@ -1,4 +1,5 @@
 import { KESTRELDOCK_VERSION } from '../../core/version.js';
+import { detectOnboardingState, runOnboardingQuickSetup, type QuickSetupInput } from '../../core/onboarding-service.js';
 import { handleSystemUpgradeEndpoint, isUpgradeHttpPath } from '../../core/release-upgrade-http.js';
 import { readJsonBody, sendJson, type WebRouteContext } from '../http.js';
 
@@ -8,6 +9,34 @@ export async function handleSystemFleetRoutes(ctx: WebRouteContext): Promise<boo
   if (method === 'GET' && pathname === '/api/status') {
     const status = await dispatcher.getStatus();
     sendJson(res, 200, { version: KESTRELDOCK_VERSION, ...status });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/onboarding/status') {
+    const scanLocal = url.searchParams.get('scan_local') !== '0';
+    const probeConfigured = url.searchParams.get('probe') !== '0';
+    const onboarding = await detectOnboardingState(dispatcher, {
+      scanLocalRuntimes: scanLocal,
+      probeConfiguredBackends: probeConfigured,
+    });
+    sendJson(res, 200, onboarding);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/onboarding/quick-setup') {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendJson(res, 400, {
+        ok: false,
+        errorCategory: 'invalid_input',
+        error: 'Invalid or oversized JSON request body',
+      });
+      return true;
+    }
+    const result = await runOnboardingQuickSetup(dispatcher, body as QuickSetupInput);
+    sendJson(res, result.ok ? 200 : 400, result);
     return true;
   }
 

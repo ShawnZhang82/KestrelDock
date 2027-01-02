@@ -37,6 +37,8 @@ interface WorkflowsWorkbenchProps {
   onPreviewArtifact: (art: ArtifactPreviewTarget) => void;
   onOpenRunDetail?: (runId: string) => void;
   onRefresh: () => void;
+  uiMode?: 'simple' | 'pro';
+  onEnableProMode?: () => void;
   initialSubTab?: WorkflowSubTab | null;
   onSubTabChange?: (tab: WorkflowSubTab) => void;
 }
@@ -80,6 +82,8 @@ export function WorkflowsWorkbench({
   agents = [],
   onOpenRunDetail,
   onRefresh,
+  uiMode = 'pro',
+  onEnableProMode,
   initialSubTab,
   onSubTabChange,
 }: WorkflowsWorkbenchProps) {
@@ -551,12 +555,25 @@ export function WorkflowsWorkbench({
 
   const systemSectionOpen = systemListOpen || Boolean(query.trim());
 
+  useEffect(() => {
+    if (uiMode === 'simple' && (subTab === 'templates' || subTab === 'fleet')) {
+      changeSubTab('catalog');
+    }
+  }, [uiMode]);
+
   return (
     <WorkbenchScaffold
       header={(
         <WorkbenchHeader
           title={zh ? '工作流' : 'Workflows'}
-          subtitle={zh ? '编排与发布版本化工作流，处理运行审批、导入导出与跨节点工具同步' : 'Author and publish versioned workflows, review runs, bundles, and fleet tool sync'}
+          subtitle={uiMode === 'simple'
+            ? (zh ? '把常用多步任务固化为工作流，随时发起运行与审批' : 'Run and manage repeatable multi-step workflows and approvals')
+            : (zh ? '编排与发布版本化工作流，处理运行审批、导入导出与跨节点工具同步' : 'Author and publish versioned workflows, review runs, bundles, and fleet tool sync')}
+          actions={uiMode === 'simple' && onEnableProMode ? (
+            <button type="button" class="pill-btn" data-workflows-unlock-pro onClick={onEnableProMode}>
+              ⚡ {zh ? '专业模式（模板打包 / 集群工具同步）' : 'Pro Mode (Bundles / Fleet Tools)'}
+            </button>
+          ) : undefined}
         />
       )}
       tabs={(
@@ -564,7 +581,10 @@ export function WorkflowsWorkbench({
           active={subTab}
           onChange={changeSubTab}
           label={zh ? '工作流功能分类' : 'Workflow sections'}
-          tabs={[
+          tabs={uiMode === 'simple' ? [
+            { id: 'catalog', label: zh ? '目录与编排' : 'Catalog & Studio' },
+            { id: 'runs', label: zh ? '运行与审批' : 'Runs & Approvals', count: runs.length },
+          ] : [
             { id: 'catalog', label: zh ? '目录与编排' : 'Catalog & Studio' },
             { id: 'runs', label: zh ? '运行与审批' : 'Runs & Approvals', count: runs.length },
             { id: 'templates', label: zh ? '模板与导入导出' : 'Templates & Bundles' },

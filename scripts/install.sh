@@ -1043,7 +1043,12 @@ fi
 restart_services_if_requested
 
 if [[ "$LEGACY_GLOBAL" -eq 0 && "$INSTALL_SERVICE" -eq 0 ]]; then
-  log "Done! Gateway service was NOT started (port 8790 closed). Run 'kdk status', 'kdk install mcp', or 'bash ${INSTALL_ROOT}/releases/${TAG}/scripts/linux/install-service.sh install' to enable the background gateway."
+  log "Done! Gateway service was NOT started (port 8790 closed). Next steps:"
+  log "  1) kdk web --open    # Launch Web Dashboard (includes 1-min model setup wizard)"
+  log "  2) kdk setup         # Or run the 60-second terminal setup wizard"
+  log "  3) kdk install mcp   # Connect Claude / Cursor / Antigravity / Gemini CLI"
+  log "  4) kdk doctor        # Verify environment & model health"
+  log "  (Optional: run 'bash ${INSTALL_ROOT}/releases/${TAG}/scripts/linux/install-service.sh install' to enable the background gateway.)"
 else
-  log "Done! Run 'kdk status' or 'kdk install mcp' to get started."
+  log "Done! Next steps: run 'kdk web --open' (Web Dashboard), 'kdk setup' (terminal wizard), or 'kdk doctor' (health check)."
 fi

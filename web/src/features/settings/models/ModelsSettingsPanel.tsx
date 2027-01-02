@@ -34,6 +34,7 @@ interface ModelsSettingsPanelProps {
   highlightCapability?: string;
   onNotify?: (tone: 'ok' | 'err' | 'accent', text: string) => void;
   onOpenAdvancedRouting?: () => void;
+  onOpenSetupWizard?: () => void;
   onBackendsChanged?: () => void;
 }
 
@@ -120,6 +121,7 @@ export function ModelsSettingsPanel({
   highlightCapability,
   onNotify,
   onOpenAdvancedRouting,
+  onOpenSetupWizard,
   onBackendsChanged,
 }: ModelsSettingsPanelProps) {
   const zh = lang === 'zh';
@@ -458,55 +460,27 @@ export function ModelsSettingsPanel({
 
       {showBasic && (
         <WorkbenchSection
-          title={zh ? '🎚️ 全局推理预算档位（Reasoning Budget）' : '🎚️ Global Reasoning Budget'}
-          subtitle={zh
-            ? '按阶梯统一调节未手动固定（unpinned）的默认能力推理深度；已单独配置的能力槽位保持原样不被覆盖。'
-            : 'Scales unpinned baseline capability reasoning effort in one click while preserving explicit per-capability pins.'}
-        >
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }} data-reasoning-budget-selector>
-            {([
-              { id: 'small' as const, zhLabel: '精简 · Small (-2 档)', enLabel: 'Small (-2 steps)', hint: zh ? '低配 VPS / 省配额优先' : 'Quota-saving / low-spec' },
-              { id: 'medium' as const, zhLabel: '均衡 · Medium (-1 档)', enLabel: 'Medium (-1 step)', hint: zh ? '速度与推理深度均衡' : 'Balanced latency & depth' },
-              { id: 'large' as const, zhLabel: '深度 · Large (默认基线)', enLabel: 'Large (Default baseline)', hint: zh ? '保持最高默认推理深度' : 'Full baseline reasoning' },
-            ]).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                data-reasoning-budget={opt.id}
-                aria-pressed={reasoningBudget === opt.id}
-                class={`pill-btn ${reasoningBudget === opt.id ? 'primary' : ''}`}
-                disabled={busyKey === `budget:${opt.id}`}
-                title={opt.hint}
-                onClick={() => void handleSetReasoningBudget(opt.id)}
-              >
-                {zh ? opt.zhLabel : opt.enLabel}
-              </button>
-            ))}
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-              {zh
-                ? `当前生效：${reasoningBudget}`
-                : `Active: ${reasoningBudget}`}
-            </span>
-          </div>
-        </WorkbenchSection>
-      )}
-
-      {showBasic && (
-        <WorkbenchSection
           title={zh ? '⚡ 快速配置默认模型（开箱推荐）' : '⚡ Quick Default Model Setup'}
           subtitle={zh
             ? '选定 1 个模型后端与默认模型后，系统会自动绑定尚未配置的核心日常槽位，通用助手与运维管家立即可用。'
             : 'Pick 1 default backend & model to auto-bind core slots so built-in assistants work right away.'}
           actions={(
-            <button
-              type="button"
-              class="pill-btn primary"
-              data-apply-quick-default-model
-              disabled={busyKey === 'quick-default' || !quickBackend || !quickModelId.trim()}
-              onClick={() => void handleApplyQuickDefaultModel()}
-            >
-              {busyKey === 'quick-default' ? (zh ? '应用中…' : 'Applying…') : (zh ? '一键设为默认模型' : 'Set as Default Model')}
-            </button>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              {onOpenSetupWizard && (
+                <button type="button" class="pill-btn" data-models-open-wizard onClick={onOpenSetupWizard}>
+                  🧭 {zh ? '打开 1 分钟配置向导' : 'Open Setup Wizard'}
+                </button>
+              )}
+              <button
+                type="button"
+                class="pill-btn primary"
+                data-apply-quick-default-model
+                disabled={busyKey === 'quick-default' || !quickBackend || !quickModelId.trim()}
+                onClick={() => void handleApplyQuickDefaultModel()}
+              >
+                {busyKey === 'quick-default' ? (zh ? '应用中…' : 'Applying…') : (zh ? '一键设为默认模型' : 'Set as Default Model')}
+              </button>
+            </div>
           )}
         >
           <div class="field-stack" data-quick-model-setup style={{ gap: '10px' }}>
@@ -594,10 +568,10 @@ export function ModelsSettingsPanel({
           </>
         )}
       >
-        <details class="wb-compact-details inline-card" style={{ padding: '8px 12px', background: 'var(--bg-surface-2)' }}>
-          <summary style={{ cursor: 'pointer', fontSize: '12.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>
-            {zh ? '从预设快速添加（NVIDIA NIM / OpenAI / DeepSeek / Gemini / 本地 等）' : 'Quick add from preset (NVIDIA NIM, OpenAI, DeepSeek, Gemini, local…)'}
-          </summary>
+        <div class="inline-card" style={{ padding: '10px 12px', background: 'var(--bg-surface-2)' }}>
+          <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+            {zh ? '常用厂商一键添加（点击即填好接口地址，只需填 API Key）：' : 'Quick add from preset (URL prefilled — just add your API key):'}
+          </div>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }} data-backend-presets>
             {BACKEND_PRESETS.map((p) => (
               <button key={p.name} type="button" class="pill-btn" data-backend-preset={p.name} onClick={() => setEditing({ backend: null, preset: p })}>
@@ -605,7 +579,7 @@ export function ModelsSettingsPanel({
               </button>
             ))}
           </div>
-        </details>
+        </div>
 
         {backends.length === 0 ? (
           <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', padding: '8px 0' }}>
@@ -690,6 +664,44 @@ export function ModelsSettingsPanel({
           </div>
         )}
       </WorkbenchSection>
+      )}
+
+      {showBasic && (
+        <details class="wb-compact-details inline-card" data-reasoning-budget-disclosure style={{ padding: '10px 14px' }}>
+          <summary style={{ cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>
+            🎚️ {zh ? `高级调优：全局推理预算档位（当前：${reasoningBudget}）` : `Tuning: Global Reasoning Budget (active: ${reasoningBudget})`}
+          </summary>
+          <div style={{ marginTop: '10px' }}>
+            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
+              {zh
+                ? '按阶梯统一调节未手动固定的默认推理深度（低配 VPS 或省配额可选精简）；日常使用保持默认即可。'
+                : 'Scales unpinned baseline capability reasoning effort in one click while preserving explicit per-capability pins.'}
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }} data-reasoning-budget-selector>
+              {([
+                { id: 'small' as const, zhLabel: '精简 · Small (-2 档)', enLabel: 'Small (-2 steps)', hint: zh ? '低配 VPS / 省配额优先' : 'Quota-saving / low-spec' },
+                { id: 'medium' as const, zhLabel: '均衡 · Medium (-1 档)', enLabel: 'Medium (-1 step)', hint: zh ? '速度与推理深度均衡' : 'Balanced latency & depth' },
+                { id: 'large' as const, zhLabel: '深度 · Large (默认基线)', enLabel: 'Large (Default baseline)', hint: zh ? '保持最高默认推理深度' : 'Full baseline reasoning' },
+              ]).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-reasoning-budget={opt.id}
+                  aria-pressed={reasoningBudget === opt.id}
+                  class={`pill-btn ${reasoningBudget === opt.id ? 'primary' : ''}`}
+                  disabled={busyKey === `budget:${opt.id}`}
+                  title={opt.hint}
+                  onClick={() => void handleSetReasoningBudget(opt.id)}
+                >
+                  {zh ? opt.zhLabel : opt.enLabel}
+                </button>
+              ))}
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                {zh ? `当前生效：${reasoningBudget}` : `Active: ${reasoningBudget}`}
+              </span>
+            </div>
+          </div>
+        </details>
       )}
 
       {showAdvanced && (

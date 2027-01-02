@@ -46,6 +46,7 @@ import type {
   WorkerPromptMode,
 } from '../core/types.js';
 import { KestrelDockWebServer } from '../web/server.js';
+import { formatDoctorReport, openBrowserUrl, runDoctorCheck, runInteractiveSetup } from './onboarding-commands.js';
 import { loadOpsAutonomyConfig } from '../core/ops-autonomy-config.js';
 import { loadOpsHubConfig } from '../core/ops-hub-config.js';
 import { OPS_ACTION_KINDS } from '../core/ops-types.js';
@@ -97,13 +98,42 @@ function boolFlag(flags: Record<string, string | boolean>, key: string): boolean
   return flags[key] === true || flags[key] === 'true';
 }
 
-function printHelp(): void {
+function printHelp(showAll = false): void {
   console.log(`KestrelDock CLI (kdk / kestreldock) — Cloud-Steered, Local-Docked Multi-Agent Control Plane
 
 Usage:
   kdk <command> [options]          (alias: kestreldock)
 
-Commands:
+Quick Start (Most Common Commands):
+  setup                       60-second interactive wizard to connect your first cloud or local model
+  web [--open] [--port <n>]   Launch Web Dashboard Control Plane at http://127.0.0.1:8787 (--open opens browser)
+  doctor [--json]             Check runtime, model reachability, tools, ports & MCP clients with fix hints
+  install mcp [--dry-run]     One-command setup for local stdio MCP clients (antigravity/claude/gemini/cursor/kimi)
+  status                      Inspect local profile, backend health, memory pressure, and task counts
+  serve [--port <n>]          Start remote Streamable HTTP MCP gateway (/mcp & /mcp/ro + OAuth 2.1 + federation)`);
+
+  if (!showAll) {
+    console.log(`
+More Commands (run \`kdk --help --all\` for the complete 30+ command reference):
+  mcp                         Start stdio MCP server
+  pair | token | client       Manage OAuth 2.1 pairing codes, master tokens & remote clients
+  project | tasks | dispatch  Manage local projects and submit/monitor CLI tasks
+  roles | role | skill | group  Inspect and customize domain roles & shared skills
+  worker | mcp-server         Configure external CLI/ACP workers and global MCP server pool
+  workflow | node | fleet | ops  Manage DAG workflows, multi-node federation & fleet operations
+  retention | backup | hygiene   Storage lifecycle, backups & sandbox cleanup
+
+Global options:
+  --profile <name>            Override hardware/backend profile (default from system.base.yaml)
+  --home <dir>                Override KestrelDock repository root
+  --json                      Output machine-readable JSON
+  --all                       Show complete CLI command reference
+`);
+    return;
+  }
+
+  console.log(`
+All Commands:
   mcp                         Start the stdio MCP server (for Antigravity / Gemini CLI / Kimi CLI)
   serve                       Start native cross-network Streamable HTTP MCP gateway (/mcp & /mcp/ro + OAuth 2.1 + federation)
     --port <num>              Port to listen on (default: 8790)
@@ -1589,7 +1619,7 @@ function cmdAntigravityConfig(dispatcher: KestrelDockDispatcher): void {
 async function main(): Promise<void> {
   const parsed = parseArgs(process.argv.slice(2));
   if (parsed.command === 'help' || parsed.command === '--help' || parsed.command === '-h') {
-    printHelp();
+    printHelp(boolFlag(parsed.flags, 'all'));
     return;
   }
   if (
@@ -1731,11 +1761,15 @@ async function main(): Promise<void> {
       : 8787;
     const host = strFlag(parsed.flags, 'host') ?? '127.0.0.1';
     const allowRemote = boolFlag(parsed.flags, 'allow-remote');
+    const shouldOpen = boolFlag(parsed.flags, 'open');
     const web = new KestrelDockWebServer(dispatcher, { host, port, allowRemote });
     const info = await web.start();
     console.log(
       `KestrelDock Web dashboard listening at ${info.url} (profile=${dispatcher.config.profileName})`,
     );
+    if (shouldOpen) {
+      openBrowserUrl(info.url);
+    }
     await new Promise<void>((resolve) => {
       const stop = async () => {
         await web.close();
@@ -1750,6 +1784,18 @@ async function main(): Promise<void> {
 
   try {
     switch (parsed.command) {
+      case 'setup':
+        await runInteractiveSetup(dispatcher);
+        break;
+      case 'doctor': {
+        const report = await runDoctorCheck(dispatcher);
+        if (asJson) {
+          console.log(JSON.stringify(report, null, 2));
+        } else {
+          console.log(formatDoctorReport(report));
+        }
+        break;
+      }
       case 'status':
         await cmdStatus(dispatcher, asJson);
         break;
@@ -2917,7 +2963,7 @@ async function main(): Promise<void> {
         break;
       default:
         console.error(`Unknown command: ${parsed.command}\n`);
-        printHelp();
+        printHelp(true);
         process.exitCode = 1;
     }
   } finally {
