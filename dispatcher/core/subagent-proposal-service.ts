@@ -370,6 +370,7 @@ export class SubagentProposalService {
           {
             role: target.role,
             ...(pinnedAgentId ? { agent_id: pinnedAgentId } : {}),
+            ...(target.workerRef ? { constraints: { worker: target.workerRef } } : {}),
             task: target.task,
             ...(Object.keys(inputs).length > 0 ? { inputs } : {}),
             wait_seconds: 0,

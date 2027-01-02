@@ -16,11 +16,24 @@ import { PaginatedItems } from '../../../components/PaginationBar';
 interface WorkersSettingsPanelProps {
   lang: Lang;
   onNotify?: (tone: 'ok' | 'err' | 'accent', text: string) => void;
+  initialWorkers?: WorkerSummary[];
+  onCreateAssistant?: (workerId: string) => Promise<{
+    ok: boolean;
+    agentId?: string;
+    messageZh?: string;
+    messageEn?: string;
+    error?: string;
+  }>;
 }
 
-export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelProps) {
+export function WorkersSettingsPanel({
+  lang,
+  onNotify,
+  initialWorkers,
+  onCreateAssistant,
+}: WorkersSettingsPanelProps) {
   const zh = lang === 'zh';
-  const [workers, setWorkers] = useState<WorkerSummary[]>([]);
+  const [workers, setWorkers] = useState<WorkerSummary[]>(initialWorkers ?? []);
   const [presets, setPresets] = useState<WorkerPresetSummary[]>([]);
   const [configPath, setConfigPath] = useState('');
   const [backends, setBackends] = useState<BackendSummary[]>([]);
@@ -48,7 +61,7 @@ export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelPro
   }
 
   useEffect(() => {
-    void loadAll();
+    if (!initialWorkers) void loadAll();
   }, []);
 
   async function handleToggleEnabled(w: WorkerSummary) {
@@ -85,6 +98,27 @@ export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelPro
       await loadAll();
     } catch (err) {
       setTestResults((prev) => ({ ...prev, [w.id]: { ok: false, text: err instanceof Error ? err.message : String(err) } }));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleCreateAssistant(w: WorkerSummary) {
+    setBusyKey(`asst:${w.id}`);
+    try {
+      const fn = onCreateAssistant ?? ((id: string) => api.createWorkerAssistant(id));
+      const res = await fn(w.id);
+      if (res.ok) {
+        notify(
+          'ok',
+          (zh ? res.messageZh : res.messageEn)
+            || (zh ? `已为 ${w.id} 创建日常助手 ${res.agentId ?? ''}` : `Created assistant ${res.agentId ?? ''} for ${w.id}`),
+        );
+      } else {
+        notify('err', res.error || (zh ? '创建日常助手失败' : 'Failed to create assistant'));
+      }
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : String(err));
     } finally {
       setBusyKey(null);
     }
@@ -136,7 +170,16 @@ export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelPro
         {configPath && <div class="mono" style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px' }}>配置文件: {configPath}</div>}
       </div>
 
-      {notice && <div class={`status-chip ${notice.tone}`}>{notice.text}</div>}
+      {notice && (
+        <div
+          class={`status-chip ${notice.tone}`}
+          role={notice.tone === 'err' ? 'alert' : 'status'}
+          aria-live={notice.tone === 'err' ? 'assertive' : 'polite'}
+          data-workers-notice
+        >
+          {notice.text}
+        </div>
+      )}
 
       <div class="grid-cards">
         {workers.length === 0 && (
@@ -169,6 +212,9 @@ export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelPro
                 <span class="status-chip">{w.protocol || 'cli'}</span>{' '}
                 <span class="status-chip accent">{w.inference_mode || 'default'}</span>{' '}
                 {w.network_policy && <span class="status-chip">{w.network_policy}</span>}
+                {Array.isArray(w.capabilities) && w.capabilities.length > 0 && (
+                  <> {' '}<span class="status-chip">{w.capabilities.join(' · ')}</span></>
+                )}
               </div>
               <div class="mono" style={{ fontSize: '11.5px', overflowWrap: 'anywhere' }}>{w.command} {(w.args ?? []).join(' ')}</div>
               {(w.backend || w.model_id) && (
@@ -193,6 +239,15 @@ export function WorkersSettingsPanel({ lang, onNotify }: WorkersSettingsPanelPro
                 </button>
                 <button type="button" class="pill-btn" onClick={() => setEditing({ worker: w, preset: null })}>{zh ? '编辑' : 'Edit'}</button>
                 <button type="button" class="pill-btn" onClick={() => setBindingTarget({ worker: w, nonce: Date.now() })}>{zh ? '绑定/解绑' : 'Bind'}</button>
+                <button
+                  type="button"
+                  class="pill-btn"
+                  data-create-worker-assistant={w.id}
+                  disabled={w.enabled === false || busyKey === `asst:${w.id}`}
+                  onClick={() => void handleCreateAssistant(w)}
+                >
+                  {busyKey === `asst:${w.id}` ? '… ' : '🤖 '}{zh ? '建为日常助手' : 'Create Assistant'}
+                </button>
                 <button type="button" class="pill-btn" style={{ color: 'var(--err)' }} disabled={busyKey === `del:${w.id}`} onClick={() => void handleDelete(w)}>{zh ? '删除' : 'Delete'}</button>
               </div>
             </div>

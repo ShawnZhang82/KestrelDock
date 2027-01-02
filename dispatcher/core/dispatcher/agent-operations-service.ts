@@ -38,12 +38,13 @@ import type {
   TaskStatus,
 } from '../types.js';
 import {
+  expandRoleAllowedWorkers,
   getRoleAllowedWorkers,
   parseWorkerRef,
   type SaveWorkerInput,
   type WorkerRegistry,
 } from '../worker-registry.js';
-import { GENERAL_ASSISTANT_DEFAULT_SOUL, buildAgentEffectivePreview, getEffectiveDelegationConfig } from '../agent-effective-config.js';
+import { buildAgentEffectivePreview, getEffectiveDelegationConfig, getSystemAssistantDefaultSoul } from '../agent-effective-config.js';
 
 export interface AgentCatalogEntryView {
   id: string;
@@ -630,7 +631,7 @@ export class AgentOperationsService {
           sandbox_profile: role?.sandbox_profile,
         }),
         effective_data_policy: d.data_policy ?? role?.data_policy,
-        effective_soul: d.soul ?? (d.id === 'general-assistant' ? GENERAL_ASSISTANT_DEFAULT_SOUL : (role?.soulContent ?? '')),
+        effective_soul: d.soul ?? (getSystemAssistantDefaultSoul(d.id) ?? role?.soulContent ?? ''),
         ...(effective ? { effective } : {}),
         source: full.source,
         has_local_override: full.has_local_override,
@@ -805,7 +806,10 @@ export class AgentOperationsService {
       }
     })();
     const workerById = new Map(registeredWorkers.map((entry) => [entry.id, entry]));
-    const allowedWorkerRefs = getRoleAllowedWorkers(role);
+    const allowedWorkerRefs = expandRoleAllowedWorkers(
+      role,
+      registeredWorkers.map((entry) => entry.id),
+    );
     const eligibleWorkers: NonNullable<AgentCapabilityProfile['verified']['worker']['eligible_workers']> = allowedWorkerRefs.map((ref) => {
       const parsed = parseWorkerRef(ref);
       if (parsed.kind === 'builtin') {

@@ -521,6 +521,8 @@ export interface ExternalWorkerInferenceProfile {
   requires_backend: boolean;
 }
 
+export type ExternalWorkerCapability = 'code_edit' | 'file_write' | 'shell' | 'acp' | 'general';
+
 export interface ExternalWorkerConfig {
   id: string;
   title: string;
@@ -532,6 +534,8 @@ export interface ExternalWorkerConfig {
   protocol?: ExternalWorkerProtocol;
   prompt_mode: WorkerPromptMode;
   output_mode: WorkerOutputMode;
+  /** P62.2: Declarative capability tags used by dynamic file-write channels & capability-based routing. */
+  capabilities?: ExternalWorkerCapability[];
   env?: Record<string, string>;
   auth_check?: ExternalWorkerAuthCheckConfig;
   inference_mode?: ExternalWorkerInferenceMode;

@@ -28,10 +28,14 @@ describe('P32 standardized, reusable role skills', () => {
         catalog.map((s) => s.id),
         [
           'coding/code-review',
+          'coding/root-cause-debug',
+          'data/csv-log-audit',
           'office/google-workspace',
           'office/presentation-design',
           'office/spreadsheet-modeling',
           'office/word-docs',
+          'research/web-fact-check',
+          'writing/structured-brief',
         ],
       );
       for (const skill of catalog) {

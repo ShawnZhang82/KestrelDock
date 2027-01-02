@@ -85,7 +85,17 @@ export function PersonaConfigSection({
   const workspaceWriteAllowed = effectiveWriteAccess === 'workspace_direct' || effectiveWriteAccess === 'isolated_worktree';
   const artifactWriteAllowed = workspaceWriteAllowed || effectiveWriteAccess === 'artifacts_only';
 
-  const previewName = v.nickname.trim() || (v.id === 'general-assistant' ? '通用助手' : v.description.trim() || v.id || '未命名 Agent');
+  const previewName = v.nickname.trim() || (
+    v.id === 'general-assistant'
+      ? '通用助手'
+      : v.id === 'coding-assistant'
+        ? '编程助手'
+        : v.id === 'office-assistant'
+          ? '文档与数据助手'
+          : v.id === 'ops-assistant'
+            ? '运维管家'
+            : v.description.trim() || v.id || '未命名 Agent'
+  );
   const filteredSkills = skills.filter((s) => {
     const q = skillQuery.trim().toLowerCase();
     if (!q) return true;

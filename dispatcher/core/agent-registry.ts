@@ -8,8 +8,10 @@ import type { RoleMcpToolBinding } from './types.js';
 import { AGENT_WORKSPACE_EXTRA_TOOLS, isSystemOverlayAgentId, resolveEffectiveAgentRuntime } from './agent-effective-config.js';
 import { PERMISSION_PROFILE_IDS, type PermissionProfileId } from './permission-profile.js';
 import {
+  BUILTIN_SYSTEM_ASSISTANT_IDS,
   computeAgentDisplayName,
   hasRuntimeOverlayFields,
+  isBuiltinSystemAssistantId,
   validateAvatarValue,
   validateNickname,
 } from './agent-display.js';
@@ -102,7 +104,7 @@ const AGENT_ALLOWED_WORKFLOW_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 /** Chat-facing system assistants that can never be hidden or deleted (only reset via overlay removal). */
 function isProtectedSystemAssistantId(id: string): boolean {
-  return id === 'general-assistant' || id === 'ops-assistant';
+  return isBuiltinSystemAssistantId(id);
 }
 
 const AgentExtraToolSchema = z.enum(AGENT_WORKSPACE_EXTRA_TOOLS);
@@ -661,6 +663,56 @@ export class AgentRegistry {
         }),
       };
     }
+    if (id === 'coding-assistant') {
+      const role = this.roleRegistry.get('coding/scout');
+      if (!role || role.id !== 'coding/scout' || !role.enabled || !role.groupEnabled) {
+        return null;
+      }
+      return {
+        source: 'builtin_role',
+        definition: AgentDefinitionSchema.parse({
+          id: 'coding-assistant',
+          version: '1.0.0',
+          owner: 'kestreldock',
+          role: 'coding/scout',
+          enabled: true,
+          description: '编程助手（代码阅读、评审、排障与修改建议）',
+          chat_exposure: 'assistant',
+          compatibility: {},
+          max_turns: 20,
+          memory_namespace: 'coding_assistant',
+          skills: ['coding/code-review', 'coding/root-cause-debug'],
+        }),
+      };
+    }
+    if (id === 'office-assistant') {
+      const role = this.roleRegistry.get('office/doc_assistant');
+      if (!role || role.id !== 'office/doc_assistant' || !role.enabled || !role.groupEnabled) {
+        return null;
+      }
+      return {
+        source: 'builtin_role',
+        definition: AgentDefinitionSchema.parse({
+          id: 'office-assistant',
+          version: '1.0.0',
+          owner: 'kestreldock',
+          role: 'office/doc_assistant',
+          enabled: true,
+          description: '文档与数据助手（Word/Excel/PPT 生成、写作润色与表格分析）',
+          chat_exposure: 'assistant',
+          compatibility: {},
+          max_turns: 16,
+          memory_namespace: 'office_assistant',
+          extra_tools: ['office_read', 'office_create_docx', 'office_create_xlsx', 'office_create_pptx'],
+          skills: [
+            'office/word-docs',
+            'office/spreadsheet-modeling',
+            'office/presentation-design',
+            'writing/structured-brief',
+          ],
+        }),
+      };
+    }
     if (id === 'ops-assistant') {
       const role = this.roleRegistry.get('ops/operator');
       if (!role || role.id !== 'ops/operator') {
@@ -775,7 +827,7 @@ export class AgentRegistry {
           chatPinned: ov?.chat_pinned,
         }));
       }
-      for (const sysId of ['general-assistant', 'ops-assistant'] as const) {
+      for (const sysId of BUILTIN_SYSTEM_ASSISTANT_IDS) {
         const sysBase = this.computeBaseSystemDefinition(sysId);
         if (!sysBase) continue;
         const sysOv = overlays[sysId];
@@ -1230,7 +1282,7 @@ export class AgentRegistry {
       resolveEffectiveAgentRuntime({
         role,
         agent: candidate,
-        chatExposure: candidate.chat_exposure ?? (id === 'general-assistant' || id === 'ops-assistant' ? 'assistant' : 'subagent'),
+        chatExposure: candidate.chat_exposure ?? (isBuiltinSystemAssistantId(id) ? 'assistant' : 'subagent'),
         independent: true,
         subjectId: id,
         roleRegistry: this.roleRegistry,

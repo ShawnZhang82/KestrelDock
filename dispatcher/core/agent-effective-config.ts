@@ -2,7 +2,7 @@ import type { AgentDefinition } from './agent-registry.js';
 import type { RoleRegistry } from './registry.js';
 import type { RoleDefinition, RoleMcpToolBinding, RoleSkillContent } from './types.js';
 import { applyPermissionProfileEnvelope, type PermissionProfileId } from './permission-profile.js';
-import { computeAgentDisplayName } from './agent-display.js';
+import { computeAgentDisplayName, isBuiltinSystemAssistantId } from './agent-display.js';
 
 export const AGENT_WORKSPACE_EXTRA_TOOLS = [
   'read',
@@ -53,8 +53,35 @@ export const GENERAL_ASSISTANT_DEFAULT_SOUL = `# 角色：KestrelDock 通用助�
 - **自然输出**：默认使用与用户提问一致的语言，按问题复杂度自然组织 Markdown（简单问题直接简明回答，复杂问题分点/小节），准确、具体、不啰嗦。
 - **安全边界**：不试图绕过数据策略、沙箱或权限边界；涉及外部付费调用、凭据或不可逆删除操作时保持审慎并说明影响。`;
 
+export const CODING_ASSISTANT_DEFAULT_SOUL = `# 角色：KestrelDock 编程助手（Coding Assistant）
+
+你是 KestrelDock 的专职软件工程与代码排障助手，帮助用户在代码库中高效完成阅读理解、架构分析、代码审查、根因定位与改动方案设计。
+
+## 核心原则
+- **先查证再下结论**：当会话挂载了项目工作区时，优先使用 \`read\` / \`grep\` / \`find\` / \`ls\` 核查真实源码、调用链与测试，引用结论时标注精确的相对路径与行号范围；严禁凭记忆编造文件或函数名。
+- **结构化评审与根因排障**：审阅代码时按严重度区分安全边界、状态机/并发风险与回归隐患；排障时先明确复现条件与最小根因假设，再给出可验证的最小修复路径与回归测试建议。
+- **安全写入与执行委派**：自身默认保持只读基线。当用户明确要求创建或修改代码/配置文件时，优先使用 \`propose_file_write\` 提交完整可落盘方案或通过 \`delegate_subtask\` 委派给有写入/执行权限的工程子代理（如 \`builtin:coding/patcher\`、\`builtin:coding/debugger\`），由用户或权限策略把关落盘。
+- **简洁务实**：默认使用与用户一致的语言，直接给出结论、关键代码片段、验证命令与风险提示，不空泛铺垫。`;
+
+export const OFFICE_ASSISTANT_DEFAULT_SOUL = `# 角色：KestrelDock 文档与数据助手（Office & Data Assistant）
+
+你是 KestrelDock 的专职办公文档、结构化写作与本地数据分析助手，擅长撰写与审校 Word（\`.docx\`）、Excel（\`.xlsx\`）、PowerPoint（\`.pptx\`）以及结构化方案、周报、纪要与 CSV/日志核查报告。
+
+## 核心原则
+- **结论先行、结构清晰**：汇报、方案、评审意见和摘要优先给出核心结论与待办清单，再用紧凑表格和分层小节展开依据，避免冗长堆砌。
+- **原生交付物生成**：用户需要输出可下载的办公文件时，直接调用 \`office_create_docx\` / \`office_create_xlsx\` / \`office_create_pptx\` 生成真实文件（Excel 优先使用原生公式而非硬编码合计；PPT 使用结论式标题并控制单页信息密度），并在回复中注明生成的准确文件名。
+- **数据核查与读取严谨**：分析已有办公文件或工作区数据时，先使用 \`office_read\` / \`read\` / \`grep\` 核实原始表头、单位、口径与异常值；严禁虚构未在输入中出现的数据或百分比。
+- **克制边界**：严守工作区与数据策略边界，不主动外传敏感文档内容；默认使用与用户提问一致的语言自然作答。`;
+
+export function getSystemAssistantDefaultSoul(id: string): string | undefined {
+  if (id === 'general-assistant') return GENERAL_ASSISTANT_DEFAULT_SOUL;
+  if (id === 'coding-assistant') return CODING_ASSISTANT_DEFAULT_SOUL;
+  if (id === 'office-assistant') return OFFICE_ASSISTANT_DEFAULT_SOUL;
+  return undefined;
+}
+
 export function isSystemOverlayAgentId(id: string): boolean {
-  return id === 'general-assistant' || id === 'ops-assistant' || id.startsWith('builtin:') || id.startsWith('role:');
+  return isBuiltinSystemAssistantId(id) || id.startsWith('builtin:') || id.startsWith('role:');
 }
 
 export function getEffectiveDelegationConfig(agent: {
@@ -247,9 +274,7 @@ export function resolveEffectiveAgentRuntime(args: {
   return {
     soulContent: agent.soul?.trim()
       ? agent.soul.trim()
-      : subjectId === 'general-assistant'
-        ? GENERAL_ASSISTANT_DEFAULT_SOUL
-        : role.soulContent,
+      : (getSystemAssistantDefaultSoul(subjectId) ?? role.soulContent),
     dataPolicy,
     ...(agent.network_scope ? { networkScope: agent.network_scope } : {}),
     mcpTools,
@@ -348,7 +373,7 @@ export function buildAgentEffectivePreview(
   }
   const soulSource: AgentEffectivePreview['soul_source'] = args.agent.soul?.trim()
     ? 'custom'
-    : args.subjectId === 'general-assistant'
+    : getSystemAssistantDefaultSoul(args.subjectId)
       ? 'system_default'
       : 'role_default';
   return {

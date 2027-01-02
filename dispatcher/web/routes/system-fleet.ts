@@ -1,5 +1,10 @@
 import { KESTRELDOCK_VERSION } from '../../core/version.js';
-import { detectOnboardingState, runOnboardingQuickSetup, type QuickSetupInput } from '../../core/onboarding-service.js';
+import {
+  detectOnboardingState,
+  enableKeylessWebSearch,
+  runOnboardingQuickSetup,
+  type QuickSetupInput,
+} from '../../core/onboarding-service.js';
 import { handleSystemUpgradeEndpoint, isUpgradeHttpPath } from '../../core/release-upgrade-http.js';
 import { readJsonBody, sendJson, type WebRouteContext } from '../http.js';
 
@@ -37,6 +42,19 @@ export async function handleSystemFleetRoutes(ctx: WebRouteContext): Promise<boo
     }
     const result = await runOnboardingQuickSetup(dispatcher, body as QuickSetupInput);
     sendJson(res, result.ok ? 200 : 400, result);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/onboarding/enable-web-search') {
+    try {
+      const result = await enableKeylessWebSearch(dispatcher);
+      sendJson(res, result.ok ? 200 : 400, result);
+    } catch (err) {
+      sendJson(res, 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     return true;
   }
 

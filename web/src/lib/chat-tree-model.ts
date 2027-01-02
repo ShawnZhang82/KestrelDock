@@ -37,8 +37,15 @@ export interface ChatTreeModel {
   orphanThreads: ChatThreadSummary[];
 }
 
+export const BUILTIN_SYSTEM_ASSISTANT_IDS = [
+  'general-assistant',
+  'coding-assistant',
+  'office-assistant',
+  'ops-assistant',
+] as const;
+
 export function isSystemAssistantId(id: string): boolean {
-  return id === 'general-assistant' || id === 'ops-assistant';
+  return (BUILTIN_SYSTEM_ASSISTANT_IDS as readonly string[]).includes(id);
 }
 
 export function agentTreeKey(agentId: string): string {
@@ -66,6 +73,8 @@ export function buildChatTree(input: {
   threads: readonly ChatThreadSummary[];
   showArchived: boolean;
   query: string;
+  uiMode?: 'simple' | 'pro';
+  localNodeOnly?: boolean;
 }): ChatTreeModel {
   const q = (input.query ?? '').trim().toLowerCase();
   const visibleThreads = input.threads.filter((th) => Boolean(th.archived) === Boolean(input.showArchived));
@@ -107,8 +116,10 @@ export function buildChatTree(input: {
 
   const systemRank = (id: string): number => {
     if (id === 'general-assistant') return 0;
-    if (id === 'ops-assistant') return 1;
-    return 2;
+    if (id === 'coding-assistant') return 1;
+    if (id === 'office-assistant') return 2;
+    if (id === 'ops-assistant') return 3;
+    return 4;
   };
 
   const agentNodes: AgentTreeNode[] = [];
@@ -131,7 +142,13 @@ export function buildChatTree(input: {
     const selfMatch = !q || selfHaystack.includes(q);
     const matchedThreads = q ? all.filter((th) => matchesThreadQuery(th, q)) : all;
     if (q && !selfMatch && matchedThreads.length === 0) continue;
-    const chatPinned = agent.chat_pinned !== false;
+    const autoFoldOpsInSimpleSingleNode =
+      agent.id === 'ops-assistant' &&
+      input.uiMode === 'simple' &&
+      input.localNodeOnly === true &&
+      all.length === 0 &&
+      !q;
+    const chatPinned = autoFoldOpsInSimpleSingleNode ? false : agent.chat_pinned !== false;
     (chatPinned ? agentNodes : unpinnedAgentNodes).push({
       key: agentTreeKey(agent.id),
       id: agent.id,

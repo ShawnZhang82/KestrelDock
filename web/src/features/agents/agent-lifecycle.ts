@@ -1,5 +1,9 @@
 import type { AgentSummary } from '../../lib/api';
 
+function isBuiltinSystemAssistantIdLocal(id: string): boolean {
+  return id === 'general-assistant' || id === 'coding-assistant' || id === 'office-assistant' || id === 'ops-assistant';
+}
+
 export interface AgentActionPolicy {
   canEdit: boolean;
   canSave: boolean;
@@ -15,7 +19,7 @@ export function getAgentActionPolicy(agent: AgentSummary): AgentActionPolicy {
     || agent.id.startsWith('builtin:')
     || agent.id.startsWith('role:');
   const enabled = agent.effective_enabled !== false;
-  const isProtectedSystemAssistant = agent.id === 'general-assistant' || agent.id === 'ops-assistant';
+  const isProtectedSystemAssistant = isBuiltinSystemAssistantIdLocal(agent.id);
   const subagentOnly = !isProtectedSystemAssistant && (agent.chat_exposure === 'subagent' || (agent.chat_exposure === undefined && systemDerived));
   const canChat = enabled && !subagentOnly;
   return {

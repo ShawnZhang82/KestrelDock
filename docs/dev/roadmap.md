@@ -177,6 +177,8 @@ For each completed item, record:
 | P58 | `v0.15.x / v0.16.x` 日常高频主路径打磨（Token 级流式与费用仪表、一键产物 Diff/回滚、远程节点运维、IM/移动端审批、3 概念上手收敛） | **主干已完成（P58.0–P58.2b + P58.3a + P58.4a 已落地并随 `v0.16.2` 全网部署，2027-01-02）**：已完成 `v0.15.0`/`v0.15.1` 发布、零模型 `run_node_shell` / `ops_ssh` / `ops.host-change` / `bootstrap_vps_node`；已落地 **P58.1b Token 级实时流式输出与实时 Token/费用仪表**（`LiveTextStreamBus` 纯内存合批总线、`OpenAICompatBackend` SSE 解析、前端流式 Markdown 气泡、`[data-working-token-meter]` 本地 `$0`/云端预估费用与 `TaskDetailModal` 明细）与 **P58.2b 交付物统一 Diff 与安全快照回滚**（`RunFileJournal` 写前快照、`changes.diff` 自动归档、冲突检测回滚 API、抽屉内一键回滚与群聊版本 Diff/无损恢复）；剩余 **P58.3b**（IM 通知/移动端审批）与 **P58.4b**（3 套王牌开箱场景模板）进入下一阶段 | 下文 P58–P59 记录 |
 | P59 | `v0.16.x` 轻装演进：旧双轨兼容清理、`.kdk/` 项目级标准扩展契约与测试行为契约化 | **已完成（P59.1–P59.3 全量随 `v0.16.2` 发布，2027-01-02）**：① **P59.1** 正式下线旧版 `agent_workflow` 双轨代码（移除 `agent-workflow-runner.ts` / `agent-workflow-repository.ts`、5 条 `/api/agent-workflows*` 路由与旧 MCP 工具，总 MCP 工具收口至 86 个，保留历史表与 `migrateLegacyWorkflowSpec`）；② **P59.2 / P59.2b** 落地非侵入声明式 `.kdk/` 项目扩展契约（只读加载 `instructions.md`/`skills/`/`workflows/`，严格禁软链与零代码执行，租户隔离注入，`GET /api/projects/:id/extensions`、`POST .../scaffold` 非破坏性脚手架与 Dashboard `ProjectExtensionsSection` 可视化）；③ **P59.3** 落地零依赖 Preact 组件行为契约测试框架（`tests/helpers/web-test-harness.ts`），迁移 6 组核心 UI 源码正则测试为真实组件渲染与交互断言，同时保留 `module-boundaries.test.ts` 与静态安全门禁 | 下文 P58–P59 记录 |
 | P60 | 新手开箱即用与全链路体验收口（后端真·就绪探测与 1-Step 配通、Web 配置向导/聚光灯导览/结构瘦身、CLI `setup`/`doctor`/`update`、场景化快速开始文档） | **已完成（P60.1–P60.4 + `kdk update`，2027-01-02 · 随 `v0.16.1 / v0.16.2` 全网发布）**：彻底解决全新安装占位后端「假就绪」问题，落地 `onboarding-service.ts` 本地推理自动探测 + 1-Step 原子配通 API、Web 3 步首次配置向导 + 上手清单 + 页面聚光灯导览 + 概念速查 + 报错自愈卡、简洁模式深度减负、`kdk setup`/`doctor`/`web --open`/`update`（自动识别 Hub/成员/单机身份并支持交互或 `--source` 手动选源）、分层 `--help` 与 3 路径快速开始文档 | 下文 P60 记录 |
+| P61 | 日常内置助手矩阵、通用 Skills 扩充、开箱群聊模板与一键免 Key 联网搜索 | **已完成（P61.1–P61.4，2027-01-02）**：将内置系统助手从 2 个扩展为 4 个日常高频专家（新增 `coding-assistant` 编程助手与 `office-assistant` 文档与数据助手，单节点简洁模式下 `ops-assistant` 自动收纳至「更多助手」减噪）；扩充 `roles/_skills/` 通用技能库（`5 → 9`）；群聊创建弹窗新增 3 套一键场景模板；新手上手清单新增「🌐 一键开启免 Key 搜索」（DuckDuckGo MCP 自动装配并授权 `general-assistant`） | 下文 P61 记录 |
+| P62 | 外部 Worker 与内置 Role 解耦（厂商无关 `general/cli_writer`、动态文件写入通道、能力标签选路与一键建助手） | **已完成（P62.1–P62.4，2027-01-02）**：消除 `kimi_code` 硬编码进 built-in Role/文件通道/群聊正则的耦合——新增厂商无关内置角色 `general/cli_writer`（`allowed_workers: [external:*]`，将 `general/kimi_code_writer` 降级为向后兼容别名）；为外部 Worker 增加声明式 `capabilities` 标签，文件写入通道改为按 `WorkerRegistry` + `data_policy` 动态发现所有可用外部 Worker（清理残留个人称谓）；群聊主写手打分改按能力/外部 Worker 属性而非厂商正则；Web 外部 Worker 卡片新增「🤖 一键建为日常助手」按需创建用户级助手 | 下文 P62 记录 |
 
 ---
 
@@ -536,4 +538,39 @@ For each completed item, record:
   - 新增 `kdk setup`（零依赖 `node:readline/promises` 60 秒交互式配置）、`kdk doctor`（6 项一键体检与可复制修复命令，支持 `--json`）、`kdk update` / `kdk upgrade`（自动按节点身份区分 Hub 托管升级与 GitHub 直连校验升级，支持交互或 `--source auto|hub|github` 手动选源）与 `kdk web --open`（自动打开浏览器）。
   - `kdk --help` 顶部突出 6 条高频新手命令；更新 `scripts/install.sh` / `install.ps1` 安装完成收尾提示优先引导 `kdk setup` 与 `kdk web --open`。
   - 重塑 `README.md` / `README.zh-CN.md`、重写 `docs/user/getting-started(.zh-CN).md`（3 条独立 5 分钟路径 + 1 分钟模型配置 + 清理“v2 控制平面”等陈旧表述）并同步更新 `dashboard-guide(.zh-CN).md` 与 `docs/README.md`。
+
+---
+
+## P61 日常内置助手矩阵、通用 Skills 扩充、开箱群聊模板与一键免 Key 联网搜索（已完成 · 2027-01-02）
+
+> **阶段目标**：在不膨胀底层 Role（保持 7 组 20 Role 精简边界、零破坏既有权限上限）的前提下，将日常高频对话能力从“单通用助手 + 运维管家”升级为开箱即用的 4 助手日常矩阵、9 项跨场景共享 Skills、3 套一键多 Agent 群聊模板与一键免 Key 联网搜索。
+
+- **P61.1 内置系统助手扩充（`2 → 4`）与单节点简洁模式减噪**：
+  - 统一受保护系统助手清单 `BUILTIN_SYSTEM_ASSISTANT_IDS`：`general-assistant`（✦ 通用助手）、`coding-assistant`（💻 编程助手，基于只读 `coding/scout` 基线 + `coding/code-review` & `coding/root-cause-debug`）、`office-assistant`（📄 文档与数据助手，基于 `office/doc_assistant` + Office 全套读写生成工具 + 4 项文档/表格/PPT/简报 Skills）、`ops-assistant`（🛡 运维管家）。
+  - 均为系统内置可覆盖助手（支持自定义昵称/头像/SOUL/模型/工具覆盖与一键还原默认，禁止删除或隐藏，对应 Role 组关闭时优雅降级隐藏）。
+  - 单节点（`localNodeOnly`）且处于简洁模式（`uiMode === 'simple'`）下，若 `ops-assistant` 尚未产生对话且未被用户显式置顶，自动收纳至侧栏「更多助手」折叠区，避免非多机运维用户视觉干扰；专业模式或多节点集群下仍常驻主列表。
+- **P61.2 共享通用 Skills 扩充（`roles/_skills/`：`5 → 9`）**：
+  - 新增 4 项高复用且严格通过 `npm run audit:prompts`（`findings=0`）的共享技能：`coding/root-cause-debug`（根因排障与回归验证）、`writing/structured-brief`（结构化文档/汇报与周报）、`data/csv-log-audit`（本地 CSV/JSON/日志统计核查）、`research/web-fact-check`（多源事实验证与时效标注）。
+- **P61.3 群聊创建弹窗 3 套开箱场景模板**：
+  - 新增 `web/src/features/chat/group-starter-templates.ts` 并在 `CreateGroupModal` 顶部提供一键填充预设卡片：①「💻 代码评审与修改组」、②「📊 深度方案与交付组」、③「🛡 跨节点排障与运维组」，自动回填群名称、协作策略、共享指令、协调者与当前节点可用成员。
+- **P61.4 新手一键免 Key 联网搜索（DuckDuckGo MCP）**：
+  - 新增后端 `enableKeylessWebSearch` 服务与 `POST /api/onboarding/enable-web-search` 接口：幂等装配内置 `duckduckgo` MCP 预设至用户配置，通过用户层 Role 覆盖授权 `general/researcher`（不改动仓库内置 `roles/general/researcher/role.yaml` 默认只读/本地基线），并为 `general-assistant` 启用 `cloud_allowed` + `duckduckgo` MCP 绑定。
+  - 前端 `OnboardingChecklistCard` 步骤 4 新增「🌐 一键开启免 Key 搜索」按钮与状态提示。
+
+---
+
+## P62 外部 Worker 与内置 Role 解耦（已完成 · 2027-01-02）
+
+> **阶段目标**：彻底解耦“底层 Role 职责边界”与“具体第三方 CLI/ACP Worker 厂商”，让任何用户配置的外部 Worker（Claude Code / Codex / Kimi Code / Gemini CLI / Hermes / 自定义本地 CLI）自动接入文件写入通道、群聊协作与按需日常助手创建，未配置对应工具的用户不再看到死选项。
+
+- **P62.1 厂商无关内置角色 `general/cli_writer` 与 `external:*` 通配策略**：
+  - 新增 `roles/general/cli_writer/role.yaml` 与 `SOUL.md`（`adapter: cli_worker`，`allowed_workers: [external:*]`，不绑定任何特定厂商 ID），将 `general/kimi_code_writer` 降级为向后兼容的废弃别名。
+  - `WorkerRegistry` 与 `worker-health.ts` 原生支持 `external:*` 动态展开与安全校验（仍严格强制校验 Worker 已注册、已启用且满足 `data_policy` / `local_only` 网络边界）。
+- **P62.2 Worker 声明式能力标签与动态文件写入通道**：
+  - 为 `ExternalWorkerConfig` 新增可选 `capabilities`（如 `code_edit` / `file_write` / `shell` / `acp` / `general`）与 `workerSupportsFileWrite()` 判定。
+  - `SubagentProposalChannelId` 泛化新增 `'external_worker_write'`（携带 `workerRef` 并在执行时透传 `constraints.worker`，保留 `'kimi_code_write'` 兼容旧库记录）；`file-write-channels.ts` 接入 `WorkerRegistry` 动态生成本机实际可用且符合 `parentDataPolicy` 的外部写入通道，并清理个人称谓残留。
+- **P62.3 能力驱动的群聊选路打分**：
+  - 移除 `group-artifact-flow.ts` 中的 `/kimi_code|claude|codex/i` 硬编码厂商正则，改按外部 Worker 能力与角色写权限打分。
+- **P62.4 外部 Worker 一键创建用户级日常助手**：
+  - 新增 `POST /api/workers/:id/create-assistant` 与 `WorkersSettingsPanel` 卡片「🤖 建为日常助手」按钮，按需在用户层 `~/.kestreldock/agents.yaml` 生成绑定 `general/cli_writer` + `preferred_worker` 的可自由编辑/删除日常助手。
 

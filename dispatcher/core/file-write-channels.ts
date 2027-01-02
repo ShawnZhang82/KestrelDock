@@ -5,9 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import type { RoleRegistry } from './registry.js';
 import type {
-  SubagentProposalChannelId,
   SubagentProposalItem,
 } from './store/subagent-proposal-repository.js';
+import type { ExternalWorkerConfig } from './types.js';
+import { workerSupportsFileWrite } from './worker-registry.js';
 
 export const PROPOSAL_STAGING_DEFAULT_DIR = path.join(os.homedir(), '.kestreldock', 'proposal-staging');
 
@@ -55,6 +56,7 @@ export function buildFileWriteChannelItems(args: {
   workspaceWorkdir: string | null;
   parentDataPolicy: 'local_only' | 'cloud_allowed';
   roleRegistry: Pick<RoleRegistry, 'get'>;
+  workerRegistry?: { listWorkers: () => Array<Pick<ExternalWorkerConfig, 'id' | 'title' | 'enabled' | 'network_policy' | 'capabilities'>> };
   isGitWorkTree?: (dir: string) => boolean;
   stagingDir: string;
   proposalId: string;
@@ -74,8 +76,8 @@ export function buildFileWriteChannelItems(args: {
       agentId: 'builtin:general/tool_runner',
       instanceId: null,
       role: 'general/tool_runner',
-      label: '直接写入（旺财已生成完整内容，秒级落盘）',
-      task: `写入文件 ${input.path}（内容由旺财完整生成，共 ${bytes} 字节）。说明：${input.brief}`,
+      label: '直接写入（当前助手已生成完整内容，秒级落盘）',
+      task: `写入文件 ${input.path}（内容由当前助手完整生成，共 ${bytes} 字节）。说明：${input.brief}`,
       inputs: { tool: 'fs_write', tool_args: { path: input.path } },
       runId: null,
       channelId: 'direct_write',
@@ -83,34 +85,66 @@ export function buildFileWriteChannelItems(args: {
     },
   ];
 
-  const kimiRole = args.roleRegistry.get('general/kimi_code_writer');
-  if (args.parentDataPolicy !== 'local_only' && kimiRole && kimiRole.enabled !== false) {
-    const req = String(args.originalRequest ?? '').slice(0, 1500);
-    items.push({
-      itemId: `${proposalId}_kimi`,
-      kind: 'agent',
-      agentId: null,
-      instanceId: null,
-      role: 'general/kimi_code_writer',
-      label: 'Kimi Code 通用处理并写入（云端订阅模型）',
-      task: [
-        '请在当前工作区目录中创建并写入目标文件，独立完成完整实现。',
-        `目标文件相对路径：${input.path}`,
-        '',
-        '## 用户原始需求',
-        req || input.brief,
-        '',
-        '## 补充要求',
-        input.brief,
-        '',
-        '## 执行纪律',
-        `1. 必须调用你的文件写入/编辑工具在工作区当前目录真实创建并写入 ${input.path}，不要只在最终回复里粘贴代码块。`,
-        '2. 文件内容必须完整可用（例如 HTML 需包含完整结构并以 </html> 结尾），不得留占位省略。',
-        '3. 写完后确认文件存在且非空、结构完整；在最终回复中报告相对路径、字节数和实际检查结果。',
-      ].join('\n'),
-      runId: null,
-      channelId: 'kimi_code_write',
-    });
+  const buildExternalWriteTask = (reqText: string): string => [
+    '请在当前工作区目录中创建并写入目标文件，独立完成完整实现。',
+    `目标文件相对路径：${input.path}`,
+    '',
+    '## 用户原始需求',
+    reqText || input.brief,
+    '',
+    '## 补充要求',
+    input.brief,
+    '',
+    '## 执行纪律',
+    `1. 必须调用你的文件写入/编辑工具在工作区当前目录真实创建并写入 ${input.path}，不要只在最终回复里粘贴代码块。`,
+    '2. 文件内容必须完整可用（例如 HTML 需包含完整结构并以 </html> 结尾），不得留占位省略。',
+    '3. 写完后确认文件存在且非空、结构完整；在最终回复中报告相对路径、字节数和实际检查结果。',
+  ].join('\n');
+
+  const req = String(args.originalRequest ?? '').slice(0, 1500);
+  if (args.workerRegistry) {
+    // P62.2: Dynamic capability- & data-policy-aware external worker file-write channels
+    const cliWriterRole = args.roleRegistry.get('general/cli_writer');
+    if (cliWriterRole && cliWriterRole.enabled !== false) {
+      const eligibleWorkers = args.workerRegistry
+        .listWorkers()
+        .filter((w) => workerSupportsFileWrite(w))
+        .filter((w) => args.parentDataPolicy !== 'local_only' || w.network_policy === 'local_only')
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .slice(0, 4);
+      for (const worker of eligibleWorkers) {
+        const displayTitle = (worker.title || worker.id).trim();
+        const modeHint = worker.network_policy === 'local_only' ? '本地执行' : '外部 CLI/ACP';
+        items.push({
+          itemId: `${proposalId}_wk_${worker.id}`,
+          kind: 'agent',
+          agentId: null,
+          instanceId: null,
+          role: 'general/cli_writer',
+          workerRef: worker.id,
+          label: `${displayTitle} 通用处理并写入（${modeHint}）`,
+          task: buildExternalWriteTask(req),
+          runId: null,
+          channelId: 'external_worker_write',
+        });
+      }
+    }
+  } else {
+    // Legacy compatibility fallback when caller does not supply workerRegistry
+    const kimiRole = args.roleRegistry.get('general/kimi_code_writer');
+    if (args.parentDataPolicy !== 'local_only' && kimiRole && kimiRole.enabled !== false) {
+      items.push({
+        itemId: `${proposalId}_kimi`,
+        kind: 'agent',
+        agentId: null,
+        instanceId: null,
+        role: 'general/kimi_code_writer',
+        label: 'Kimi Code 通用处理并写入（云端订阅模型）',
+        task: buildExternalWriteTask(req),
+        runId: null,
+        channelId: 'kimi_code_write',
+      });
+    }
   }
 
   const isGit = args.workspaceWorkdir

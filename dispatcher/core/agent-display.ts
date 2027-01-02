@@ -1,6 +1,21 @@
 export const AGENT_NICKNAME_MAX = 32;
 export const AGENT_AVATAR_MAX = 512;
 
+export const BUILTIN_SYSTEM_ASSISTANT_IDS = [
+  'general-assistant',
+  'coding-assistant',
+  'office-assistant',
+  'ops-assistant',
+] as const;
+
+export type BuiltinSystemAssistantId = (typeof BUILTIN_SYSTEM_ASSISTANT_IDS)[number];
+
+const BUILTIN_SYSTEM_ASSISTANT_ID_SET: ReadonlySet<string> = new Set(BUILTIN_SYSTEM_ASSISTANT_IDS);
+
+export function isBuiltinSystemAssistantId(id: string): id is BuiltinSystemAssistantId {
+  return BUILTIN_SYSTEM_ASSISTANT_ID_SET.has(id);
+}
+
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
 export function validateNickname(raw: unknown): string | undefined {
@@ -58,6 +73,8 @@ export function computeAgentDisplayName(input: {
 
 export function defaultAvatarForAgent(id: string): string {
   if (id === 'general-assistant') return '✦';
+  if (id === 'coding-assistant') return '💻';
+  if (id === 'office-assistant') return '📄';
   if (id === 'ops-assistant') return '🛡';
   return '🤖';
 }

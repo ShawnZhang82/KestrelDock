@@ -284,7 +284,7 @@ describe('P32.4 Role Skills REST API, atomic validation, CLI, and Workflow skill
     });
     const valJson = JSON.parse(valOut.stdout) as { ok: boolean; skills_count: number; bound_roles_count: number };
     assert.equal(valJson.ok, true);
-    assert.equal(valJson.skills_count, 5);
+    assert.equal(valJson.skills_count, 9);
     assert.equal(valJson.bound_roles_count, 8);
   });
 });

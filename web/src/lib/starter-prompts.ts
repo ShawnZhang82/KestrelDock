@@ -55,6 +55,94 @@ export function getStarterPrompts(params: {
         ];
   }
 
+  if (params.agentId === 'coding-assistant') {
+    return zh
+      ? [
+          {
+            id: 'coding-review-diff',
+            badge: '评审',
+            title: '审查当前项目的近期改动与隐患',
+            prompt: '请只读检查当前挂载项目（用下方 # 选择）的近期改动与核心入口，按严重度列出安全边界、状态机和回归风险：',
+          },
+          {
+            id: 'coding-debug-rca',
+            badge: '排障',
+            title: '定位报错根因并给出最小修复',
+            prompt: '请帮我分析下面这个报错或异常现象，先结合源码给出根因假设与复现路径，再给出最小修复方案与验证命令：\n',
+          },
+          {
+            id: 'coding-arch-map',
+            badge: '架构',
+            title: '快速梳理陌生代码库核心模块',
+            prompt: '请阅读我挂载的 # 项目目录，画出核心模块边界、主要数据流，以及新手修改代码时最容易踩坑的地方：',
+          },
+        ]
+      : [
+          {
+            id: 'coding-review-diff',
+            badge: 'Review',
+            title: 'Audit recent changes & regression risks',
+            prompt: 'Inspect the attached # project (read-only first) and rank boundary validation, concurrency, and regression risks:',
+          },
+          {
+            id: 'coding-debug-rca',
+            badge: 'Debug',
+            title: 'Trace root cause & minimal fix',
+            prompt: 'Diagnose the bug below from source code: state top root-cause hypotheses, minimal fix strategy, and verification commands:\n',
+          },
+          {
+            id: 'coding-arch-map',
+            badge: 'Map',
+            title: 'Map an unfamiliar codebase quickly',
+            prompt: 'Explore the attached # project and summarize its core module boundaries, key data flows, and fragile invariants:',
+          },
+        ];
+  }
+
+  if (params.agentId === 'office-assistant') {
+    return zh
+      ? [
+          {
+            id: 'office-docx-brief',
+            badge: '文档',
+            title: '起草结构化汇报并生成 Word (.docx)',
+            prompt: '请帮我整理一份结构清晰、结论先行的项目进展汇报（含关键决策表与下一步行动项），并导出为 .docx 文件，素材如下：\n',
+          },
+          {
+            id: 'office-xlsx-model',
+            badge: '表格',
+            title: '制作带原生公式的 Excel (.xlsx) 测算表',
+            prompt: '请帮我构建一份包含 Summary 汇总页与明细数据页、使用原生 Excel 公式自动计算的 .xlsx 表格，口径与数据如下：\n',
+          },
+          {
+            id: 'office-pptx-deck',
+            badge: '演示',
+            title: '生成结论式标题的 PPT (.pptx) 汇报稿',
+            prompt: '请基于下面内容设计 6–8 页结论式标题的 .pptx 演示文稿（每页精简要点并配演讲备注）：\n',
+          },
+        ]
+      : [
+          {
+            id: 'office-docx-brief',
+            badge: 'Word',
+            title: 'Draft an executive brief (.docx)',
+            prompt: 'Create an executive-first structured brief with a decision/action table and export it as a .docx file from the notes below:\n',
+          },
+          {
+            id: 'office-xlsx-model',
+            badge: 'Excel',
+            title: 'Build a formula-driven workbook (.xlsx)',
+            prompt: 'Build a multi-sheet .xlsx workbook (Summary + Data tabs) using native Excel formulas based on the figures below:\n',
+          },
+          {
+            id: 'office-pptx-deck',
+            badge: 'Slides',
+            title: 'Create an action-titled slide deck (.pptx)',
+            prompt: 'Design a clean 6-8 slide .pptx presentation with action titles, concise bullets, and speaker notes from the material below:\n',
+          },
+        ];
+  }
+
   if (params.agentId === 'ops-assistant') {
     return zh
       ? [

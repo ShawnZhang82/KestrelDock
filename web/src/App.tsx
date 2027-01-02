@@ -14,6 +14,7 @@ import { AgentChatHeader } from './features/chat/AgentChatHeader';
 import {
   agentTreeKey,
   buildChatTree,
+  isSystemAssistantId,
   parentTreeKeyForSelection,
   selectionForThread,
   type ChatTreeSelection,
@@ -408,8 +409,10 @@ export function App() {
       threads: showArchivedThreads ? archivedThreads : threads,
       showArchived: showArchivedThreads,
       query: threadQuery,
+      uiMode,
+      localNodeOnly: nodes.length <= 1,
     }),
-    [agents, teams, threads, archivedThreads, showArchivedThreads, threadQuery],
+    [agents, teams, threads, archivedThreads, showArchivedThreads, threadQuery, uiMode, nodes.length],
   );
 
   const {
@@ -1157,7 +1160,7 @@ export function App() {
               onboarding={ob.onboarding}
               uiMode={uiMode}
               hasThreads={threads.length > 0}
-              hasToolsOrCustomAgents={mcpServers.some((s) => s.enabled !== false) || agents.some((a) => a.chat_exposure === 'assistant' && a.id !== 'general-assistant' && a.id !== 'ops-assistant')}
+              hasToolsOrCustomAgents={mcpServers.some((s) => s.enabled !== false) || agents.some((a) => a.chat_exposure === 'assistant' && !isSystemAssistantId(a.id))}
               checklistDismissed={ob.checklistDismissed}
               checklistCollapsed={ob.checklistCollapsed}
               onToggleChecklistCollapse={ob.toggleChecklistCollapsed}
@@ -1174,6 +1177,7 @@ export function App() {
               }}
               onOpenMcpSetup={() => navigateTo('settings', 'mcp')}
               onOpenModelSetup={() => navigateTo('settings', 'models')}
+              onWebSearchEnabled={() => { void ob.refreshOnboarding({ scanLocal: false, probe: false }); void refreshAll(); }}
               topSlot={isGroupChatView && groupChatTeamId ? (
                 <GroupChatBar
                   zh={lang === 'zh'}

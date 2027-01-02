@@ -451,6 +451,7 @@ export class TaskLifecycleRunner {
         runId,
         agentRegistry: this.deps.agentRegistry,
         roleRegistry: this.deps.getRegistry(),
+        workerRegistry: this.deps.workerRegistry,
         stateStore: this.deps.stateStore,
         getTaskViewAsync: async (id) => {
           const t = this.deps.stateStore.getTask(id);

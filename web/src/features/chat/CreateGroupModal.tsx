@@ -3,6 +3,11 @@ import { api, type AgentSummary } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
 import { agentDisplayName, defaultGroupMemberLabel, isAgentOptionAvailable } from '../../lib/domain-normalizers';
 import { groupMemberColor, groupPolicyLabel, type GroupResponsePolicyValue } from './group-chat-model';
+import {
+  GROUP_STARTER_TEMPLATES,
+  resolveStarterGroupMembers,
+  type GroupStarterTemplate,
+} from './group-starter-templates';
 
 interface DraftGroupMember {
   memberKey: string;
@@ -36,6 +41,7 @@ export function CreateGroupModal({ zh, agents, onClose, onCreated }: CreateGroup
   const [policy, setPolicy] = useState<GroupResponsePolicyValue>('smart_host');
   const [sharedInstructions, setSharedInstructions] = useState('');
   const [agentFilter, setAgentFilter] = useState('');
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [members, setMembers] = useState<DraftGroupMember[]>(() => {
     const def = availableAgents.find((a) => a.id === 'general-assistant') ?? availableAgents[0];
     if (!def) return [];
@@ -58,6 +64,18 @@ export function CreateGroupModal({ zh, agents, onClose, onCreated }: CreateGroup
       `${a.id} ${a.nickname ?? ''} ${a.display_name ?? ''} ${a.name ?? ''} ${a.description ?? ''} ${a.role ?? ''}`.toLowerCase().includes(q),
     );
   }, [availableAgents, agentFilter]);
+
+  function applyStarterTemplate(tpl: GroupStarterTemplate) {
+    const resolved = resolveStarterGroupMembers(tpl, availableAgents, zh);
+    setActiveTemplateId(tpl.id);
+    setName(zh ? tpl.groupNameZh : tpl.groupNameEn);
+    setPolicy(tpl.policy);
+    setSharedInstructions(zh ? tpl.sharedInstructionsZh : tpl.sharedInstructionsEn);
+    if (resolved.length > 0) {
+      setMembers(resolved);
+    }
+    setError(null);
+  }
 
   function addAgent(agent: AgentSummary) {
     if (members.length >= 8) {
@@ -169,6 +187,30 @@ export function CreateGroupModal({ zh, agents, onClose, onCreated }: CreateGroup
       )}
     >
       <div class="field-stack" style={{ gap: '12px' }}>
+        <div class="field-group" data-group-starter-templates>
+          <span class="field-label">{zh ? '开箱场景模板（一键填入名称、策略与推荐成员，可再微调）' : 'Starter group templates (1-click preset, editable below)'}</span>
+          <div class="group-picker-pool">
+            {GROUP_STARTER_TEMPLATES.map((tpl) => {
+              const selected = activeTemplateId === tpl.id;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  class={`group-picker-chip ${selected ? 'is-added' : ''}`}
+                  data-group-starter-template={tpl.id}
+                  aria-pressed={selected}
+                  onClick={() => applyStarterTemplate(tpl)}
+                  title={zh ? tpl.summaryZh : tpl.summaryEn}
+                >
+                  <span aria-hidden="true">{tpl.icon}</span>
+                  <span>{zh ? tpl.titleZh : tpl.titleEn}</span>
+                  <span class="group-picker-tag">{zh ? '一键填入' : 'Apply'}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div class="agent-form-grid">
           <label class="field-group">
             <span class="field-label">{zh ? '群聊名称 *' : 'Group name *'}</span>

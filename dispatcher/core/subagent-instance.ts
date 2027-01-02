@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { AUTO_READ_ONLY_TOOL_WORKER_TOOLS, MUTATING_DETERMINISTIC_TOOLS, PolicyViolationError } from './policy.js';
-import { getRoleAllowedWorkers, getRoleDefaultWorkerRef, parseWorkerRef } from './worker-registry.js';
+import {
+  EXTERNAL_ANY_WORKER_REF,
+  getRoleAllowedWorkers,
+  getRoleDefaultWorkerRef,
+  isWorkerRefAllowedForRole,
+  parseWorkerRef,
+} from './worker-registry.js';
 import { resolveEffectiveAgentRuntime } from './agent-effective-config.js';
 import type { AgentRegistryEntry, AgentDefinition, ValidateMcpBindingsFn } from './agent-registry.js';
 import type { RoleRegistry } from './registry.js';
@@ -94,7 +100,7 @@ export function validateRuntimeSubagentSpec(args: {
     } catch {
       throw new PolicyViolationError('subagent_worker_not_allowed', `Invalid preferred_worker '${spec.preferred_worker}'`);
     }
-    if (!getRoleAllowedWorkers(role).includes(spec.preferred_worker)) {
+    if (!isWorkerRefAllowedForRole(role, spec.preferred_worker)) {
       throw new PolicyViolationError(
         'subagent_worker_not_allowed',
         `preferred_worker '${spec.preferred_worker}' is not in Role '${role.id}' allowed_workers (${getRoleAllowedWorkers(role).join(', ')})`,
@@ -228,6 +234,7 @@ export function shouldAutoExecuteUnderPolicy(args: {
   if (args.role.write_access !== 'none') return false;
   try {
     const ref = args.preferredWorker?.trim() || getRoleDefaultWorkerRef(args.role);
+    if (ref === EXTERNAL_ANY_WORKER_REF) return false;
     return parseWorkerRef(ref).kind === 'builtin';
   } catch {
     return false;

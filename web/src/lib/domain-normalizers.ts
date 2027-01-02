@@ -245,6 +245,8 @@ export function agentDisplayName(agent: AgentSummary): string {
 
 export function defaultAvatarForAgent(id: string): string {
   if (id === 'general-assistant') return '✦';
+  if (id === 'coding-assistant') return '💻';
+  if (id === 'office-assistant') return '📄';
   if (id === 'ops-assistant') return '🛡';
   return '🤖';
 }
@@ -300,6 +302,8 @@ export function resolveBubbleSenderDisplay(
 export function defaultGroupMemberLabel(agent: AgentSummary, zh: boolean): string {
   if (agent.nickname?.trim()) return agent.nickname.trim();
   if (agent.id === 'general-assistant') return zh ? '通用助手' : 'Assistant';
+  if (agent.id === 'coding-assistant') return zh ? '编程助手' : 'Coding';
+  if (agent.id === 'office-assistant') return zh ? '文档助手' : 'Office';
   if (agent.id === 'ops-assistant') return zh ? '运维管家' : 'Ops';
   return agentDisplayName(agent);
 }

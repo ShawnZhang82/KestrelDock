@@ -9,6 +9,7 @@ import {
   type WorkflowCatalogSummary,
 } from '../../lib/api';
 import { ModalDialog } from '../../components/ModalDialog';
+import { isSystemAssistantId } from '../../lib/chat-tree-model';
 import {
   agentDetailToFormValues,
   basicValuesToUpsertBody,
@@ -189,7 +190,7 @@ export function AgentConfigForm({
           )}
         </div>
         <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '8px' }}>
-          {sysOverlay && (initialId === 'general-assistant' || initialId === 'ops-assistant') && (
+          {sysOverlay && initialId && isSystemAssistantId(initialId) && (
             <span class={`status-chip ${hasLocalOverride ? 'ok' : 'accent'}`} style={{ fontSize: '11px' }}>
               {hasLocalOverride ? (zh ? '系统内置 · 已自定义' : 'Built-in · Customized') : (zh ? '系统内置 · 出厂默认' : 'Built-in · Default')}
             </span>
@@ -281,7 +282,7 @@ export function AgentConfigForm({
               {zh ? '昵称与头像修改不覆盖版本、不清空灰度' : 'Identity edits preserve version & rollout'}
             </span>
           )}
-          {sysOverlay && (initialId === 'general-assistant' || initialId === 'ops-assistant') && onRestoreDefault && hasLocalOverride && (
+          {sysOverlay && initialId && isSystemAssistantId(initialId) && onRestoreDefault && hasLocalOverride && (
             <button type="button" class="pill-btn" data-restore-agent-default disabled={busy} onClick={() => void onRestoreDefault()}>
               ↺ {zh ? '恢复出厂默认' : 'Restore defaults'}
             </button>

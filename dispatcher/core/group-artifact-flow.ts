@@ -216,15 +216,24 @@ function sanitizeTargetFileName(raw: unknown, prompt: string): string {
   return /html/i.test(prompt) ? 'deliverable.html' : 'deliverable.md';
 }
 
+export function scorePrimaryWriterCandidate(
+  m: Pick<GroupChatMemberRecord, 'memberKey' | 'roleId' | 'workerRef' | 'remoteAgentId'>,
+  coordinatorKey: string,
+): number {
+  let score = 0;
+  if (!m.remoteAgentId) score += 4;
+  if (m.memberKey !== coordinatorKey) score += 2;
+  if (/writer|coding|tool_runner|author|cli_writer/i.test(m.roleId)) score += 3;
+  // P62.3: Capability/adapter-based scoring — any configured external CLI/ACP worker scores equally regardless of vendor name
+  if (m.workerRef && !m.workerRef.startsWith('builtin:')) score += 2;
+  return score;
+}
+
 function pickPrimaryWriter(ctx: ArtifactFlowContext): GroupChatMemberRecord {
   let best: GroupChatMemberRecord | null = null;
   let bestScore = -1;
   for (const m of ctx.members) {
-    let score = 0;
-    if (!m.remoteAgentId) score += 4;
-    if (m.memberKey !== ctx.coordinator.memberKey) score += 2;
-    if (/writer|coding|tool_runner|writer|author/i.test(m.roleId)) score += 3;
-    if (m.workerRef && /kimi_code|claude|codex/i.test(m.workerRef)) score += 2;
+    const score = scorePrimaryWriterCandidate(m, ctx.coordinator.memberKey);
     if (score > bestScore) { bestScore = score; best = m; }
   }
   return best ?? ctx.coordinator;

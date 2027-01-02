@@ -6,7 +6,11 @@ export type SubagentProposalStatus = 'pending' | 'running' | 'completed' | 'canc
 export type SubagentProposalDecision = 'approve' | 'inline' | 'cancel';
 export type SubagentProposalItemKind = 'agent' | 'instance';
 export type SubagentProposalSelectionMode = 'multi' | 'single';
-export type SubagentProposalChannelId = 'direct_write' | 'kimi_code_write' | 'worktree_writer';
+export type SubagentProposalChannelId =
+  | 'direct_write'
+  | 'external_worker_write'
+  | 'kimi_code_write'
+  | 'worktree_writer';
 
 export interface SubagentProposalItem {
   itemId: string;
@@ -17,6 +21,8 @@ export interface SubagentProposalItem {
   label: string;
   task: string;
   inputs?: Record<string, unknown>;
+  /** P62.2: Optional concrete external worker ref pinned for external_worker_write channels. */
+  workerRef?: string;
   runId: string | null;
   /** Set when the pipeline wait budget expired and the background child was cancelled/stopped. */
   wait_timed_out?: boolean;
@@ -81,9 +87,15 @@ function normalizeItems(raw: unknown): SubagentProposalItem[] {
       ...(r['inputs'] && typeof r['inputs'] === 'object' && !Array.isArray(r['inputs'])
         ? { inputs: r['inputs'] as Record<string, unknown> }
         : {}),
+      ...(typeof r['workerRef'] === 'string' && /^[a-z][a-z0-9_-]{0,47}$/.test(r['workerRef'].trim())
+        ? { workerRef: r['workerRef'].trim() }
+        : {}),
       runId: typeof r['runId'] === 'string' && r['runId'] ? r['runId'] : null,
       ...(r['wait_timed_out'] === true ? { wait_timed_out: true } : {}),
-      ...(r['channelId'] === 'direct_write' || r['channelId'] === 'kimi_code_write' || r['channelId'] === 'worktree_writer'
+      ...(r['channelId'] === 'direct_write'
+        || r['channelId'] === 'external_worker_write'
+        || r['channelId'] === 'kimi_code_write'
+        || r['channelId'] === 'worktree_writer'
         ? { channelId: r['channelId'] }
         : {}),
       ...(fileContentRef ? { fileContentRef } : {}),

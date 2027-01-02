@@ -1,5 +1,7 @@
 import type { KestrelDockDispatcher } from './dispatcher.js';
-import type { BackendConfig, BackendHealth } from './types.js';
+import { isBuiltinSystemAssistantId } from './agent-display.js';
+import { MCP_SERVER_PRESETS } from './mcp-client-pool.js';
+import type { BackendConfig, BackendHealth, RoleMcpToolBinding } from './types.js';
 
 export interface OnboardingProviderPreset {
   id: string;
@@ -479,7 +481,7 @@ export async function detectOnboardingState(
     const hasEnabledMcp = dispatcher.mcpPool.listServers().some((s) => s.enabled !== false);
     const hasCustomAgent = dispatcher.agentRegistry
       .listAgents()
-      .some((a) => a.source === 'local_registry' && a.id !== 'general-assistant' && a.id !== 'ops-assistant');
+      .some((a) => a.source === 'local_registry' && !isBuiltinSystemAssistantId(a.id));
     hasMcpOrCustomAgent = hasEnabledMcp || hasCustomAgent;
   } catch {
     hasMcpOrCustomAgent = false;
@@ -697,5 +699,235 @@ export async function runOnboardingQuickSetup(
     latencyMs,
     discoveredModels: discoveredModels.slice(0, 50),
     boundSlots,
+  };
+}
+
+export interface EnableKeylessWebSearchResult {
+  ok: boolean;
+  serverId?: string;
+  roleId?: string;
+  agentId?: string;
+  alreadyConfigured?: boolean;
+  messageZh?: string;
+  messageEn?: string;
+  error?: string;
+}
+
+function mergeMcpServerWildcard(
+  existing: readonly RoleMcpToolBinding[] | undefined,
+  serverId: string,
+): RoleMcpToolBinding[] {
+  const byServer = new Map<string, Set<string>>();
+  for (const item of existing ?? []) {
+    const set = byServer.get(item.server) ?? new Set<string>();
+    for (const tool of item.allow) set.add(tool);
+    byServer.set(item.server, set);
+  }
+  const target = byServer.get(serverId) ?? new Set<string>();
+  target.add('*');
+  byServer.set(serverId, target);
+  return Array.from(byServer.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([server, allowSet]) => ({
+      server,
+      allow: allowSet.has('*') ? ['*'] : Array.from(allowSet).sort(),
+    }));
+}
+
+/**
+ * P61.4: Idempotently installs the built-in keyless DuckDuckGo MCP preset,
+ * authorizes it via a user-layer role override on general-assistant's backing role
+ * (never mutating shipped built-in role.yaml files), and binds it to general-assistant.
+ */
+export async function enableKeylessWebSearch(
+  dispatcher: KestrelDockDispatcher,
+): Promise<EnableKeylessWebSearchResult> {
+  const preset = MCP_SERVER_PRESETS.find((p) => p.id === 'duckduckgo');
+  if (!preset) {
+    return {
+      ok: false,
+      error: 'Built-in duckduckgo MCP preset is unavailable',
+    };
+  }
+
+  const existingServer = dispatcher.mcpPool.getServer('duckduckgo');
+  const serverAlreadyEnabled = Boolean(existingServer && existingServer.enabled !== false);
+  if (!existingServer) {
+    await dispatcher.mcpPool.saveServer({
+      id: 'duckduckgo',
+      ...preset.config,
+    });
+  } else if (existingServer.enabled === false) {
+    await dispatcher.mcpPool.saveServer({
+      ...existingServer,
+      id: 'duckduckgo',
+      enabled: true,
+    });
+  }
+
+  const generalAgent = dispatcher.agentRegistry.getAgent('general-assistant');
+  const roleId = generalAgent?.role ?? 'general/researcher';
+  const role = dispatcher.registry.get(roleId);
+  if (!role) {
+    return {
+      ok: false,
+      error: `Backing role '${roleId}' for general-assistant is unavailable`,
+    };
+  }
+
+  const roleHasDuck = role.data_policy === 'cloud_allowed' &&
+    role.mcp_tools.some((b) => b.server === 'duckduckgo' && (b.allow.includes('*') || b.allow.includes('search')));
+
+  if (!roleHasDuck) {
+    const slash = roleId.indexOf('/');
+    if (slash <= 0 || slash === roleId.length - 1) {
+      return { ok: false, error: `Invalid canonical role id '${roleId}'` };
+    }
+    const group = roleId.slice(0, slash);
+    const name = roleId.slice(slash + 1);
+    const nextRoleMcp = mergeMcpServerWildcard(role.mcp_tools, 'duckduckgo');
+    await dispatcher.roleManager.saveRole({
+      group,
+      name,
+      description: role.description,
+      enabled: role.enabled,
+      adapter: role.adapter,
+      ...(role.worker_id ? { worker_id: role.worker_id } : {}),
+      ...(role.allowed_workers?.length ? { allowed_workers: [...role.allowed_workers] } : {}),
+      ...(role.default_worker ? { default_worker: role.default_worker } : {}),
+      capability: role.capability,
+      data_policy: 'cloud_allowed',
+      pre_pipeline: role.pre_pipeline,
+      post_pipeline: role.post_pipeline,
+      ...(role.tool_command_profile ? { tool_command_profile: role.tool_command_profile } : {}),
+      ...(role.on_failure_adapter ? { on_failure_adapter: role.on_failure_adapter } : {}),
+      tools: [...role.tools],
+      mcp_tools: nextRoleMcp,
+      skills: [...role.skills],
+      sandbox_profile: role.sandbox_profile,
+      write_access: role.write_access,
+      permission_tier: role.permission_tier,
+      allow_nested_subagents: role.allow_nested_subagents,
+      idempotent: role.idempotent,
+      max_retries: role.max_retries,
+      queue_priority: role.queue_priority,
+      max_concurrent_tasks: role.max_concurrent_tasks ?? null,
+      timeout_seconds: role.timeout_seconds,
+      max_turns: role.max_turns,
+      ...(role.result_schema ? { result_schema: role.result_schema } : {}),
+      soulContent: role.soulContent,
+    });
+    dispatcher.reloadRegistry();
+  }
+
+  const refreshedAgent = dispatcher.agentRegistry.getAgent('general-assistant');
+  const agentAlreadyBound = Boolean(
+    refreshedAgent &&
+    refreshedAgent.data_policy === 'cloud_allowed' &&
+    (refreshedAgent.mcp_tools ?? []).some((b) => b.server === 'duckduckgo' && (b.allow.includes('*') || b.allow.includes('search'))),
+  );
+
+  if (!agentAlreadyBound) {
+    const nextAgentMcp = mergeMcpServerWildcard(refreshedAgent?.mcp_tools, 'duckduckgo');
+    dispatcher.agentRegistry.upsertAgentOverlay('general-assistant', {
+      data_policy: 'cloud_allowed',
+      mcp_tools: nextAgentMcp,
+    });
+  }
+
+  const alreadyConfigured = serverAlreadyEnabled && roleHasDuck && agentAlreadyBound;
+  return {
+    ok: true,
+    serverId: 'duckduckgo',
+    roleId,
+    agentId: 'general-assistant',
+    alreadyConfigured,
+    messageZh: alreadyConfigured
+      ? '免 Key 联网搜索（DuckDuckGo MCP）已就绪，通用助手可直接联网检索。'
+      : '已一键启用免 Key 联网搜索（DuckDuckGo MCP）并授权给通用助手，现在即可直接提问联网查询。',
+    messageEn: alreadyConfigured
+      ? 'Keyless web search (DuckDuckGo MCP) is already enabled for general-assistant.'
+      : 'Keyless web search (DuckDuckGo MCP) is now enabled and authorized for general-assistant.',
+  };
+}
+
+export interface CreateWorkerAssistantResult {
+  ok: boolean;
+  agentId?: string;
+  workerId?: string;
+  roleId?: string;
+  alreadyExists?: boolean;
+  messageZh?: string;
+  messageEn?: string;
+  error?: string;
+}
+
+/**
+ * P62.4: On-demand creation of a user-level daily assistant backed by the vendor-agnostic
+ * `general/cli_writer` role and pinned to a specific user-configured external CLI/ACP worker.
+ * Stored purely in user-level agents.yaml (editable, disableable, deletable — never mutates built-in roles).
+ */
+export function createAssistantForExternalWorker(
+  dispatcher: KestrelDockDispatcher,
+  workerId: string,
+): CreateWorkerAssistantResult {
+  const cleanId = workerId.trim();
+  const worker = dispatcher.workerRegistry.getWorker(cleanId);
+  if (!worker) {
+    return { ok: false, error: `Unknown external worker '${cleanId}'` };
+  }
+  if (!worker.enabled) {
+    return { ok: false, error: `External worker '${cleanId}' is disabled; enable it first` };
+  }
+  const roleId = 'general/cli_writer';
+  const role = dispatcher.registry.get(roleId);
+  if (!role || !role.enabled || !role.groupEnabled) {
+    return { ok: false, error: `Built-in vendor-agnostic role '${roleId}' is unavailable or disabled` };
+  }
+
+  const baseSlug = `${cleanId}-assistant`.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+  const agentId = baseSlug.slice(0, 48);
+  const existing = dispatcher.agentRegistry.getAgent(agentId);
+  if (existing && existing.source === 'local_registry' && existing.preferred_worker === cleanId) {
+    return {
+      ok: true,
+      agentId,
+      workerId: cleanId,
+      roleId: existing.role,
+      alreadyExists: true,
+      messageZh: `日常助手「${existing.nickname || existing.display_name || agentId}」（${agentId}）已存在，可直接前往对话页使用。`,
+      messageEn: `Daily assistant '${agentId}' for worker '${cleanId}' already exists.`,
+    };
+  }
+
+  const title = (worker.title || worker.id).trim();
+  const nickname = `${title} 助手`.slice(0, 32);
+  const dataPolicy: 'local_only' | 'cloud_allowed' =
+    worker.network_policy === 'local_only' ? 'local_only' : 'cloud_allowed';
+
+  dispatcher.agentRegistry.upsertAgent({
+    id: agentId,
+    role: roleId,
+    owner: 'local',
+    enabled: true,
+    chat_exposure: 'assistant',
+    nickname,
+    avatar: '⚙',
+    description: `基于外部 Worker ${title}（${cleanId}）的专属日常助手`,
+    preferred_worker: cleanId,
+    data_policy: dataPolicy,
+    network_scope: dataPolicy === 'local_only' ? 'local_only' : 'any',
+    memory_namespace: `worker_${cleanId}`.slice(0, 64),
+    chat_pinned: true,
+  });
+
+  return {
+    ok: true,
+    agentId,
+    workerId: cleanId,
+    roleId,
+    alreadyExists: false,
+    messageZh: `已创建日常助手「${nickname}」（${agentId}），绑定外部 Worker ${cleanId}，现在可在对话侧栏直接使用。`,
+    messageEn: `Created daily assistant '${agentId}' backed by external worker '${cleanId}'.`,
   };
 }

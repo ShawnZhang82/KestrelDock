@@ -1,0 +1,24 @@
+name: cli_writer
+description: "Vendor-agnostic external CLI/ACP general-purpose worker role with workspace read/write access. Dynamically uses any enabled external worker registered on the node that complies with the effective data_policy."
+enabled: true
+adapter: cli_worker
+allowed_workers:
+  - external:*
+capability: coding_deep
+data_policy: cloud_allowed
+soul: SOUL.md
+skill_mode: explicit_only
+skills: []
+tools: []
+mcp_tools: []
+pre_pipeline: []
+post_pipeline: []
+sandbox_profile: worktree_rw_no_net
+write_access: workspace_direct
+permission_tier: execute
+allow_nested_subagents: false
+idempotent: false
+max_retries: 0
+timeout_seconds: 600
+max_turns: 4
+result_schema: schemas/generic-report.json

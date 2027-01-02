@@ -1,6 +1,10 @@
 import type { AgentConfigDetail } from '../../lib/api';
 import type { PermissionProfileId } from './permission-profile-model';
 
+function isBuiltinSystemAssistantIdLocal(id: string): boolean {
+  return id === 'general-assistant' || id === 'coding-assistant' || id === 'office-assistant' || id === 'ops-assistant';
+}
+
 function parseProfileIdLocal(raw: unknown): PermissionProfileId | null {
   return raw === 'read_only' || raw === 'daily_collab' || raw === 'trusted_auto' ? raw : null;
 }
@@ -47,7 +51,7 @@ export interface AgentFormSubmitValues {
 }
 
 export function isSystemOverlayAgentId(id: string): boolean {
-  return id === 'general-assistant' || id === 'ops-assistant' || id.startsWith('builtin:') || id.startsWith('role:');
+  return isBuiltinSystemAssistantIdLocal(id) || id.startsWith('builtin:') || id.startsWith('role:');
 }
 
 export function agentDetailToFormValues(
@@ -74,7 +78,7 @@ export function agentDetailToFormValues(
       ? [...detail.compatibility!.platforms!]
       : [],
     compatibility_architectures: (detail.compatibility?.architectures ?? []).join(', '),
-    soul: detail.soul ?? (detail.id === 'general-assistant' || detail.id === 'ops-assistant' ? (detail.effective_soul ?? '') : ''),
+    soul: detail.soul ?? (detail.id && isBuiltinSystemAssistantIdLocal(detail.id) ? (detail.effective_soul ?? '') : ''),
     persona_overlay: detail.persona_overlay ?? '',
     nickname: detail.nickname ?? '',
     avatar: detail.avatar ?? '',

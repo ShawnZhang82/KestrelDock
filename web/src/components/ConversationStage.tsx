@@ -22,7 +22,8 @@ import { type Lang, t } from '../lib/i18n';
 import { getWorkingIndicatorText } from '../lib/chat-status';
 import { MarkdownCopyButton, MarkdownMessage } from './MarkdownMessage';
 import type { ComponentChildren } from 'preact';
-import { chatAgentLabel, extractChatTeamRunId, resolveBubbleSenderDisplay } from '../lib/domain-normalizers';
+import { chatAgentLabel, defaultAvatarForAgent, extractChatTeamRunId, resolveBubbleSenderDisplay } from '../lib/domain-normalizers';
+import { isSystemAssistantId } from '../lib/chat-tree-model';
 import { AgentAvatar } from './AgentAvatar';
 import { formatGroupFailureMessage, groupMemberColor, groupStageBadgeLabel } from '../features/chat/group-chat-model';
 import { statusLabel, statusTone } from '../lib/labels';
@@ -99,6 +100,7 @@ interface ConversationStageProps {
   onOpenAttachProject?: () => void;
   onOpenMcpSetup?: () => void;
   onOpenModelSetup?: () => void;
+  onWebSearchEnabled?: () => void;
   topSlot?: ComponentChildren;
   subagentProposals?: SubagentProposalView[];
   subagentBusyId?: string | null;
@@ -163,6 +165,7 @@ export function ConversationStage({
   onOpenAttachProject,
   onOpenMcpSetup,
   onOpenModelSetup,
+  onWebSearchEnabled,
   topSlot,
   subagentProposals = [],
   subagentBusyId = null,
@@ -281,6 +284,7 @@ export function ConversationStage({
               onOpenAttachProject={onOpenAttachProject}
               onOpenMcpSetup={onOpenMcpSetup}
               onStartTour={onStartTour}
+              onWebSearchEnabled={onWebSearchEnabled}
             />
           )}
           {totalInbox > 0 && (
@@ -355,8 +359,8 @@ export function ConversationStage({
               ) : (
                 <div class="agent-welcome-card" data-agent-welcome={selectedAgent?.id ?? ''}>
                   <div class="agent-welcome-badge">
-                    {selectedAgent?.id === 'general-assistant' ? '✦' : selectedAgent?.id === 'ops-assistant' ? '🛡' : '🤖'}{' '}
-                    {selectedAgent?.id === 'general-assistant' || selectedAgent?.id === 'ops-assistant'
+                    {defaultAvatarForAgent(selectedAgent?.id ?? '')}{' '}
+                    {isSystemAssistantId(selectedAgent?.id ?? '')
                       ? (lang === 'zh' ? '系统内置助手 · 新会话' : 'Built-in Assistant · New Chat')
                       : (lang === 'zh' ? '自定义 Agent · 新会话' : 'Custom Agent · New Chat')}
                   </div>
@@ -364,13 +368,21 @@ export function ConversationStage({
                   <p class="hero-sub">
                     {selectedAgent?.description && selectedAgent.description !== chatAgentLabel(selectedAgent)
                       ? selectedAgent.description
-                      : (selectedAgent?.id === 'ops-assistant'
+                      : (selectedAgent?.id === 'coding-assistant'
                         ? (lang === 'zh'
-                          ? '专注多节点健康巡检、日志排障、磁盘清理与受控运维操作。直接描述故障或节点名即可开始。'
-                          : 'Focused on multi-node fleet diagnostics, log inspection, and controlled maintenance.')
-                        : (lang === 'zh'
-                          ? '在下方输入需求即可开启新会话；每个话题独立管理上下文，也可在左侧添加自定义 Agent 或组建群聊。'
-                          : 'Type below to start a focused conversation under this Agent, or add custom Agents and groups from the left tree.'))}
+                          ? '专注代码阅读、架构分析、安全审查与根因排障。挂载 # 项目目录即可查证源码并输出最小修复建议。'
+                          : 'Focused on code reading, architecture mapping, security review, and root-cause debugging.')
+                        : selectedAgent?.id === 'office-assistant'
+                          ? (lang === 'zh'
+                            ? '专注 Word / Excel / PPT 文档生成、结构化汇报写作与本地表格核查。直接说明受众与数据即可产出交付件。'
+                            : 'Focused on Word, Excel, PowerPoint authoring, structured briefs, and spreadsheet analysis.')
+                          : selectedAgent?.id === 'ops-assistant'
+                            ? (lang === 'zh'
+                              ? '专注多节点健康巡检、日志排障、磁盘清理与受控运维操作。直接描述故障或节点名即可开始。'
+                              : 'Focused on multi-node fleet diagnostics, log inspection, and controlled maintenance.')
+                            : (lang === 'zh'
+                              ? '在下方输入需求即可开启新会话；每个话题独立管理上下文，也可在左侧添加自定义 Agent 或组建群聊。'
+                              : 'Type below to start a focused conversation under this Agent, or add custom Agents and groups from the left tree.'))}
                   </p>
                   <div class="starter-prompts" data-starter-prompts data-tour="starter-prompts">
                     <span class="starter-prompts-label">{lang === 'zh' ? '试试这些常用需求（点击填入输入框，不自动发送）' : 'Try a starter prompt (fills input without auto-sending)'}</span>

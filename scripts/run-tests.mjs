@@ -271,6 +271,8 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p58-p59-streaming-rollback-kdk.test.js',
   'unit/p58-ux-enhancements.test.js',
   'unit/p60-onboarding-and-oob.test.js',
+  'unit/p61-builtin-agents-skills-templates.test.js',
+  'unit/p62-worker-decoupling-and-dynamic-channels.test.js',
   'unit/mcp-remote-shell-and-instructions.test.js',
   'unit/cli-update-command.test.js',
 ]);

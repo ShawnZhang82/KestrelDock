@@ -182,10 +182,25 @@ export function buildNodeWorkerHealthProfile(
           : 'tool_self_test_not_run';
 
   const externalById = new Map((options.externalWorkers ?? []).map((worker) => [worker.id, worker]));
+  const registeredExternalIds = Array.from(externalById.keys()).sort((a, b) => a.localeCompare(b));
   const roleReadiness = options.roles.map((role) => {
-    const refs = role.allowed_workers && role.allowed_workers.length > 0
+    const rawRefs = role.allowed_workers && role.allowed_workers.length > 0
       ? [...role.allowed_workers]
       : [role.default_worker ?? `builtin:${role.adapter}`];
+    const refs: string[] = [];
+    for (const r of rawRefs) {
+      if (r === 'external:*') {
+        if (registeredExternalIds.length > 0) {
+          for (const extId of registeredExternalIds) {
+            if (!refs.includes(extId)) refs.push(extId);
+          }
+        } else if (!refs.includes('external:*')) {
+          refs.push('external:*');
+        }
+      } else if (!refs.includes(r)) {
+        refs.push(r);
+      }
+    }
     const binding = role.capability ? options.capabilityBindings[role.capability] : undefined;
     const backend = binding?.backend ?? null;
     const builtInNetworkPolicy = binding?.is_local === false ? 'allow_egress' as const : 'local_only' as const;

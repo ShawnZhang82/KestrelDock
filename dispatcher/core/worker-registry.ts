@@ -17,6 +17,7 @@ import { resolveExternalWorkerInference, validateExternalWorkerInferenceConfig }
 import type {
   ExternalWorkerAcpProbeResult,
   ExternalWorkerAuthCheckConfig,
+  ExternalWorkerCapability,
   EffectiveExternalWorkerInferenceMode,
   ExternalWorkerCircuitState,
   ExternalWorkerConfig,
@@ -35,8 +36,18 @@ import type {
 
 const execFileAsync = promisify(execFile);
 const WORKER_ID_RE = /^[a-z][a-z0-9_-]{0,47}$/;
+export const EXTERNAL_ANY_WORKER_REF = 'external:*';
+export const EXTERNAL_WORKER_CAPABILITIES = ['code_edit', 'file_write', 'shell', 'acp', 'general'] as const;
 export const WORKER_REF_RE =
-  /^(?:builtin:(?:pi|pi_worker|generic_agent|tool_worker|hybrid_two_stage)|[a-z][a-z0-9_-]{0,47})$/;
+  /^(?:external:\*|builtin:(?:pi|pi_worker|generic_agent|tool_worker|hybrid_two_stage)|[a-z][a-z0-9_-]{0,47})$/;
+
+export function workerSupportsFileWrite(
+  worker: Pick<ExternalWorkerConfig, 'enabled' | 'capabilities'>,
+): boolean {
+  if (worker.enabled === false) return false;
+  if (worker.capabilities === undefined) return true;
+  return worker.capabilities.includes('file_write') || worker.capabilities.includes('code_edit');
+}
 
 const BUILTIN_WORKER_ADAPTER_MAP: Readonly<Record<string, WorkerAdapterName>> = {
   'builtin:pi': 'pi_worker',
@@ -103,6 +114,39 @@ export function getRoleDefaultWorkerRef(role: RoleDefinition): string {
   return `builtin:${role.adapter}`;
 }
 
+export function isWorkerRefAllowedForRole(role: RoleDefinition, workerRef: string): boolean {
+  const parsed = parseWorkerRef(workerRef);
+  const allowlist = getRoleAllowedWorkers(role);
+  if (allowlist.includes(parsed.canonicalRef)) return true;
+  return parsed.kind === 'external' && allowlist.includes(EXTERNAL_ANY_WORKER_REF);
+}
+
+export function expandRoleAllowedWorkers(
+  role: RoleDefinition,
+  registeredExternalWorkerIds: readonly string[],
+): string[] {
+  const allowlist = getRoleAllowedWorkers(role);
+  if (!allowlist.includes(EXTERNAL_ANY_WORKER_REF)) return allowlist;
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+  const add = (ref: string) => {
+    if (!seen.has(ref)) {
+      seen.add(ref);
+      expanded.push(ref);
+    }
+  };
+  for (const ref of allowlist) {
+    if (ref === EXTERNAL_ANY_WORKER_REF) {
+      for (const id of [...registeredExternalWorkerIds].sort((a, b) => a.localeCompare(b))) {
+        add(id);
+      }
+    } else {
+      add(ref);
+    }
+  }
+  return expanded;
+}
+
 export const ExternalWorkerAuthCheckSchema = z.object({
   acp_args: z.array(z.string().min(1).max(1024)).max(16).optional(),
   acp_timeout_ms: z.number().int().min(500).max(15000).optional(),
@@ -123,6 +167,7 @@ export const ExternalWorkerConfigSchema = z.object({
   protocol: z.enum(['cli', 'acp']).default('cli'),
   prompt_mode: z.enum(['arg', 'stdin']).default('arg'),
   output_mode: z.enum(['text', 'claude_json', 'codex_jsonl']).default('text'),
+  capabilities: z.array(z.enum(EXTERNAL_WORKER_CAPABILITIES)).max(16).optional(),
   env: z.record(z.string(), z.string()).optional(),
   auth_check: ExternalWorkerAuthCheckSchema.optional(),
   inference_mode: z.enum(['kdk_backend', 'local_backend', 'self_managed_cloud']).optional(),
@@ -170,6 +215,7 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       ],
       prompt_mode: 'arg',
       output_mode: 'claude_json',
+      capabilities: ['code_edit', 'file_write', 'general'],
       auth_check: {
         env_any: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
         files_any: ['~/.claude/.credentials.json', '~/.claude.json'],
@@ -196,6 +242,7 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       args: ['exec', '--ephemeral', '--output-last-message', '{output_file}', '-'],
       prompt_mode: 'stdin',
       output_mode: 'text',
+      capabilities: ['code_edit', 'file_write', 'general'],
       auth_check: {
         env_any: ['OPENAI_API_KEY'],
         files_any: ['~/.codex/auth.json', '~/.codex/config.toml'],
@@ -222,6 +269,7 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       args: ['-p', '{prompt}', '--output-format', 'text'],
       prompt_mode: 'arg',
       output_mode: 'text',
+      capabilities: ['code_edit', 'file_write', 'acp', 'general'],
       auth_check: {
         acp_args: ['acp'],
         env_any: ['KIMI_API_KEY', 'MOONSHOT_API_KEY'],
@@ -249,6 +297,7 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       args: ['chat', '-Q', '-q', '{prompt}'],
       prompt_mode: 'arg',
       output_mode: 'text',
+      capabilities: ['code_edit', 'file_write', 'general'],
       env: {
         HERMES_ACCEPT_HOOKS: '1',
       },
@@ -277,6 +326,7 @@ export const WORKER_PRESETS: ExternalWorkerPreset[] = [
       args: ['-p', '{prompt}'],
       prompt_mode: 'arg',
       output_mode: 'text',
+      capabilities: ['code_edit', 'file_write', 'general'],
       auth_check: {
         env_any: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
         files_any: ['~/.gemini/oauth_creds.json', '~/.gemini/settings.json'],
@@ -349,6 +399,7 @@ export interface SaveWorkerInput {
   protocol?: ExternalWorkerProtocol;
   prompt_mode?: WorkerPromptMode;
   output_mode?: WorkerOutputMode;
+  capabilities?: ExternalWorkerCapability[] | null;
   env?: Record<string, string>;
   auth_check?: ExternalWorkerAuthCheckConfig | null;
   inference_mode?: ExternalWorkerInferenceMode;
@@ -942,6 +993,7 @@ export class WorkerRegistry {
         ...(entry.protocol && entry.protocol !== 'cli' ? { protocol: entry.protocol } : {}),
         prompt_mode: entry.prompt_mode,
         output_mode: entry.output_mode,
+        ...(entry.capabilities !== undefined ? { capabilities: [...entry.capabilities] } : {}),
         env: entry.env,
         ...(entry.auth_check ? { auth_check: entry.auth_check } : {}),
         inference_mode: entry.inference_mode,
@@ -981,6 +1033,9 @@ export class WorkerRegistry {
       };
       if (w.protocol && w.protocol !== 'cli') {
         item['protocol'] = w.protocol;
+      }
+      if (w.capabilities !== undefined) {
+        item['capabilities'] = w.capabilities;
       }
       if (w.env && Object.keys(w.env).length > 0) {
         item['env'] = w.env;
@@ -1127,6 +1182,12 @@ export class WorkerRegistry {
       protocol: input.protocol ?? existing?.protocol ?? 'cli',
       prompt_mode: input.prompt_mode ?? existing?.prompt_mode ?? 'arg',
       output_mode: input.output_mode ?? existing?.output_mode ?? 'text',
+      capabilities:
+        input.capabilities === null
+          ? undefined
+          : input.capabilities !== undefined
+            ? Array.from(new Set(input.capabilities))
+            : existing?.capabilities,
       env:
         input.env !== undefined
           ? Object.keys(input.env).length > 0
@@ -1163,6 +1224,7 @@ export class WorkerRegistry {
       ...(parsed.protocol !== 'cli' ? { protocol: parsed.protocol } : {}),
       prompt_mode: parsed.prompt_mode,
       output_mode: parsed.output_mode,
+      ...(parsed.capabilities !== undefined ? { capabilities: [...parsed.capabilities] } : {}),
       env: parsed.env,
       ...(parsed.auth_check ? { auth_check: parsed.auth_check } : {}),
       inference_mode: parsed.inference_mode,
@@ -1227,9 +1289,15 @@ export class WorkerRegistry {
       role.data_policy === 'local_only' || options?.networkScope === 'local_only';
 
     if (options?.workerRef !== undefined) {
+      if (normalizeWorkerRef(options.workerRef) === EXTERNAL_ANY_WORKER_REF) {
+        throw new PolicyViolationError(
+          'worker_not_found',
+          `Role '${role.id}' requires an enabled external worker, but none is configured on this node.`,
+        );
+      }
       const parsed = parseWorkerRef(options.workerRef);
       const allowlist = getRoleAllowedWorkers(role);
-      if (!allowlist.includes(parsed.canonicalRef)) {
+      if (!isWorkerRefAllowedForRole(role, parsed.canonicalRef)) {
         throw new PolicyViolationError(
           'worker_not_allowed',
           `Worker '${parsed.canonicalRef}' is not in role '${role.id}' allowed_workers (${allowlist.join(', ')}).`,
@@ -1369,13 +1437,31 @@ export class WorkerRegistry {
       this.assertRoleWorkerAllowed(role);
     }
 
+    // P62.1: Dynamically resolve 'external:*' wildcard to the first enabled compliant external worker
+    if (candidateRef === EXTERNAL_ANY_WORKER_REF) {
+      const registered = Array.from(this.loadFileSync().values())
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .filter((w) => w.enabled !== false)
+        .filter((w) => effectiveNetworkScope !== 'local_only' || w.network_policy === 'local_only');
+      if (registered.length === 0) {
+        throw new PolicyViolationError(
+          'worker_not_found',
+          `Role '${role.id}' allows any enabled external worker ('external:*'), but no compliant enabled external worker is configured on this node. Add one via \`kdk worker add\` or Models & Settings -> Workers.`,
+        );
+      }
+      candidateRef = registered[0]!.id;
+    }
+
     // If caller/agent tightened network_scope to local_only without pinning a specific worker,
     // and the role's default worker is allow_egress, auto-select the first compliant local_only
     // worker from role.allowed_workers.
     if (!explicitPin && effectiveNetworkScope === 'local_only') {
       const defaultNet = this.getWorkerEffectiveNetworkPolicy(candidateRef, backendIsLocal);
       if (defaultNet !== 'local_only') {
-        const allowlist = getRoleAllowedWorkers(role);
+        const allowlist = expandRoleAllowedWorkers(
+          role,
+          Array.from(this.loadFileSync().keys()),
+        );
         const compliant = allowlist.find(
           (ref) => this.getWorkerEffectiveNetworkPolicy(ref, backendIsLocal) === 'local_only',
         );

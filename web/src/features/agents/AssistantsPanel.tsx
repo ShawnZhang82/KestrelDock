@@ -11,6 +11,7 @@ import {
   type WorkflowCatalogSummary,
 } from '../../lib/api';
 import { partitionAgentsByExposure, chatAgentLabel } from '../../lib/domain-normalizers';
+import { isSystemAssistantId } from '../../lib/chat-tree-model';
 import { getAgentActionPolicy } from './agent-lifecycle';
 import { buildAgentSaveRequest, type AgentFormSubmitValues } from './agent-form-payload';
 import { AgentConfigForm } from './AgentConfigForm';
@@ -61,7 +62,7 @@ export function AssistantsPanel({
   const [confirmDlg, setConfirmDlg] = useState<{ title: string; message: string; onConfirm: () => Promise<void> | void } | null>(null);
 
   const assistants = partitionAgentsByExposure(agents).assistants;
-  const isSystemAssistant = (a: AgentSummary) => a.id === 'general-assistant' || a.id === 'ops-assistant';
+  const isSystemAssistant = (a: AgentSummary) => isSystemAssistantId(a.id);
   const systemAssistants = assistants.filter(isSystemAssistant);
   const customAssistants = assistants.filter((a) => !isSystemAssistant(a));
 
@@ -181,6 +182,8 @@ export function AssistantsPanel({
           <strong>{chatAgentLabel(a)}</strong>
           <div style={{ display: 'flex', gap: '4px' }}>
             {a.id === 'general-assistant' && <span class="status-chip accent">{zh ? '系统通用助手' : 'System Assistant'}</span>}
+            {a.id === 'coding-assistant' && <span class="status-chip accent">{zh ? '系统编程助手' : 'Coding Assistant'}</span>}
+            {a.id === 'office-assistant' && <span class="status-chip accent">{zh ? '系统文档助手' : 'Office Assistant'}</span>}
             {a.id === 'ops-assistant' && <span class="status-chip accent">{zh ? '系统运维助手' : 'Ops Assistant'}</span>}
             {a.effective_enabled === false && <span class="status-chip">{zh ? '已停用' : 'Disabled'}</span>}
             {a.has_local_override && <span class="status-chip ok">{zh ? '已定制' : 'Customized'}</span>}
@@ -243,7 +246,7 @@ export function AssistantsPanel({
             initialId={editing.initialId}
             initial={editing.initial}
             hasLocalOverride={Boolean(editing.initialId && agents.find((a) => a.id === editing.initialId)?.has_local_override)}
-            onRestoreDefault={editing.initialId && (editing.initialId === 'general-assistant' || editing.initialId === 'ops-assistant')
+            onRestoreDefault={editing.initialId && isSystemAssistantId(editing.initialId)
               ? () => resetDefault(editing.initialId!)
               : undefined}
             uiMode={uiMode}
@@ -272,7 +275,7 @@ export function AssistantsPanel({
         />
       )}
 
-      <WorkbenchSection title={zh ? '系统助手' : 'System Assistants'} subtitle={zh ? '内置日常助手：通用助手处理日常事务，运维管家专注 KDK 网络运维' : 'Built-in daily assistants: general assistant for everyday work, ops assistant for KDK operations'}>
+      <WorkbenchSection title={zh ? '系统助手' : 'System Assistants'} subtitle={zh ? '开箱内置 4 位日常专家：通用助手、编程助手、文档与数据助手、KDK 运维管家' : '4 built-in daily assistants: General, Coding, Office & Data, and KDK Ops'}>
         <div class="wb-card-grid">{systemAssistants.map(renderCard)}</div>
       </WorkbenchSection>
       <WorkbenchSection

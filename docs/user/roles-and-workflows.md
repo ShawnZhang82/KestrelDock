@@ -8,14 +8,14 @@ KestrelDock organizes AI work around **Role Groups & Roles** (who executes and w
 
 ## 1. Built-In Role Groups & Roles
 
-KestrelDock ships with **7 Role Groups, 19 Built-in Roles, and 5 Standardized Shared Skills (`roles/_skills/`)**:
+KestrelDock ships with **7 Role Groups, 21 Built-in Roles, and 9 Standardized Shared Skills (`roles/_skills/`)**:
 
 | Group | Roles | Typical Use Case | Sandbox / Permission Profile |
 | :--- | :--- | :--- | :--- |
 | **`coding`** | `scout`, `reviewer`, `tester`, `writer` | Codebase discovery, diff review, test execution, isolated worktree edits | `scout`/`reviewer`: read-only; `tester`: project-scoped test execution; `writer`: isolated `git worktree` + patch review |
 | **`copywriting`** | `drafter`, `copy_editor` | Long-form drafting, outlines, rewriting, tone/clarity polishing | Read-only / artifact-only output |
 | **`data-analysis`** | `analyst` | Data exploration, quantitative checks, structured summaries | Read-only + sandboxed analysis tools |
-| **`general`** | `tool_runner`, `researcher`, `ui_inspector` | Deterministic shell/tool tasks (`tool_runner`), synthesis (`researcher`), screenshot/UI inspection (`ui_inspector`) | `tool_runner` executes via `ToolWorker` without requiring an LLM backend |
+| **`general`** | `tool_runner`, `researcher`, `ui_inspector`, `cli_writer` *(plus deprecated alias `kimi_code_writer`)* | Deterministic shell/tool tasks (`tool_runner`), synthesis (`researcher`), screenshot/UI inspection (`ui_inspector`), vendor-agnostic external CLI/ACP writer (`cli_writer`, `allowed_workers: [external:*]`) | `tool_runner` executes via `ToolWorker` without requiring an LLM backend; `cli_writer` binds dynamically to any enabled external worker matching `data_policy` |
 | **`office`** | `doc_assistant`, `sheet_analyst`, `slide_designer`, `slide_reviewer`, `gworkspace_assistant` | `.docx`/`.xlsx`/`.pptx` generation & audit, visual slide review, Google Workspace tasks | Scoped workspace + Office OOXML / rendering tools |
 | **`ops`** | `operator`, `deployer` | `operator`: KDK network operations (read-only diagnostics, patrol, controlled maintenance); `deployer`: node rollout & managed release upgrades | `operator` backs `ops-assistant` with read-only `ops_*` tools & autonomy policy; `deployer` uses guarded `ops-deployment-tools` |
 | **`video`** | `storyboarder`, `frame_reviewer` | Video script/storyboard design and frame-level visual QA | Artifact-oriented + media inspection |
@@ -54,8 +54,10 @@ Each role directory contains:
 
 Only **assistant-exposed** Agents (`chat_exposure: 'assistant'`) appear as daily chat targets; built-in role blueprints and `subagent` Agents never appear in the chat dropdown:
 
-- **General Assistant (`general-assistant`)**: Default daily assistant for general chat, web search (when an MCP search server is configured), Office document tools, and bounded subagent delegation.
-- **Ops Specialist (`ops-assistant`)**: Domain daily assistant bound to the `ops/operator` role with 6 read-only `ops_*` tools, its own `ops_assistant` memory namespace, and 6 allowlisted ops workflows (`ops.fleet-patrol`, `ops.hub-guardian`, `ops.node-remediate`, `ops.release-rollout-supervisor`, `ops.system-hygiene`, plus the 100% zero-model approval-gated host change workflow `ops.host-change`). It sets `delegation_enabled: false` so it acts as a leaf specialist while background scheduled patrols remain strictly `permission_tier: read`. Cloud AI hosts can also invoke it via MCP `dispatch_task({ agent_id: "ops-assistant", ... })` or launch `ops.host-change` directly.
+- **General Assistant (`general-assistant`)**: Default daily assistant for general chat, web search (1-click keyless DuckDuckGo MCP setup in the onboarding checklist or custom MCP), Office document tools, and bounded subagent delegation.
+- **Coding Assistant (`coding-assistant`)**: Built-in daily software engineering assistant backed by the read-only `coding/scout` baseline with `coding/code-review` and `coding/root-cause-debug` skills (`coding_assistant` memory namespace) for codebase exploration, code review, root-cause debugging, and safe `propose_file_write` / subagent delegation.
+- **Office & Data Assistant (`office-assistant`)**: Built-in daily document and spreadsheet assistant backed by `office/doc_assistant` with full Office read + `.docx`/`.xlsx`/`.pptx` generation tools and 4 writing/Office skills (`office_assistant` memory namespace).
+- **Ops Specialist (`ops-assistant`)**: Domain daily assistant bound to the `ops/operator` role with 6 read-only `ops_*` tools, its own `ops_assistant` memory namespace, and 6 allowlisted ops workflows (`ops.fleet-patrol`, `ops.hub-guardian`, `ops.node-remediate`, `ops.release-rollout-supervisor`, `ops.system-hygiene`, plus the 100% zero-model approval-gated host change workflow `ops.host-change`). On single-node Simple Mode setups with no ops conversations yet, it tucks neatly under "More assistants" to keep the sidebar focused. It sets `delegation_enabled: false` so it acts as a leaf specialist while background scheduled patrols remain strictly `permission_tier: read`. Cloud AI hosts can also invoke it via MCP `dispatch_task({ agent_id: "ops-assistant", ... })` or launch `ops.host-change` directly.
 
 **Asking ops questions inside a `general-assistant` conversation (same-thread handoff)**:
 1. For KDK node/cluster status, version drift, Hub health or release cache, ops incidents, or `ops.*` workflows, `general-assistant` calls `consult_ops_assistant` (mounted only on `general-assistant`, target hardcoded to `ops-assistant`, max 3 calls per run). `general-assistant` never mounts `ops_*` tools itself.

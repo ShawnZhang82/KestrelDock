@@ -8,14 +8,14 @@ KestrelDock 通过 **角色组与角色（Role Groups & Roles）** 定义“谁�
 
 ## 1. 内置角色组与角色一览
 
-KestrelDock 内置 **7 个角色组、19 个开箱即用角色与 5 个标准化共享技能（`roles/_skills/`）**：
+KestrelDock 内置 **7 个角色组、21 个开箱即用角色与 9 个标准化共享技能（`roles/_skills/`）**：
 
 | 角色组 | 内置角色 | 典型场景 | 沙箱与权限特征 |
 | :--- | :--- | :--- | :--- |
 | **`coding`** | `scout`, `reviewer`, `tester`, `writer` | 代码勘探、变更审查、测试验证、隔离分支改代码 | `scout`/`reviewer` 只读；`tester` 限项目内跑测；`writer` 独立 `git worktree` + 补丁审批 |
 | **`copywriting`** | `drafter`, `copy_editor` | 长文起草、提纲设计、润色校对 | 只读 / 仅输出文本与产物 |
 | **`data-analysis`** | `analyst` | 数据分析、定量核验、结构化摘要 | 只读 + 沙箱内分析工具 |
-| **`general`** | `tool_runner`, `researcher`, `ui_inspector` | 确定性本地工具执行（`tool_runner`）、综合调研（`researcher`）、截图/UI 审查（`ui_inspector`） | `tool_runner` 走 `ToolWorker`，无需大模型后端即可运行 |
+| **`general`** | `tool_runner`, `researcher`, `ui_inspector`, `cli_writer` *（含向后兼容废弃别名 `kimi_code_writer`）* | 确定性本地工具执行（`tool_runner`）、综合调研（`researcher`）、截图/UI 审查（`ui_inspector`）、厂商无关外部 CLI/ACP 执行写手（`cli_writer`，`allowed_workers: [external:*]`） | `tool_runner` 走 `ToolWorker`，无需大模型后端即可运行；`cli_writer` 动态对接任意已启用且符合 `data_policy` 的外部 Worker |
 | **`office`** | `doc_assistant`, `sheet_analyst`, `slide_designer`, `slide_reviewer`, `gworkspace_assistant` | `.docx`/`.xlsx`/`.pptx` 生成与校验、幻灯片视觉审阅、Google Workspace 协作 | 作用域隔离 + Office OOXML / 渲染工具 |
 | **`ops`** | `operator`, `deployer` | `operator`：KDK 网络运维（只读诊断、巡检、受控维护）；`deployer`：节点升级发布、托管升级编排 | `operator` 绑定运维管家助手，挂载只读 `ops_*` 工具与自治策略保护；`deployer` 走受保护的 `ops-deployment-tools` |
 | **`video`** | `storyboarder`, `frame_reviewer` | 视频分镜脚本规划与关键帧视觉质检 | 产物导向 + 媒体检查 |
@@ -54,8 +54,10 @@ kdk doctor
 
 日常对话面向两类「助手层」Agent（`chat_exposure: 'assistant'`），底层 Role 蓝图与内建子 Agent（`chat_exposure: 'subagent'`）不会出现在日常对话下拉框中：
 
-- **通用助手（`general-assistant`）**：默认日常助手，负责日常问答、联网搜索（需配置 MCP 搜索服务）、Office 文档读写和常规子代理委派。
-- **运维管家（`ops-assistant`，KDK 网络运维管家）**：专属领域日常助手，绑定 `ops/operator` 角色，拥有 6 个只读 `ops_*` 运维工具、`ops_assistant` 专属记忆命名空间和 6 个已发布运维工作流白名单（`ops.fleet-patrol`、`ops.hub-guardian`、`ops.node-remediate`、`ops.release-rollout-supervisor`、`ops.system-hygiene`，以及 100% 零模型、人工审批门禁的宿主机配置变更工作流 `ops.host-change`），`delegation_enabled: false`（作为叶子专家不再向下裂变；后台定时巡检仍严格保持 `permission_tier: read`）。你可以在下拉框直接选它对话，也可以在通用助手里直接提问，或由云端 AI 通过 MCP `dispatch_task({ agent_id: "ops-assistant", ... })` / `start_workflow_run({ workflow_id: "ops.host-change", ... })` 调度。
+- **通用助手（`general-assistant`）**：默认日常助手，负责日常问答、联网搜索（支持在新手清单内一键免 Key 开启 DuckDuckGo MCP 或自定义 MCP）、Office 文档读写和常规子代理委派。
+- **编程助手（`coding-assistant`）**：内置代码与工程日常助手，基于只读 `coding/scout` 基线并装配 `coding/code-review` 与 `coding/root-cause-debug` 技能（独立 `coding_assistant` 记忆空间），专注代码阅读、架构分析、安全评审、根因排障与安全写文件提议/子代理委派。
+- **文档与数据助手（`office-assistant`）**：内置办公与写作日常助手，基于 `office/doc_assistant` 并装配全套 Office 读写及 `.docx`/`.xlsx`/`.pptx` 生成工具与 4 项文档/表格/PPT/简报技能（独立 `office_assistant` 记忆空间）。
+- **运维管家（`ops-assistant`，KDK 网络运维管家）**：专属领域日常助手，绑定 `ops/operator` 角色，拥有 6 个只读 `ops_*` 运维工具、`ops_assistant` 专属记忆命名空间和 6 个已发布运维工作流白名单（`ops.fleet-patrol`、`ops.hub-guardian`、`ops.node-remediate`、`ops.release-rollout-supervisor`、`ops.system-hygiene`，以及 100% 零模型、人工审批门禁的宿主机配置变更工作流 `ops.host-change`），`delegation_enabled: false`（作为叶子专家不再向下裂变；后台定时巡检仍严格保持 `permission_tier: read`）。单节点简洁模式下若暂无运维会话，会自动收纳至侧栏「更多助手」减少视觉干扰；切到专业模式、接入多节点或产生对话后即常驻主列表。你也可以在通用助手里直接提问，或由云端 AI 通过 MCP `dispatch_task({ agent_id: "ops-assistant", ... })` / `start_workflow_run({ workflow_id: "ops.host-change", ... })` 调度。
 
 **在通用助手里直接问运维问题（同会话专家转交）**：
 1. 通用助手识别到 KDK 节点状态、版本一致性、Hub 健康/升级缓存、运维事件或 `ops.*` 工作流请求时，调用专用协作工具 `consult_ops_assistant`（仅挂载在通用助手上，目标写死 `ops-assistant`，每轮最多 3 次）。通用助手自身**不挂载** `ops_*` 运维工具。

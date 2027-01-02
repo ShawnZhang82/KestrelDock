@@ -1,5 +1,5 @@
 name: kimi_code_writer
-description: "Kimi Code ACP general-purpose worker with read/write access to the workspace (uses Kimi cloud subscription inference, cloud_allowed). Handles coding, scripts/automation, file and data processing, documents and general tasks; executes and writes real results in the workspace."
+description: "[Deprecated alias — prefer general/cli_writer with any configured external worker] Kimi Code ACP general-purpose worker with read/write access to the workspace (cloud_allowed)."
 enabled: true
 adapter: cli_worker
 worker_id: kimi_code

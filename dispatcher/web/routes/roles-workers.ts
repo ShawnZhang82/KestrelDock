@@ -9,6 +9,9 @@ import type {
   WorkerOutputMode,
   WorkerPromptMode,
 } from '../../core/types.js';
+import { isBuiltinSystemAssistantId } from '../../core/agent-display.js';
+import { createAssistantForExternalWorker } from '../../core/onboarding-service.js';
+import { EXTERNAL_WORKER_CAPABILITIES } from '../../core/worker-registry.js';
 import { readJsonBody, safeDecodePathSegment, sendJson, type WebRouteContext } from '../http.js';
 
 function parseMcpToolsField(raw: unknown): RoleMcpToolBinding[] | undefined {
@@ -288,7 +291,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
             .filter(
               (a) =>
                 Boolean(a.role && memberIds.has(a.role)) &&
-                a.id !== 'general-assistant' &&
+                !isBuiltinSystemAssistantId(a.id) &&
                 a.id !== `builtin:${a.role}` &&
                 a.id !== `role:${a.role}`,
             )
@@ -523,7 +526,7 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
               a.role === canonicalId &&
               a.id !== `builtin:${canonicalId}` &&
               a.id !== `role:${canonicalId}` &&
-              a.id !== 'general-assistant',
+              !isBuiltinSystemAssistantId(a.id),
           )
           .map((a) => a.id);
         if (refs.length > 0) {
@@ -585,6 +588,21 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
     return true;
   }
 
+  const workerAssistantMatch = pathname.match(/^\/api\/workers\/([^/]+)\/create-assistant$/);
+  if (method === 'POST' && workerAssistantMatch?.[1]) {
+    const workerId = safeDecodePathSegment(workerAssistantMatch[1]);
+    try {
+      const result = createAssistantForExternalWorker(dispatcher, workerId);
+      sendJson(res, result.ok ? 200 : 400, result);
+    } catch (err) {
+      sendJson(res, 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return true;
+  }
+
   const workerItemMatch = pathname.match(/^\/api\/workers\/([^/]+)$/);
   if (workerItemMatch?.[1]) {
     const workerId = safeDecodePathSegment(workerItemMatch[1]);
@@ -611,6 +629,17 @@ export async function handleRolesWorkersRoutes(ctx: WebRouteContext): Promise<bo
             : {}),
           prompt_mode: (body['prompt_mode'] as WorkerPromptMode) ?? 'arg',
           output_mode: (body['output_mode'] as WorkerOutputMode) ?? 'text',
+          ...(body['capabilities'] === null
+            ? { capabilities: null }
+            : Array.isArray(body['capabilities'])
+              ? {
+                  capabilities: body['capabilities']
+                    .map((c) => String(c))
+                    .filter((c): c is (typeof EXTERNAL_WORKER_CAPABILITIES)[number] =>
+                      (EXTERNAL_WORKER_CAPABILITIES as readonly string[]).includes(c),
+                    ),
+                }
+              : {}),
           env: parseEnv(body['env']),
           ...(body['auth_check'] === null
             ? { auth_check: null }

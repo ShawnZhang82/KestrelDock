@@ -86,6 +86,17 @@ export interface OnboardingQuickSetupResponse {
   hintEn?: string;
 }
 
+export interface EnableKeylessWebSearchResponse {
+  ok: boolean;
+  serverId?: string;
+  roleId?: string;
+  agentId?: string;
+  alreadyConfigured?: boolean;
+  messageZh?: string;
+  messageEn?: string;
+  error?: string;
+}
+
 export interface StatusSnapshot {
   version?: string;
   profile?: string;
@@ -354,6 +365,7 @@ export interface WorkerSummary {
   circuit_expires_at?: string | null;
   prompt_mode?: 'arg' | 'stdin' | string;
   output_mode?: 'text' | 'claude_json' | 'codex_jsonl' | string;
+  capabilities?: string[];
   env?: Record<string, string>;
   auth_check?: {
     acp_args?: string[];
@@ -2146,6 +2158,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  enableKeylessWebSearch: () =>
+    apiJson<EnableKeylessWebSearchResponse>('/api/onboarding/enable-web-search', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   getBackends: (probe?: boolean) =>
     apiJson<{
       backends?: BackendSummary[];
@@ -2243,6 +2260,20 @@ export const api = {
     apiJsonResult<Record<string, unknown>>(`/api/workers/${encodeURIComponent(id)}/test`, {
       method: 'POST',
       body: JSON.stringify(options?.live ? { live: true } : {}),
+    }),
+  createWorkerAssistant: (id: string) =>
+    apiJson<{
+      ok: boolean;
+      agentId?: string;
+      workerId?: string;
+      roleId?: string;
+      alreadyExists?: boolean;
+      messageZh?: string;
+      messageEn?: string;
+      error?: string;
+    }>(`/api/workers/${encodeURIComponent(id)}/create-assistant`, {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
   testMcpServer: (id: string) =>
     apiJsonResult<Record<string, unknown>>(`/api/mcp-servers/${encodeURIComponent(id)}/test`, {

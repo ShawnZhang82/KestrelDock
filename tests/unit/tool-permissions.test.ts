@@ -221,6 +221,7 @@ const BUILTIN_ROLE_PERMISSION_MATRIX = [
   { file: 'roles/copywriting/copy_editor/role.yaml', name: 'copy_editor', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
   { file: 'roles/copywriting/drafter/role.yaml', name: 'drafter', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
   { file: 'roles/data-analysis/analyst/role.yaml', name: 'analyst', permission_tier: 'write', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
+  { file: 'roles/general/cli_writer/role.yaml', name: 'cli_writer', permission_tier: 'execute', sandbox_profile: 'worktree_rw_no_net', write_access: 'workspace_direct', data_policy: 'cloud_allowed' },
   { file: 'roles/general/researcher/role.yaml', name: 'researcher', permission_tier: 'read', sandbox_profile: 'readonly_local_only', write_access: 'artifacts_only', data_policy: 'local_only' },
   { file: 'roles/general/kimi_code_writer/role.yaml', name: 'kimi_code_writer', permission_tier: 'execute', sandbox_profile: 'worktree_rw_no_net', write_access: 'workspace_direct', data_policy: 'cloud_allowed' },
   { file: 'roles/general/tool_runner/role.yaml', name: 'tool_runner', permission_tier: 'execute', sandbox_profile: 'worktree_rw_no_net', write_access: 'workspace_direct', data_policy: 'local_only' },
@@ -251,7 +252,7 @@ describe('built-in role permission governance', () => {
     await walk(path.join(PROJECT_ROOT, 'roles'));
     const expectedPaths = BUILTIN_ROLE_PERMISSION_MATRIX.map((entry) => entry.file).sort();
     assert.deepEqual(discovered.sort(), expectedPaths);
-    assert.equal(BUILTIN_ROLE_PERMISSION_MATRIX.length, 20);
+    assert.equal(BUILTIN_ROLE_PERMISSION_MATRIX.length, 21);
 
     for (const expected of BUILTIN_ROLE_PERMISSION_MATRIX) {
       const yaml = await fs.readFile(path.join(PROJECT_ROOT, expected.file), 'utf8');

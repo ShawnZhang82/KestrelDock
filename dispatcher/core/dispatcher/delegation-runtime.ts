@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentRegistry, AgentRegistryEntry, ValidateMcpBindingsFn } from '../agent-registry.js';
 import type { RoleRegistry } from '../registry.js';
 import type { StateStore } from '../state-store.js';
-import type { DelegationRuntimeHook, RoleDefinition, TaskAuditContext } from '../types.js';
+import type { DelegationRuntimeHook, ExternalWorkerConfig, RoleDefinition, TaskAuditContext } from '../types.js';
 import { PolicyViolationError } from '../policy.js';
 import { validateToolWorkerToolArgs } from '../tool-args-validation.js';
 import { applyPermissionProfileEnvelope } from '../permission-profile.js';
@@ -47,6 +47,7 @@ export interface CreateRuntimeDelegationArgs {
   childMaxWaitMsOverride?: number;
   agentRegistry: Pick<AgentRegistry, 'getAgent' | 'listAgents'>;
   roleRegistry: RoleRegistry;
+  workerRegistry?: { listWorkers: () => Array<Pick<ExternalWorkerConfig, 'id' | 'title' | 'enabled' | 'network_policy' | 'capabilities'>> };
   stateStore: Pick<StateStore, 'getTask' | 'listChildTasks'> & {
     hasSessionApprovalGrant?: StateStore['hasSessionApprovalGrant'];
   };
@@ -218,6 +219,7 @@ export function createRuntimeDelegationHook(args: CreateRuntimeDelegationArgs): 
       workspaceWorkdir: args.workspaceWorkdir ?? null,
       parentDataPolicy,
       roleRegistry,
+      ...(args.workerRegistry ? { workerRegistry: args.workerRegistry } : {}),
       ...(args.isGitWorkTree ? { isGitWorkTree: args.isGitWorkTree } : {}),
       stagingDir: args.proposalStagingDir ?? PROPOSAL_STAGING_DEFAULT_DIR,
       proposalId,
