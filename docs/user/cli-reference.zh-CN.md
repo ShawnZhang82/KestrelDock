@@ -50,6 +50,7 @@ Role Pack 定义任务提示词、技能、工具权限、执行策略和预期�
 
 | 命令 | 用途 |
 | --- | --- |
+| `kdk update`（别名：`kdk upgrade`） | 升级当前节点上的 KestrelDock：自动根据节点身份（Hub 控制节点 / Hub 纳管成员节点 / 独立单机节点）推荐「从 Hub 升级」或「直连 GitHub 仓库获取」，交互模式下支持手动选择来源，也支持 `--source auto\|hub\|github`、`--check`、`--version vX.Y.Z`、`--scope self\|hub\|nodes\|all`、`--no-restart`、`-y`、`--json`。 |
 | kdk fleet status --refresh | 重新探测并查看 Hub/节点健康、版本和就绪状态。 |
 | kdk fleet verify | 校验集群健康和版本一致性。 |
 | kdk fleet sync --target <id> --tag vX.Y.Z --dry-run | 预览单节点 Release 计划；默认即为 dry-run。 |

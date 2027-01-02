@@ -272,6 +272,7 @@ export const SECURITY_TEST_FILES = Object.freeze([
   'unit/p58-ux-enhancements.test.js',
   'unit/p60-onboarding-and-oob.test.js',
   'unit/mcp-remote-shell-and-instructions.test.js',
+  'unit/cli-update-command.test.js',
 ]);
 
 /**

@@ -50,6 +50,7 @@ Use pairing codes for interactive onboarding and registered OAuth clients for pe
 
 | Command | Purpose |
 | --- | --- |
+| `kdk update` (alias: `kdk upgrade`) | Upgrade KestrelDock on this node. Auto-detects node role (`hub` / `member` / `standalone`) to recommend Hub-managed vs direct GitHub upgrade, and lets interactive users choose manually (`--source auto\|hub\|github`, `--check`, `--version vX.Y.Z`, `--scope self\|hub\|nodes\|all`, `--no-restart`, `-y`, `--json`). |
 | kdk fleet status --refresh | Inspect Hub/node health, versions, and readiness with fresh probes. |
 | kdk fleet verify | Verify fleet health and version alignment. |
 | kdk fleet sync --target <id> --tag vX.Y.Z --dry-run | Preview one node's Release plan; dry-run is the default. |

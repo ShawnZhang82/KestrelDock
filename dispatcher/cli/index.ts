@@ -47,6 +47,12 @@ import type {
 } from '../core/types.js';
 import { KestrelDockWebServer } from '../web/server.js';
 import { formatDoctorReport, openBrowserUrl, runDoctorCheck, runInteractiveSetup } from './onboarding-commands.js';
+import {
+  formatKdkUpdateSummary,
+  normalizeUpdateScopeOption,
+  normalizeUpdateSourceOption,
+  runKdkUpdateCommand,
+} from './update-command.js';
 import { loadOpsAutonomyConfig } from '../core/ops-autonomy-config.js';
 import { loadOpsHubConfig } from '../core/ops-hub-config.js';
 import { OPS_ACTION_KINDS } from '../core/ops-types.js';
@@ -67,6 +73,8 @@ function parseArgs(argv: string[]): ParsedArgs {
     const token = argv[i]!;
     if (token === '-f') {
       flags['follow'] = true;
+    } else if (token === '-y') {
+      flags['yes'] = true;
     } else if (token.startsWith('--')) {
       const eqIdx = token.indexOf('=');
       if (eqIdx > 0) {
@@ -108,6 +116,7 @@ Quick Start (Most Common Commands):
   setup                       60-second interactive wizard to connect your first cloud or local model
   web [--open] [--port <n>]   Launch Web Dashboard Control Plane at http://127.0.0.1:8787 (--open opens browser)
   doctor [--json]             Check runtime, model reachability, tools, ports & MCP clients with fix hints
+  update [--source auto|hub|github] [--check]  Upgrade KestrelDock (auto-detects Hub vs GitHub; interactive or flag choice)
   install mcp [--dry-run]     One-command setup for local stdio MCP clients (antigravity/claude/gemini/cursor/kimi)
   status                      Inspect local profile, backend health, memory pressure, and task counts
   serve [--port <n>]          Start remote Streamable HTTP MCP gateway (/mcp & /mcp/ro + OAuth 2.1 + federation)`);
@@ -211,6 +220,17 @@ All Commands:
   hygiene [--dry-run]         Clean stale sandbox temp dirs and orphaned worktrees (--max-age-minutes <n>)
   backup <subcommand>         Lightweight SHA-256-verified SQLite + YAML backup & restore (create | verify | restore)
   fleet <subcommand>          Hub star-topology fleet status, health verify, and sync plan (status | verify | sync)
+  update [options]            Upgrade KestrelDock (alias: upgrade) — auto-detects node identity (Hub/member/standalone)
+    --source <auto|hub|github>  Upgrade source: auto (recommended by node role), hub (via ops-hub.yaml), or github (direct)
+    --check | --dry-run       Check latest version & preview upgrade plan without modifying files
+    --version <vX.Y.Z>        Pin target release tag (alias: --tag)
+    --scope <self|hub|nodes|all>  Hub-node rollout scope (default: self; hub/nodes/all orchestrates fleet upgrade)
+    --nodes <id1,id2>         Restrict fleet/Hub upgrade target node IDs
+    --hub-url <url>           Explicit Hub origin when updating via Hub (pair with --hub-token)
+    --repo <owner/repo>       Override GitHub repository slug (default: ShawnZhang82/KestrelDock)
+    --force                   Force reinstall even if already at target version
+    --no-restart              Stage/install update without restarting background services
+    --yes | -y                Skip interactive source selection and confirmation prompts
   ops <subcommand>            Fleet operations view via OpsHub (status | autonomy | ledger)
     ops status [--json] [--refresh]   Show Hub-authoritative fleet nodes (or local-direct snapshot)
     ops autonomy [--json]             Show effective ops autonomy policy and circuit breakers
@@ -1795,6 +1815,43 @@ async function main(): Promise<void> {
           console.log(JSON.stringify(report, null, 2));
         } else {
           console.log(formatDoctorReport(report));
+        }
+        break;
+      }
+      case 'update':
+      case 'upgrade': {
+        await dispatcher.init({ recoverOrphaned: false });
+        const rawSource = strFlag(parsed.flags, 'source');
+        const rawScope = strFlag(parsed.flags, 'scope');
+        const rawTag = strFlag(parsed.flags, 'version') ?? strFlag(parsed.flags, 'tag') ?? parsed.positionals[0];
+        const normalizedTag = rawTag?.trim()
+          ? (rawTag.trim().startsWith('v') ? rawTag.trim() : `v${rawTag.trim()}`)
+          : undefined;
+        const rawNodes = strFlag(parsed.flags, 'nodes');
+        const targetNodes = rawNodes
+          ? rawNodes.split(',').map((s) => s.trim()).filter(Boolean)
+          : undefined;
+        const result = await runKdkUpdateCommand(dispatcher, {
+          source: normalizeUpdateSourceOption(rawSource),
+          scope: normalizeUpdateScopeOption(rawScope),
+          targetTag: normalizedTag,
+          targetNodes,
+          repo: strFlag(parsed.flags, 'repo'),
+          hubUrl: strFlag(parsed.flags, 'hub-url'),
+          hubToken: strFlag(parsed.flags, 'hub-token'),
+          checkOnly: boolFlag(parsed.flags, 'check') || boolFlag(parsed.flags, 'dry-run'),
+          force: boolFlag(parsed.flags, 'force'),
+          restartServices: !boolFlag(parsed.flags, 'no-restart'),
+          yes: boolFlag(parsed.flags, 'yes'),
+          json: asJson,
+        });
+        if (asJson) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          console.log(formatKdkUpdateSummary(result));
+        }
+        if (!result.ok) {
+          process.exitCode = 1;
         }
         break;
       }

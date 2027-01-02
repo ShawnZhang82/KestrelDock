@@ -820,7 +820,7 @@ export async function prunePreviousHubPackageDirs(
   return removed;
 }
 
-async function stageVerifiedPackageDir(
+export async function stageVerifiedPackageDir(
   cachedPath: string,
   stagingDir: string,
   expectedVersion: string,
