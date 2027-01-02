@@ -578,6 +578,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           temperature: 0.1,
           onTextDelta: (delta) => ctx.onTextDelta?.(delta),
           onFailover: (ev) => {
+            ctx.onTextDelta?.('', { reset: true });
             ctx.onEvent({ type: 'backend_failover', ...ev });
           },
         },
@@ -654,6 +655,7 @@ export class GenericAgentAdapter implements WorkerAdapter {
           temperature: 0.1,
           onTextDelta: (delta) => ctx.onTextDelta?.(delta),
           onFailover: (ev) => {
+            ctx.onTextDelta?.('', { reset: true });
             ctx.onEvent({ type: 'backend_failover', ...ev });
           },
         },

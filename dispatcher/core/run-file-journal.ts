@@ -15,6 +15,8 @@ export interface RunFileJournalEntry {
   snapshotFile?: string;
   beforeSha256: string | null;
   beforeSizeBytes: number;
+  afterRecorded?: boolean;
+  afterExisted?: boolean;
   afterSha256: string | null;
   afterSizeBytes: number;
   capturedAt: string;
@@ -355,12 +357,27 @@ export function captureBeforeFileMutation(params: {
     ...(snapshotFile ? { snapshotFile } : {}),
     beforeSha256,
     beforeSizeBytes,
+    afterRecorded: false,
+    afterExisted: existed,
     afterSha256: null,
     afterSizeBytes: 0,
     capturedAt: now,
     updatedAt: now,
   };
   saveManifest(params.runDir, manifest);
+}
+
+export function discardUncommittedJournal(runDir: string): void {
+  const manifest = loadManifest(runDir);
+  if (!manifest) return;
+  const hasCommitted = Object.values(manifest.entries).some((e) => e.afterRecorded !== false);
+  if (!hasCommitted) {
+    try {
+      fs.rmSync(journalDirOf(runDir), { recursive: true, force: true });
+    } catch {
+      // best effort cleanup
+    }
+  }
 }
 
 export function recordAfterFileMutation(params: {
@@ -375,8 +392,10 @@ export function recordAfterFileMutation(params: {
   const entry = manifest.entries[target.relPath];
   if (!entry) return;
 
+  entry.afterRecorded = true;
   if (fs.existsSync(target.absPath)) {
     const lst = fs.lstatSync(target.absPath);
+    entry.afterExisted = true;
     if (lst.isFile() && !lst.isSymbolicLink() && lst.size <= MAX_FILE_SNAPSHOT_BYTES) {
       const buf = fs.readFileSync(target.absPath);
       entry.afterSha256 = sha256Buffer(buf);
@@ -386,6 +405,7 @@ export function recordAfterFileMutation(params: {
       entry.afterSizeBytes = lst.size;
     }
   } else {
+    entry.afterExisted = false;
     entry.afterSha256 = null;
     entry.afterSizeBytes = 0;
   }
@@ -416,9 +436,25 @@ export function previewRunRollback(runDir: string): RunRollbackPreview {
     };
   }
 
+  const committedEntries = Object.values(manifest.entries)
+    .filter((e) => e.afterRecorded !== false)
+    .sort((a, b) => a.path.localeCompare(b.path));
+  if (committedEntries.length === 0) {
+    return {
+      available: false,
+      already_rolled_back: false,
+      rolled_back_at: null,
+      workspace_root: manifest.workspaceRoot,
+      diff_available: fs.existsSync(diffPath),
+      changed_files: [],
+      conflict_count: 0,
+      files: [],
+    };
+  }
+
   const files: RunRollbackFilePreview[] = [];
   let conflictCount = 0;
-  for (const entry of Object.values(manifest.entries).sort((a, b) => a.path.localeCompare(b.path))) {
+  for (const entry of committedEntries) {
     const action: 'restore' | 'delete' = entry.existed ? 'restore' : 'delete';
     const target = resolveSafeWorkspaceTarget(manifest.workspaceRoot, entry.path);
     if (!target.ok) {
@@ -488,6 +524,19 @@ export function previewRunRollback(runDir: string): RunRollbackPreview {
       continue;
     }
 
+    if (entry.afterExisted === false) {
+      conflictCount += 1;
+      files.push({
+        path: entry.path,
+        action,
+        rollbackable: true,
+        conflict: true,
+        current_state: 'modified_externally',
+        reason: 'file_recreated_after_delete',
+      });
+      continue;
+    }
+
     const buf = fs.readFileSync(target.absPath);
     const curSha = sha256Buffer(buf);
     const conflict = entry.afterSha256 !== null && curSha !== entry.afterSha256;
@@ -539,7 +588,14 @@ export function executeRunRollback(
   const deleted: string[] = [];
   const skipped: string[] = [];
 
-  for (const entry of Object.values(manifest.entries).sort((a, b) => a.path.localeCompare(b.path))) {
+  const committedEntries = Object.values(manifest.entries)
+    .filter((e) => e.afterRecorded !== false)
+    .sort((a, b) => a.path.localeCompare(b.path));
+  if (committedEntries.length === 0) {
+    throw new PolicyViolationError('rollback_unavailable', 'No committed file mutations exist to roll back for this task.');
+  }
+
+  for (const entry of committedEntries) {
     if (!entry.rollbackable) {
       skipped.push(entry.path);
       continue;

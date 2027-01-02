@@ -68,7 +68,10 @@ export function SetupWizardModal({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setApiKey('');
+      return;
+    }
     setStep(1);
     setErrorState(null);
     setResult(null);
@@ -276,20 +279,33 @@ export function SetupWizardModal({
               <button type="button" class="pill-btn" onClick={() => onClose(true)}>
                 {zh ? '稍后再说，先逛逛' : 'Skip for now'}
               </button>
-              <button
-                type="button"
-                class="pill-btn primary"
-                data-setup-next-step
-                onClick={() => {
-                  if (scenario === 'fleet') onEnableProMode();
-                  if (onboarding?.modelReady) setStep(3);
-                  else setStep(2);
-                }}
-              >
-                {onboarding?.modelReady
-                  ? (zh ? '已检测到可用模型 → 下一步' : 'Model already ready → Next')
-                  : (zh ? '下一步：1 步接通大模型 →' : 'Next: Connect a Model →')}
-              </button>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {onboarding?.modelReady && (
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    onClick={() => {
+                      if (scenario === 'fleet') onEnableProMode();
+                      setStep(3);
+                    }}
+                  >
+                    {zh ? '保持当前模型 → 跳过' : 'Keep current model → Skip'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  class="pill-btn primary"
+                  data-setup-next-step
+                  onClick={() => {
+                    if (scenario === 'fleet') onEnableProMode();
+                    setStep(2);
+                  }}
+                >
+                  {onboarding?.modelReady
+                    ? (zh ? '下一步：切换或新增模型 →' : 'Next: Switch or Add Model →')
+                    : (zh ? '下一步：1 步接通大模型 →' : 'Next: Connect a Model →')}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -553,6 +569,15 @@ export function SetupWizardModal({
                 <span class="setup-scenario-icon">🧭</span>
                 <strong>{zh ? '30 秒界面功能导览' : '30-Second Guided Tour'}</strong>
                 <span>{zh ? '聚光灯逐一介绍对话目录、输入框、工作台与模式切换。' : 'Quick interactive spotlight walkthrough of key controls.'}</span>
+              </button>
+            </div>
+
+            <div class="setup-footer">
+              <button type="button" class="pill-btn" onClick={() => setStep(2)}>
+                ← {zh ? '更换其他模型' : 'Switch another model'}
+              </button>
+              <button type="button" class="pill-btn primary" onClick={() => onClose(true)}>
+                {zh ? '完成并关闭' : 'Done'}
               </button>
             </div>
           </div>

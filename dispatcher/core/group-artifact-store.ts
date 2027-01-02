@@ -275,6 +275,12 @@ export function restoreArtifactVersion(
   const stem = (rawExt ? base.slice(0, -rawExt.length) : base) || 'artifact';
   const sourceRelPath = `versions/${stem}-v${targetVersion}${ext}`;
   const sourceReal = resolveWorkspaceFileSafe(workspaceDir, sourceRelPath);
+  const st = fs.statSync(sourceReal);
+  if (!st.isFile()) throw new Error(`Snapshot version v${targetVersion} is not a regular file`);
+  if (st.size === 0) throw new Error(`Snapshot version v${targetVersion} is empty`);
+  if (st.size > MAX_ARTIFACT_SNAPSHOT_BYTES) {
+    throw new Error(`Snapshot version v${targetVersion} exceeds ${Math.round(MAX_ARTIFACT_SNAPSHOT_BYTES / (1024 * 1024))} MB limit`);
+  }
   const buf = fs.readFileSync(sourceReal);
   if (buf.byteLength === 0) throw new Error(`Snapshot version v${targetVersion} is empty`);
   const canonicalAbs = assertSafeWritePath(workspaceDir, clean);

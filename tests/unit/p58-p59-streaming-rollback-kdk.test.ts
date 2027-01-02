@@ -222,6 +222,25 @@ test('P58.2b: RunFileJournal computes unified diff, detects external conflicts, 
       fs.rmSync(runDir2, { recursive: true, force: true });
     }
 
+    // Uncommitted pre-capture journal entries are never rollbackable, and recreated-after-delete files trigger conflict
+    const runDir3 = makeTmpDir('kdk-journal-uncommitted-');
+    try {
+      const delFile = path.join(ws, 'will-delete.txt');
+      fs.writeFileSync(delFile, 'orig\n', 'utf8');
+      captureBeforeFileMutation({ runDir: runDir3, workspaceRoot: ws, relativePath: 'will-delete.txt' });
+      assert.equal(previewRunRollback(runDir3).available, false, 'uncommitted journal must not appear rollbackable');
+      fs.unlinkSync(delFile);
+      recordAfterFileMutation({ runDir: runDir3, workspaceRoot: ws, relativePath: 'will-delete.txt' });
+      assert.equal(previewRunRollback(runDir3).conflict_count, 0);
+      // Recreating the deleted file externally must flag conflict
+      fs.writeFileSync(delFile, 'external-recreated\n', 'utf8');
+      const recreatedPreview = previewRunRollback(runDir3);
+      assert.equal(recreatedPreview.conflict_count, 1);
+      assert.equal(recreatedPreview.files[0]?.reason, 'file_recreated_after_delete');
+    } finally {
+      fs.rmSync(runDir3, { recursive: true, force: true });
+    }
+
     // Group artifact version diff & non-destructive restore
     const gWs = makeTmpDir('kdk-p582b-group-');
     try {

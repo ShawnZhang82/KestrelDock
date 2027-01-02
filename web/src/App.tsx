@@ -1166,7 +1166,11 @@ export function App() {
               onStartTour={() => ob.setTourOpen(true)}
               onOpenAttachProject={() => {
                 if (activeChatThreadSummary) void handleThreadMenuAction(activeChatThreadSummary, 'link_project');
-                else { changeUiMode('pro', { silent: true }); navigateTo('work', 'projects'); }
+                else {
+                  changeUiMode('pro', { silent: true });
+                  navigateTo('work', 'projects');
+                  showToast('accent', lang === 'zh' ? '已进入项目管理（专业模式），可随时在右上角切回简洁模式' : 'Opened Projects in Pro Mode — toggle Simple Mode anytime in the top bar');
+                }
               }}
               onOpenMcpSetup={() => navigateTo('settings', 'mcp')}
               onOpenModelSetup={() => navigateTo('settings', 'models')}

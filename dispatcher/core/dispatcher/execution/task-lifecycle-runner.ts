@@ -135,6 +135,7 @@ export class TaskLifecycleRunner {
         attempts: attemptNumber,
       });
       if (attemptNumber > 1) {
+        this.deps.liveTextStream?.reset(runId);
         this.deps.stateStore.appendEvent(runId, 'retry_attempt_started', {
           attempt: attemptNumber,
           maxRetries: existingTask?.maxRetries ?? role.max_retries,
@@ -388,9 +389,10 @@ export class TaskLifecycleRunner {
 
       // P59.2: Best-effort non-privileged `.kdk/` project extensions (instructions.md & skills/).
       // Strictly read-only & isolated so missing or malformed `.kdk/` files never disrupt normal runs.
+      const tenantIdForHooks = taskRecordForSession?.auditContext?.tenantId ?? undefined;
       if (request.project) {
         try {
-          const projRec = this.deps.projectManager.getProject(request.project);
+          const projRec = this.deps.projectManager.getProject(request.project, { tenantId: tenantIdForHooks });
           if (projRec && this.deps.projectManager.isLocalProject(projRec)) {
             const projectExt = loadProjectExtensions(projRec.root_path);
             const extBlock = formatProjectExtensionsPromptBlock(projectExt, request.task);
@@ -409,7 +411,6 @@ export class TaskLifecycleRunner {
       const wfRunId = blackboardContext?.workflowRunId?.trim() || null;
       const wfStageId = blackboardContext?.stageId?.trim() || null;
       const wfBlackboardNamespaces = blackboardContext?.writeNamespaces;
-      const tenantIdForHooks = taskRecordForSession?.auditContext?.tenantId ?? undefined;
 
       const blackboardHook = wfRunId
         ? {
@@ -1341,7 +1342,9 @@ export class TaskLifecycleRunner {
       });
       finalTerminalStatus = classification.terminalStatus;
     } finally {
-      this.deps.liveTextStream?.complete(runId);
+      if (finalTerminalStatus) {
+        this.deps.liveTextStream?.complete(runId);
+      }
       await cleanupWorktreeIfNeeded();
       if (finalTerminalStatus) {
         if (request.project) {

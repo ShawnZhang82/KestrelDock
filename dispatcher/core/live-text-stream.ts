@@ -201,6 +201,10 @@ export class LiveTextStreamBus {
       clearTimeout(st.flushTimer);
       st.flushTimer = null;
     }
+    if (st.evictTimer) {
+      clearTimeout(st.evictTimer);
+      st.evictTimer = null;
+    }
     st.accumulated = '';
     st.pending = '';
     st.inThinkBlock = false;

@@ -178,7 +178,7 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
       sendJson(res, 200, dispatcher.rollbackTaskChanges(runId, { force }));
     } catch (err) {
       const code = err instanceof PolicyViolationError ? err.code : 'rollback_failed';
-      const status = code === 'rollback_conflict' || code === 'already_rolled_back' ? 409 : 400;
+      const status = code === 'rollback_conflict' || code === 'already_rolled_back' || code === 'task_still_active' ? 409 : 400;
       sendJson(res, status, {
         error: { code, message: err instanceof Error ? err.message : String(err) },
       });

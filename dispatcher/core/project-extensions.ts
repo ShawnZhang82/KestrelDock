@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { parse as parseYaml } from 'yaml';
 
 export const MAX_PROJECT_INSTRUCTIONS_BYTES = 16 * 1024;
@@ -124,22 +125,30 @@ export function loadProjectExtensions(projectRoot: string): ProjectExtensionsSum
   const verificationCheck = isSafeNonSymlinkInside(realRoot, path.join(kdkCheck.realPath, 'verification.yaml'));
   const hasVerificationYaml = verificationCheck.ok && verificationCheck.stat.isFile();
 
-  // 1. Optional `.kdk/instructions.md`
+  // 1. Optional `.kdk/instructions.md` (bounded read to prevent OOM & clean UTF-8 boundary decoding)
   let instructions: ProjectExtensionsSummary['instructions'] = null;
   const instrPath = path.join(kdkCheck.realPath, 'instructions.md');
   const instrCheck = isSafeNonSymlinkInside(realRoot, instrPath);
   if (instrCheck.ok && instrCheck.stat.isFile()) {
     try {
-      const buf = fs.readFileSync(instrCheck.realPath);
-      const truncated = buf.byteLength > MAX_PROJECT_INSTRUCTIONS_BYTES;
-      const content = (truncated ? buf.subarray(0, MAX_PROJECT_INSTRUCTIONS_BYTES) : buf)
-        .toString('utf8')
-        .trim();
+      const totalSize = instrCheck.stat.size;
+      const truncated = totalSize > MAX_PROJECT_INSTRUCTIONS_BYTES;
+      const readLimit = Math.min(totalSize, MAX_PROJECT_INSTRUCTIONS_BYTES);
+      const buf = Buffer.allocUnsafe(readLimit);
+      let bytesRead = 0;
+      const fd = fs.openSync(instrCheck.realPath, 'r');
+      try {
+        bytesRead = readLimit > 0 ? fs.readSync(fd, buf, 0, readLimit, 0) : 0;
+      } finally {
+        fs.closeSync(fd);
+      }
+      const decoder = new StringDecoder('utf8');
+      const content = decoder.write(buf.subarray(0, bytesRead)).trim();
       if (content) {
         instructions = {
           present: true,
           relativePath: '.kdk/instructions.md',
-          sizeBytes: buf.byteLength,
+          sizeBytes: totalSize,
           truncated,
           content,
         };

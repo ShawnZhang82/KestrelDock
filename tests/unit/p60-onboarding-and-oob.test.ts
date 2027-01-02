@@ -15,7 +15,7 @@ import {
   runOnboardingQuickSetup,
   scanLocalInferenceRuntimes,
 } from '../../dispatcher/core/onboarding-service.js';
-import { formatDoctorReport, runDoctorCheck } from '../../dispatcher/cli/onboarding-commands.js';
+import { formatDoctorReport, normalizeBrowserUrl, runDoctorCheck } from '../../dispatcher/cli/onboarding-commands.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
 
 function loadPureTsModule(relativePath: string): Record<string, any> {
@@ -255,6 +255,9 @@ test('P60.2 + P60.3: diagnoseChatError translates common onboarding failures and
 
   const generic = diagnoseChatError('unexpected failure', true);
   assert.equal(generic?.category, 'generic');
+  assert.equal(normalizeBrowserUrl('http://0.0.0.0:8787'), 'http://127.0.0.1:8787/');
+  assert.equal(normalizeBrowserUrl('http://[::]:8787/abc'), 'http://127.0.0.1:8787/abc');
+  assert.equal(normalizeBrowserUrl('file:///etc/passwd'), null);
 
   // Verify key structural simplifications exist in UI components
   const repoRoot = path.resolve(process.cwd());

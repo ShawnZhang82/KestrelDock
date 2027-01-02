@@ -6,6 +6,7 @@ import type { DispatchRuntimeOptions, TaskSummaryView } from '../dispatcher.js';
 import type { StateStore } from '../state-store.js';
 import {
   captureBeforeFileMutation,
+  discardUncommittedJournal,
   executeRunRollback,
   previewRunRollback,
   readRunJournalChangedFiles,
@@ -13,6 +14,7 @@ import {
   type RunRollbackPreview,
   type RunRollbackResult,
 } from '../run-file-journal.js';
+import { PolicyViolationError } from '../policy.js';
 import type { ApprovalStatus, PlatformProvider, TaskRecord, TaskStatus } from '../types.js';
 
 const execFileAsync = promisify(execFile);
@@ -180,10 +182,15 @@ export class WorktreeApprovalService {
           captureBeforeFileMutation({ runDir, workspaceRoot: task.sourceWorkspace, relativePath: relPath });
         } catch { /* best-effort pre-merge journal */ }
       }
-      await execFileAsync('git', ['apply', patchPath], {
-        cwd: task.sourceWorkspace,
-        timeout: 15000,
-      });
+      try {
+        await execFileAsync('git', ['apply', patchPath], {
+          cwd: task.sourceWorkspace,
+          timeout: 15000,
+        });
+      } catch (applyErr) {
+        discardUncommittedJournal(runDir);
+        throw applyErr;
+      }
       applied = true;
       for (const relPath of preview.changed_files) {
         try {
@@ -278,6 +285,18 @@ export class WorktreeApprovalService {
   public rollbackTaskChanges(runId: string, options: { force?: boolean } = {}): RunRollbackResult {
     const task = this.stateStore.getTask(runId);
     if (!task) throw new Error(`Unknown run_id: ${runId}`);
+    if (
+      task.status === 'queued' ||
+      task.status === 'preparing' ||
+      task.status === 'running' ||
+      task.status === 'validating' ||
+      task.status === 'retry_wait'
+    ) {
+      throw new PolicyViolationError(
+        'task_still_active',
+        `Cannot roll back task ${runId} while it is still '${task.status}'. Wait for completion or cancel the task first.`,
+      );
+    }
     const result = executeRunRollback(this.stateStore.getRunDir(runId), options);
     this.stateStore.appendEvent(runId, 'task_rolled_back', {
       restored: result.restored,

@@ -150,12 +150,13 @@ export async function runDoctorCheck(
   // 4. Local tooling (git / rg / sandbox)
   const hasGit = commandExists('git');
   const hasRg = commandExists('rg');
+  const missingTools = [!hasGit ? 'git' : '', !hasRg ? 'ripgrep (rg)' : ''].filter(Boolean);
   checks.push({
     id: 'local_tools',
     label: 'Local tools & sandbox',
     status: hasGit ? 'ok' : 'warn',
     detail: `git=${hasGit ? 'ok' : 'missing'}, rg=${hasRg ? 'ok' : 'missing'}, sandbox=${dispatcher.config.platform.sandbox_provider}`,
-    ...(!hasGit || !hasRg ? { fixCommand: 'Install git and ripgrep (rg) for best workspace analysis experience' } : {}),
+    ...(missingTools.length > 0 ? { fixCommand: `Install ${missingTools.join(' and ')} for faster workspace analysis` } : {}),
   });
 
   // 5. Local ports (8787 Dashboard, 8790 Gateway)
@@ -370,25 +371,47 @@ export async function runInteractiveSetup(dispatcher: KestrelDockDispatcher): Pr
     console.log('  kdk web --open     # Start Web Dashboard and open in browser');
     console.log('  kdk install mcp    # Connect local MCP client (Claude / Cursor / Antigravity)');
     console.log('  kdk doctor         # Re-check environment health');
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    const name = err instanceof Error ? err.name : '';
+    if (code === 'ERR_USE_AFTER_CLOSE' || name === 'AbortError') {
+      console.log('\nSetup cancelled.');
+      return;
+    }
+    throw err;
   } finally {
     rl.close();
   }
 }
 
+export function normalizeBrowserUrl(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.hostname === '0.0.0.0' || u.hostname === '::' || u.hostname === '[::]') {
+      u.hostname = '127.0.0.1';
+    }
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function openBrowserUrl(url: string): boolean {
-  if (!/^https?:\/\//i.test(url)) return false;
+  const safeUrl = normalizeBrowserUrl(url);
+  if (!safeUrl) return false;
   try {
     let cmd: string;
     let args: string[];
     if (process.platform === 'darwin') {
       cmd = 'open';
-      args = [url];
+      args = [safeUrl];
     } else if (process.platform === 'win32') {
       cmd = 'cmd';
-      args = ['/c', 'start', '', url];
+      args = ['/c', 'start', '', safeUrl];
     } else {
       cmd = 'xdg-open';
-      args = [url];
+      args = [safeUrl];
     }
     const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
     child.on('error', () => {
