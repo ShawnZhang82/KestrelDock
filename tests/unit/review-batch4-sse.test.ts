@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import test from 'node:test';
 import { SseStreamManager } from '../../dispatcher/web/sse.js';
+import { createWebModuleLoader } from '../helpers/web-test-harness.js';
 
 class FakeRes extends EventEmitter {
   chunks: string[] = [];
@@ -124,7 +125,63 @@ test('BUG-066: task SSE pauses cursor advancement under backpressure, resumes lo
   }
 });
 
-test('BUG-072: TaskDetailModal cancel confirmation text follows current language prop', () => {
-  const source = fs.readFileSync(path.join(process.cwd(), 'web/src/features/work/TaskDetailModal.tsx'), 'utf8');
-  assert.ok(source.includes('zh ? `确认取消任务 ${runId}？` : `Cancel task ${runId}?`'));
+test('BUG-072: TaskDetailModal cancel confirmation text follows current language prop', async () => {
+  const confirmations: Array<{ title?: string; message?: string }> = [];
+  const cancelledIds: string[] = [];
+  const loader = createWebModuleLoader({
+    mocks: {
+      'lib/api': {
+        api: {
+          getTaskDetail: async (runId: string) => ({
+            task: { runId, status: 'running', role: 'coding/writer', created_at: '2026-12-29T00:00:00Z', node_id: 'local' },
+            events: [],
+          }),
+          getTaskDiff: async () => ({}),
+          cancelTask: async (runId: string) => { cancelledIds.push(runId); return { ok: true }; },
+        },
+        artifactDownloadUrl: () => '/dl',
+      },
+      'components/GlobalFeedbackHost': {
+        confirmAction: async (opts: { title?: string; message?: string }) => {
+          confirmations.push(opts);
+          return true;
+        },
+      },
+      'components/InspectorDrawer': { ColoredDiff: () => null },
+      'components/JsonViewer': { JsonViewer: () => null, JsonTextViewer: () => null },
+    },
+  });
+  const { TaskDetailModal } = loader.load('web/src/features/work/TaskDetailModal.tsx');
+
+  const zhModal = loader.mount(TaskDetailModal, {
+    zh: true,
+    runId: 'run_zh_72',
+    onClose: () => {},
+    onSelectRun: () => {},
+    onRefreshList: () => {},
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  zhModal.rerender();
+  assert.ok(zhModal.query('[data-cancel-task]'), 'running task shows cancel button in zh');
+  zhModal.click('[data-cancel-task]');
+  await new Promise((r) => setTimeout(r, 10));
+  zhModal.unmount();
+
+  const enModal = loader.mount(TaskDetailModal, {
+    zh: false,
+    runId: 'run_en_72',
+    onClose: () => {},
+    onSelectRun: () => {},
+    onRefreshList: () => {},
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  enModal.rerender();
+  assert.ok(enModal.query('[data-cancel-task]'), 'running task shows cancel button in en');
+  enModal.click('[data-cancel-task]');
+  await new Promise((r) => setTimeout(r, 10));
+  enModal.unmount();
+
+  assert.equal(confirmations[0]?.message, '确认取消任务 run_zh_72？');
+  assert.equal(confirmations[1]?.message, 'Cancel task run_en_72?');
+  assert.deepEqual(cancelledIds, ['run_zh_72', 'run_en_72']);
 });

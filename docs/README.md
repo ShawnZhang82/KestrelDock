@@ -27,8 +27,9 @@ KestrelDock (`kdk` / `kestreldock`) documentation is organized by audience so us
 
 | Document | Description |
 | --- | --- |
-| [Engineering Module & Bug-Hunting Index](./dev/README.md) | Master map linking feature areas and bug symptoms to design docs and source files (aligned with `v0.14.0` subtree counts across all 195 `.ts` files). |
-| [System Architecture](./dev/architecture.md) | Authoritative `v0.14.0` architecture: Core/Backends/Pro/Web boundaries, editions, 4 pluggable layers, session ownership and domain-collaboration security invariants. |
+| [One-Page Architecture Map](./dev/architecture-map.md) | `v0.16.1+` 1-page module map, dependency boundaries, and CI line-count invariants across `dispatcher/` (249 `.ts` files) and `web/src/`. |
+| [Engineering Module & Bug-Hunting Index](./dev/README.md) | Master map linking feature areas and bug symptoms to design docs and source files (see `architecture-map.md` for latest `v0.16.1+` module layout). |
+| [System Architecture](./dev/architecture.md) | Authoritative system architecture: Core/Backends/Pro/Web boundaries, editions, 4 pluggable layers, session ownership and domain-collaboration security invariants. |
 | [Dispatcher, Policy, MCP & Gateway](./dev/dispatcher-and-security.md) | Admission control, decomposed dispatcher services, SQLite repositories, role/skill layers, scheduler, frozen prefix, MCP server/tool groups, OAuth 2.1 gateway & recovery. |
 | [Workers, Model Routing & Layered Readiness](./dev/worker-routing-and-readiness.md) | Multi-key `ResilientBackendRouter`, `ModelProber`, loopback proxy, CLI/ACP adapters, inference modes, P27 routing/degradation, and P29 3-tier readiness. |
 | [Agent Runtime, Teams, Schedules & Registry](./dev/agent-runtime-and-registry.md) | Agent Registry V2, P14 Execution Fabric, teams/schedules/memory, ops-assistant, General→Domain Specialist in-thread collaboration pattern & checklist for future specialists. |
@@ -37,9 +38,9 @@ KestrelDock (`kdk` / `kestreldock`) documentation is organized by audience so us
 | [Sandboxes & Cross-Platform Providers](./dev/sandboxes-and-platforms.md) | macOS Seatbelt, Linux unprivileged `bwrap` + inference broker, Windows `windows_restricted` Job Objects, Docker fail-closed, and path hardening. |
 | [Observability, Assets, Lifecycle & Web UI](./dev/observability-assets-and-lifecycle.md) | Tracing, metrics, incidents, guarded ops runbooks, Run Data Assets, retention/backup, and Dashboard v3 static serving + modular REST routers (`web/src` Preact frontend). |
 | [Prompt Engineering Guidelines](./dev/prompt-engineering-guidelines.md) | Design rules for `roles/*/SOUL.md`, shared skills, and custom Agent prompts (Chinese). |
-| [Development & Release Guide](./dev/development.md) ([中文](./dev/development.zh-CN.md)) | Local build, test suites, 196-file security gate allowlist, and maintainer release flow. |
-| [Unified Development Roadmap](./dev/roadmap.md) | Concise active roadmap: product direction, normative rules, P0–P45 status summary, and open/deferred inventory (full historical specs/changelog in [archive](./archive/roadmap-history-2026-12.md)). |
-| [Bug & Fix Tracker](./dev/bug-tracker.md) | Tracked codebase & live E2E audit findings (`BUG-001`–`BUG-051`) and regression verification log. |
+| [Development & Release Guide](./dev/development.md) ([中文](./dev/development.zh-CN.md)) | Local build, test suites, 264-file security gate allowlist, and maintainer release flow. |
+| [Unified Development Roadmap](./dev/roadmap.md) | Concise active roadmap: product direction, normative rules, P0–P60 milestone status summary, and open/deferred inventory (full historical specs/changelog in [archive](./archive/roadmap-history-2026-12.md)). |
+| [Bug & Fix Tracker](./dev/bug-tracker.md) | Tracked codebase & live E2E audit findings (`BUG-001`–`BUG-151`) and regression verification log. |
 | [Low-level Deploy Scripts](../scripts/deploy/README.md) | Artifact build, verify, and install script reference. |
 
 ### 3. External AI Host Integration (`docs/integrations/`)
@@ -83,8 +84,9 @@ KestrelDock（`kdk` / `kestreldock`）文档按**受众与用途**分为四层�
 
 | 文档 | 说明 |
 | --- | --- |
-| [研发模块设计总索引 & Bug 定位表](./dev/README.md) | **修 Bug 入口**：按症状/模块秒查对应设计文档与核心源码文件（对齐 `v0.14.0` 全部 195 个 `.ts` 文件的子树分布与核心清单）。 |
-| [系统架构总览](./dev/architecture.md) | 对齐 `v0.14.0` 的现行架构：Core/Backends/Pro/Web 边界、多版型、四层抽象、会话归属与领域协作安全不变量。 |
+| [模块架构与目录导览图（v0.16.1+ 一页速查）](./dev/architecture-map.md) | 现行一页纸模块地图：覆盖 `dispatcher/` 249 个 `.ts` 文件（含 P57 拆分域、P58 流式/回滚、P59 `.kdk/` 扩展、P60 新手引导）与 `web/src/` 前端边界。 |
+| [研发模块设计总索引 & Bug 定位表](./dev/README.md) | **修 Bug 入口**：按症状/模块秒查对应设计文档与核心源码文件（最新模块布局配合 `architecture-map.md` 使用）。 |
+| [系统架构总览](./dev/architecture.md) | 现行架构：Core/Backends/Pro/Web 边界、多版型、四层抽象、会话归属与领域协作安全不变量。 |
 | [调度核心、安全策略、MCP 与网关](./dev/dispatcher-and-security.md) | Dispatcher 模块化服务与状态机、SQLite 仓储分层、Role/Skill 体系、调度器、冻结前缀、MCP 分组与 OAuth 2.1 网关。 |
 | [Worker、模型路由与三层就绪体系](./dev/worker-routing-and-readiness.md) | 多 Key 路由、Nonce 推理探活、环回代理、CLI/ACP 执行、推理模式、P27 能力路由/显式降级与 P29 三层健康。 |
 | [Agent 运行时、多 Agent 协作与常驻调度](./dev/agent-runtime-and-registry.md) | Agent Registry V2、P14 Execution Fabric、常驻定时与协作记忆、运维管家、通用助手→领域专属助手同会话转交模式与未来新增领域 Agent 标准接入清单。 |
@@ -93,9 +95,9 @@ KestrelDock（`kdk` / `kestreldock`）文档按**受众与用途**分为四层�
 | [跨平台沙箱与 OS 抽象设计](./dev/sandboxes-and-platforms.md) | macOS Seatbelt、Linux 非特权 `bwrap` + 推理代理、Windows Job Object、Docker fail-closed 与路径/软链防逃逸。 |
 | [可观测性、数据资产、生命周期与 Web UI](./dev/observability-assets-and-lifecycle.md) | 链路追踪、统一指标、事件告警与受控运维、数据资产、保留隔离/备份与 Dashboard v3 静态服务（10 个 REST 路由模块 + `web/src` Preact 工作台前端）。 |
 | [提示词编写规范与 SOUL.md 指南](./dev/prompt-engineering-guidelines.md) | Google 2026 提示词工程原则在 KestrelDock 内置 Role 与自定义 Agent 中的落地规范。 |
-| [本地开发与发布指南](./dev/development.zh-CN.md)（[EN](./dev/development.md)） | 开发构建、全量与 196 个安全回归测试文件门禁、`ship` / `release` 发版流程。 |
-| [统一研发路线图](./dev/roadmap.md) | 精简现行路线图：产品方向、规范规则、P0–P45 里程碑状态总表与待开发/暂缓清单（完整历史逐项记录见[归档快照](./archive/roadmap-history-2026-12.md)）。 |
-| [Bug 与修复跟踪清单](./dev/bug-tracker.md) | 历次代码审计与实机验收缺陷（`BUG-001`–`BUG-051`）根因、修复与安全回归闭环记录。 |
+| [本地开发与发布指南](./dev/development.zh-CN.md)（[EN](./dev/development.md)） | 开发构建、全量与 264 个安全回归测试文件门禁、`ship` / `release` 发版流程。 |
+| [统一研发路线图](./dev/roadmap.md) | 精简现行路线图：产品方向、规范规则、P0–P60 里程碑状态总表与待开发/暂缓清单（完整历史逐项记录见[归档快照](./archive/roadmap-history-2026-12.md)）。 |
+| [Bug 与修复跟踪清单](./dev/bug-tracker.md) | 历次代码审计与实机验收缺陷（`BUG-001`–`BUG-151`）根因、修复与安全回归闭环记录。 |
 | [底层部署工件脚本说明](../scripts/deploy/README.md) | 工件构建、校验与底层安装辅助脚本参考。 |
 
 ### 三、外部 AI 宿主集成（`docs/integrations/`）

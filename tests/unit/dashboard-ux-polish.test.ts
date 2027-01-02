@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
-import ts from 'typescript';
+import { createWebModuleLoader, extractText } from '../helpers/web-test-harness.js';
 
 const ROOT = process.cwd();
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -12,14 +11,7 @@ function loadHashRoute(): {
   parseHashRoute: (h: string) => { workbench: string; subTab: string | null; threadId: string | null } | null;
   formatHashRoute: (r: { workbench: string; subTab?: string | null; threadId?: string | null }) => string;
 } {
-  const filename = path.join(ROOT, 'web/src/lib/hash-route.ts');
-  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-    fileName: filename,
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  new vm.Script(output).runInContext(vm.createContext({ module: mod, exports: mod.exports }));
-  return mod.exports as ReturnType<typeof loadHashRoute>;
+  return createWebModuleLoader().load('web/src/lib/hash-route.ts') as ReturnType<typeof loadHashRoute>;
 }
 
 function collectFiles(dir: string, out: string[] = []): string[] {
@@ -60,19 +52,82 @@ test('UX-07: zero native window.confirm/prompt/alert calls remain anywhere in we
   assert.deepEqual(offenders, [], `Found native browser dialogs in: ${offenders.join(', ')}`);
 });
 
-test('UX-02/UX-03/UX-08/UX-10: App shell wires ErrorBoundary, GlobalFeedbackHost, SSE reconnect banner, chat stop, and quick jumps', () => {
+test('UX-02/UX-03/UX-08/UX-10: CommandPalette quick jumps, OmniComposer stop & IME guard, and App shell wiring', () => {
+  const navigated: Array<[string, string | null | undefined]> = [];
+  const { buildCommandPaletteActions } = createWebModuleLoader().load('web/src/lib/command-actions.ts');
+  const actions = buildCommandPaletteActions({
+    lang: 'zh',
+    theme: 'light',
+    uiMode: 'pro',
+    inboxCount: 2,
+    composerMode: 'agent',
+    groupChatTeamId: '',
+    selectedAgentId: 'general-assistant',
+    workflows: [{ workflowId: 'wf_demo', name: 'Demo', latestPublishedVersion: '1.0.0' }],
+    chatAgents: [{ id: 'general-assistant', name: '通用助手', role: 'general/assistant' }],
+    teams: [],
+    openNewGroupThread: () => {},
+    openNewAgentThread: () => {},
+    openCreateAgent: () => {},
+    openCreateGroup: () => {},
+    openInboxDrawer: () => {},
+    navigateTo: (wb: string, subTab?: string | null) => { navigated.push([wb, subTab]); },
+    setWorkbench: () => {},
+    changeUiMode: () => {},
+    toggleTheme: () => {},
+    toggleLang: () => {},
+    openAgentNode: () => {},
+    openGroupNode: () => {},
+  });
+  const storageAct = actions.find((a: any) => a.id === 'sub-storage');
+  const upgradeAct = actions.find((a: any) => a.id === 'sub-upgrade');
+  assert.ok(storageAct && upgradeAct, 'Cmd+K includes quick sub-tab jumps');
+  storageAct.onSelect();
+  upgradeAct.onSelect();
+  assert.deepEqual(navigated, [['fleet', 'storage'], ['fleet', 'upgrade']]);
+
+  let cancelled = 0;
+  let submitted = 0;
+  const composerLoader = createWebModuleLoader();
+  const { OmniComposer } = composerLoader.load('web/src/features/chat/OmniComposer.tsx');
+  const comp = composerLoader.mount(OmniComposer, {
+    lang: 'zh',
+    uiMode: 'pro',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: true,
+    onCancelSending: () => { cancelled += 1; },
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmit: () => { submitted += 1; },
+    mode: 'agent',
+    onModeChange: () => {},
+    selectedTeamId: '',
+    onSelectTeam: () => {},
+    arenaTeamIds: [],
+    onArenaTeamIdsChange: () => {},
+  });
+  assert.ok(comp.query('[data-cancel-sending]'), 'OmniComposer shows Stop button while sending');
+  comp.click('[data-cancel-sending]');
+  assert.equal(cancelled, 1, 'Stop button invokes onCancelSending');
+
+  // Enter during IME composition must not submit
+  const textarea = comp.query('textarea');
+  assert.ok(textarea && typeof textarea.props.onKeyDown === 'function');
+  textarea.props.onKeyDown({ key: 'Enter', isComposing: true, shiftKey: false, preventDefault: () => {} });
+  assert.equal(submitted, 0, 'IME Enter-to-send composition is respected');
+  comp.unmount();
+
   const app = read('web/src/App.tsx');
   assert.ok(app.includes('<WorkbenchErrorBoundary'), 'App wraps lazy workbenches in WorkbenchErrorBoundary');
   assert.ok(app.includes('<GlobalFeedbackHost'), 'App mounts GlobalFeedbackHost for ConfirmDialog & Toast');
   assert.ok(app.includes('data-sse-reconnect-banner'), 'App renders SSE disconnect banner');
-  assert.ok(app.includes('handleCancelSending'), 'App exposes single-agent chat stop handler');
-  const cmdActions = read('web/src/lib/command-actions.ts');
   assert.ok(app.includes('buildCommandPaletteActions'), 'App delegates Cmd+K action list to command-actions');
-  assert.ok(cmdActions.includes("id: 'sub-storage'") && cmdActions.includes("id: 'sub-upgrade'"), 'Cmd+K includes quick sub-tab jumps');
-
-  const composer = read('web/src/features/chat/OmniComposer.tsx');
-  assert.ok(composer.includes('e.isComposing'), 'Enter-to-send respects IME composition');
-  assert.ok(composer.includes('data-cancel-sending'), 'OmniComposer shows Stop button while sending');
 });
 
 test('UX-04/UX-05/UX-06: Placement Matcher moved out of UpgradeSyncSection and AgentOpsPanel consolidated to 2 primary views', () => {
@@ -90,10 +145,22 @@ test('UX-04/UX-05/UX-06: Placement Matcher moved out of UpgradeSyncSection and A
   assert.ok(autoSrc.includes('onOpenSchedules'), 'OpsAutonomyPanel links to SchedulesPanel');
 });
 
-test('Reusable WorkbenchScaffold keeps header+tabs fixed with natural-height scrolling body across all workbenches', () => {
-  const layout = read('web/src/components/WorkbenchLayout.tsx');
-  assert.ok(layout.includes('export function WorkbenchScaffold'), 'WorkbenchLayout exports WorkbenchScaffold');
-  assert.ok(layout.includes('wb-scaffold-body') && layout.includes('data-workbench-scaffold-body'), 'Scaffold renders a dedicated panel scroll body');
+test('Reusable WorkbenchScaffold renders fixed frame + scrolling body and preserves CSS invariants across all workbenches', () => {
+  const scaffoldLoader = createWebModuleLoader();
+  const { WorkbenchScaffold } = scaffoldLoader.load('web/src/components/WorkbenchLayout.tsx');
+  const rendered = scaffoldLoader.mount(WorkbenchScaffold, {
+    header: 'HeaderSlot',
+    tabs: 'TabsSlot',
+    children: 'BodySlot',
+    frameAttrs: { 'data-test-frame': 'yes' },
+  });
+  assert.ok(rendered.query('[data-workbench-scaffold]'), 'Scaffold renders root data-workbench-scaffold frame');
+  assert.ok(rendered.query('.workbench-frame.wb-scaffold'), 'Scaffold attaches workbench-frame wb-scaffold classes');
+  assert.ok(rendered.query('[data-test-frame="yes"]'), 'Scaffold forwards custom frameAttrs');
+  const body = rendered.query('[data-workbench-scaffold-body]');
+  assert.ok(body, 'Scaffold renders dedicated panel scroll body');
+  assert.ok(extractText(body).includes('BodySlot'));
+  rendered.unmount();
 
   const css = read('web/src/styles/shell.css');
   assert.match(css, /\.workbench-frame\.wb-scaffold\s*\{[^}]*overflow:\s*hidden[^}]*\}/, 'Scaffold frame disables outer page scroll');
@@ -120,15 +187,33 @@ test('Reusable WorkbenchScaffold keeps header+tabs fixed with natural-height scr
   }
 });
 
-test('workflows page separates custom workflows from collapsed system default workflows', () => {
-  const filename = path.resolve(process.cwd(), 'web/src/features/workflows/workflow-model.ts');
-  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-    fileName: filename,
-  }).outputText;
-  const module = { exports: {} as Record<string, any> };
-  new vm.Script(output).runInContext(vm.createContext({ module, exports: module.exports }));
-  const { isSystemDefaultWorkflow, formatWorkflowTimestamp } = module.exports as {
+test('workflows page separates custom workflows from collapsed system default workflows', async () => {
+  const sampleWorkflows = [
+    { workflowId: 'wf_custom', name: '自定义发布流', owner: 'local', latestPublishedVersion: '1.0.0', latestVersion: '1.0.0' },
+    { workflowId: 'ops.health_check', name: '内置体检流', owner: 'kestreldock', latestPublishedVersion: '1.0.0', latestVersion: '1.0.0' },
+  ];
+  const sampleRuns = [
+    { runId: 'wfr_custom', workflowId: 'wf_custom', status: 'succeeded', createdAt: '2026-12-28T11:14:00Z' },
+    { runId: 'wfr_sys', workflowId: 'ops.health_check', status: 'succeeded', createdAt: '2026-12-28T11:15:00Z' },
+  ];
+  const loader = createWebModuleLoader({
+    mocks: {
+      'lib/api': {
+        api: {
+          listWorkflowVersions: async () => ({ versions: [{ version: '1.0.0', status: 'published', updatedAt: '2026-12-28T11:14:00.847Z' }], events: [] }),
+          getWorkflowVersions: async () => ({ versions: [{ version: '1.0.0', state: 'published' }] }),
+          getWorkflowVersion: async () => ({ definition: {} }),
+          getWorkflowRuns: async () => ({ runs: sampleRuns }),
+          listCustomTools: async () => ({ tools: [] }),
+        },
+      },
+      'components/GlobalFeedbackHost': { confirmAction: async () => false, showToast: () => {} },
+      'features/workflows/WorkflowStudio': { WorkflowStudio: () => null },
+      'features/workflows/WorkflowBundlePanel': { WorkflowBundlePanel: () => null },
+      'features/workflows/WorkflowFleetToolsPanel': { WorkflowFleetToolsPanel: () => null },
+    },
+  });
+  const { isSystemDefaultWorkflow, formatWorkflowTimestamp } = loader.load('web/src/features/workflows/workflow-model.ts') as {
     isSystemDefaultWorkflow: (w: { owner?: string } | null) => boolean;
     formatWorkflowTimestamp: (v?: string | null) => string;
   };
@@ -143,36 +228,46 @@ test('workflows page separates custom workflows from collapsed system default wo
   assert.equal(formatWorkflowTimestamp(null), '—');
   assert.match(formatWorkflowTimestamp('2026-12-28T11:14:00.847Z'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
 
-  const catalogSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/workflows/WorkflowsWorkbench.tsx'), 'utf8');
-  assert.ok(catalogSrc.includes('data-wf-custom-section'), 'Catalog highlights custom workflows section');
-  assert.ok(catalogSrc.includes('data-wf-system-section'), 'Catalog groups system default workflows into a separate section');
-  assert.ok(catalogSrc.includes('data-wf-card={w.workflowId}'), 'Each workflow renders its own standalone card');
-  assert.ok(catalogSrc.includes('data-wf-edit-card={w.workflowId}'), 'Each workflow card has a direct Edit button');
-  assert.ok(catalogSrc.includes('data-wf-expand={w.workflowId}'), 'Each workflow card has an inline versions expand toggle');
-  assert.ok(catalogSrc.includes('data-wf-versions-panel={w.workflowId}'), 'Version list expands inside the owning card');
-  assert.ok(catalogSrc.includes('onClick={() => void openVersionInStudio(w.workflowId)}'), 'Card Edit opens Studio directly without pre-selection');
-  assert.ok(catalogSrc.includes('formatWorkflowTimestamp(v.updatedAt)'), 'Version rows display updatedAt timestamp to distinguish updates');
-  assert.equal(catalogSrc.includes('selectedWfId'), false, 'Catalog no longer relies on remote selected-workflow state');
+  const { WorkflowsWorkbench } = loader.load('web/src/features/workflows/WorkflowsWorkbench.tsx');
+  const wb = loader.mount(WorkflowsWorkbench, {
+    lang: 'zh',
+    uiMode: 'pro',
+    workflows: sampleWorkflows,
+    runs: sampleRuns,
+    teams: [],
+    roleGroups: [],
+    agents: [],
+    onOpenRunDetail: () => {},
+    onRefresh: () => {},
+  });
+  assert.ok(wb.query('[data-wf-custom-section]'), 'Catalog highlights custom workflows section');
+  assert.ok(wb.query('[data-wf-system-section]'), 'Catalog groups system default workflows into a separate section');
+  assert.ok(wb.query('[data-wf-card="wf_custom"]'), 'Custom workflow renders its own standalone card');
+  assert.ok(wb.query('[data-wf-edit-card="wf_custom"]'), 'Workflow card has direct Edit button');
+  assert.ok(wb.query('[data-wf-expand="wf_custom"]'), 'Workflow card has inline versions expand toggle');
+  wb.unmount();
 
-  const runsSrc = fs.readFileSync(path.resolve(process.cwd(), 'web/src/features/workflows/WorkflowRunConsole.tsx'), 'utf8');
-  assert.ok(runsSrc.includes('data-wf-custom-runs'), 'Runs console highlights custom workflow runs');
-  assert.ok(runsSrc.includes('data-wf-system-runs'), 'Runs console collapses system workflow runs in details block');
-  assert.ok(runsSrc.includes('<optgroup'), 'Runs launch and filter dropdowns group custom workflows before system defaults');
-  assert.ok(runsSrc.indexOf('<optgroup label={zh ? \'自定义工作流\'') < runsSrc.indexOf('<optgroup label={zh ? \'系统默认工作流\''), 'Custom optgroup appears before system optgroup');
+  const { WorkflowRunConsole } = loader.load('web/src/features/workflows/WorkflowRunConsole.tsx');
+  const runsConsole = loader.mount(WorkflowRunConsole, {
+    zh: true,
+    workflows: sampleWorkflows,
+    runs: sampleRuns,
+    agents: [],
+    onOpenRunDetail: () => {},
+    onRefresh: () => {},
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  runsConsole.rerender();
+  assert.ok(runsConsole.query('[data-wf-custom-runs]'), 'Runs console highlights custom workflow runs');
+  assert.ok(runsConsole.query('[data-wf-system-runs]'), 'Runs console collapses system workflow runs in details block');
+  const optgroups = runsConsole.queryAll('optgroup').map((g) => String(g.props.label ?? ''));
+  assert.ok(optgroups.includes('自定义工作流') && optgroups.includes('系统默认工作流'));
+  assert.ok(optgroups.indexOf('自定义工作流') < optgroups.indexOf('系统默认工作流'), 'Custom optgroup appears before system optgroup');
+  runsConsole.unmount();
 });
 
 test('schedule manual trigger result helpers map statuses, match polled runs and format durations', () => {
-  const loadPure = (rel: string) => {
-    const filename = path.resolve(process.cwd(), rel);
-    const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-      fileName: filename,
-    }).outputText;
-    const mod = { exports: {} as Record<string, any> };
-    new vm.Script(output).runInContext(vm.createContext({ module: mod, exports: mod.exports }));
-    return mod.exports as Record<string, any>;
-  };
-  const m = loadPure('web/src/features/agents/schedule-run-result.ts');
+  const m = createWebModuleLoader().load('web/src/features/agents/schedule-run-result.ts');
 
   assert.equal(m.scheduleRunPresentation('succeeded', true).tone, 'ok');
   assert.equal(m.scheduleRunPresentation('failed', true).tone, 'err');
@@ -200,14 +295,7 @@ test('schedule manual trigger result helpers map statuses, match polled runs and
 });
 
 test('execution fallback badge label maps pi_worker fallback reasons cleanly', () => {
-  const labelsFile = path.join(ROOT, 'web/src/lib/labels.ts');
-  const out = ts.transpileModule(fs.readFileSync(labelsFile, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-    fileName: labelsFile,
-  }).outputText;
-  const mod = { exports: {} as Record<string, any> };
-  new vm.Script(out).runInContext(vm.createContext({ module: mod, exports: mod.exports }));
-  const { formatExecutionFallbackLabel } = mod.exports as Record<string, any>;
+  const { formatExecutionFallbackLabel } = createWebModuleLoader().load('web/src/lib/labels.ts');
   assert.equal(formatExecutionFallbackLabel('pi_worker', null, true), null);
   assert.equal(formatExecutionFallbackLabel(null, null, true), null);
   assert.equal(

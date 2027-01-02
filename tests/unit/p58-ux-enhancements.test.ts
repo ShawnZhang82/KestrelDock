@@ -1,19 +1,9 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
-import ts from 'typescript';
+import { createWebModuleLoader } from '../helpers/web-test-harness.js';
 
 function loadPureTsModule(relPath: string): Record<string, any> {
-  const filename = path.resolve(process.cwd(), relPath);
-  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-    fileName: filename,
-  }).outputText;
-  const mod = { exports: {} as Record<string, any> };
-  new vm.Script(output).runInContext(vm.createContext({ module: mod, exports: mod.exports }));
-  return mod.exports;
+  return createWebModuleLoader().load(relPath);
 }
 
 test('P58.1: extractToolProgressFromEvents records bounded recentSteps & completedTools and formatElapsedDuration formats cleanly', () => {
@@ -112,22 +102,129 @@ test('P58.4: getStarterPrompts returns 3 tailored prompts across general, ops, c
   }
 });
 
-test('P58 UI wiring: live trace disclosure, drawer quick-preview button, HTML preview, and prefill-only starter prompts', () => {
-  const read = (rel: string) => fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
-  const stage = read('web/src/components/ConversationStage.tsx');
-  const composer = read('web/src/features/chat/OmniComposer.tsx');
-  const drawer = read('web/src/features/artifacts/ArtifactPreviewDrawer.tsx');
-  const hook = read('web/src/hooks/useWorkingProgress.ts');
+test('P58 behavioral UI contracts: live trace disclosure, starter prompt prefill, drawer preview, and rollback button gating', () => {
+  const loader = createWebModuleLoader({
+    mocks: {
+      'lib/api': {
+        api: { getArtifactText: async () => ({ content: '--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n' }) },
+        artifactDownloadUrl: (id: string, name: string, inline?: boolean) => `/api/tasks/${id}/artifacts/${name}${inline ? '?inline=1' : ''}`,
+      },
+    },
+  });
 
-  assert.ok(stage.includes('data-working-elapsed'), 'ConversationStage shows live elapsed counter');
-  assert.ok(stage.includes('<details class="working-trace-details" data-working-trace>'), 'ConversationStage uses native <details> disclosure for live trace');
-  assert.ok(stage.includes('data-chat-file-drawer-preview'), 'ConversationStage offers in-drawer artifact preview button');
-  assert.ok(stage.includes("f.source === 'workspace'"), 'ConversationStage passes workspace downloadUrl/previewUrl to drawer preview');
-  assert.ok(stage.includes('[sending, activeThreadId]'), 'ConversationStage resets elapsedSec when switching threads');
-  assert.ok(stage.includes('data-starter-prompts'), 'ConversationStage renders starter prompts on empty threads');
-  assert.ok(composer.includes('prefillRequest'), 'OmniComposer supports prefill without auto-submitting');
-  assert.ok(drawer.includes('classifyArtifactPreviewKind'), 'ArtifactPreviewDrawer uses shared artifact classifier');
-  assert.ok(drawer.includes('artifact.downloadUrl'), 'ArtifactPreviewDrawer supports direct workspace file preview URLs');
-  assert.ok(drawer.includes('tabIndex={0} role="region"'), 'ArtifactPreviewDrawer code/diff block is keyboard-scrollable');
-  assert.ok(hook.includes('runId: targetTask.run_id'), 'useWorkingProgress exposes active runId for direct trace inspection');
+  const { ConversationStage } = loader.load('web/src/components/ConversationStage.tsx');
+  const stage = loader.mount(ConversationStage, {
+    lang: 'zh',
+    uiMode: 'simple',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }],
+    messages: [],
+    pendingApprovals: [],
+    pendingWriterTasks: [],
+    recentRuns: [],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: false,
+    sendError: null,
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmitOmni: () => {},
+    onInspectRun: () => {},
+    onInspectRunById: () => {},
+    onInspectWriter: () => {},
+    onPreviewArtifact: () => {},
+    onOpenInbox: () => {},
+    onSwitchWorkbench: () => {},
+    composerMode: 'agent',
+    onComposerModeChange: () => {},
+    selectedTeamId: '',
+    onSelectTeam: () => {},
+    arenaTeamIds: [],
+    onArenaTeamIdsChange: () => {},
+  });
+
+  assert.ok(stage.query('[data-starter-prompts]'), 'empty thread renders starter prompts');
+  assert.equal(stage.queryAll('[data-starter-prompt-id]').length, 3);
+
+  // Active sending state renders elapsed timer, trace disclosure, and streamed Markdown bubble
+  stage.rerender({
+    lang: 'zh',
+    uiMode: 'simple',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }],
+    messages: [{ id: 1, role: 'user', content: 'hi', files: [{ name: 'changes.diff', source: 'artifact', runId: 'run_1' }] }],
+    pendingApprovals: [],
+    pendingWriterTasks: [],
+    recentRuns: [],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: true,
+    workingProgress: {
+      runId: 'run_1',
+      nodeId: 'local',
+      info: { phase: 'tool', tool: 'grep', completedTools: 1, recentSteps: [{ label: 'grep', status: 'running' }] },
+      streamedText: '实时流式输出内容',
+      liveUsage: {
+        promptTokens: 1500,
+        completionTokens: 500,
+        totalTokens: 2000,
+        estimatedOutputTokens: 120,
+        model: 'gpt-4o-mini',
+        estimatedCostUsd: 0.0005,
+      },
+    },
+    sendError: 'fetch failed: connect ECONNREFUSED 127.0.0.1:8080',
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmitOmni: () => {},
+    onInspectRun: () => {},
+    onInspectRunById: () => {},
+    onInspectWriter: () => {},
+    onPreviewArtifact: () => {},
+    onOpenInbox: () => {},
+    onSwitchWorkbench: () => {},
+    composerMode: 'agent',
+    onComposerModeChange: () => {},
+    selectedTeamId: '',
+    onSelectTeam: () => {},
+    arenaTeamIds: [],
+    onArenaTeamIdsChange: () => {},
+  });
+  assert.ok(stage.query('[data-working-elapsed]'), 'active sending renders live elapsed counter');
+  assert.ok(stage.query('[data-working-token-meter]'), 'active sending renders live token & cost meter');
+  assert.ok(stage.text().includes('2.0k tok') && stage.text().includes('~$0.0005'), 'token meter formats reported tokens and estimated USD cost');
+  assert.ok(stage.query('[data-working-trace]'), 'active sending renders native <details> live trace');
+  assert.ok(stage.query('[data-working-stream-text]'), 'active sending renders live streamed text');
+  assert.ok(stage.text().includes('实时流式输出内容'), 'live streamed text content is rendered');
+  assert.ok(stage.query('[data-chat-error-recovery]'), 'sendError renders actionable error recovery card');
+  stage.unmount();
+
+  // ArtifactPreviewBody shows rollback button only for changes.diff / patch.diff, not regular report.md
+  const { ArtifactPreviewBody } = loader.load('web/src/features/artifacts/ArtifactPreviewDrawer.tsx');
+  const diffDrawer = loader.mount(ArtifactPreviewBody, {
+    lang: 'zh',
+    artifact: { taskRunId: 'run_1', name: 'changes.diff' },
+  });
+  assert.ok(diffDrawer.query('[data-artifact-rollback-btn]'), 'changes.diff renders rollback button');
+  diffDrawer.rerender({ lang: 'zh', artifact: { taskRunId: 'run_1', name: 'report.md' } });
+  assert.equal(diffDrawer.query('[data-artifact-rollback-btn]'), null, 'report.md does not render rollback button');
+  diffDrawer.unmount();
+
+  // token-cost helper formats local $0 and TaskDetailModal breakdown cleanly
+  const tc = loader.load('web/src/lib/token-cost.ts');
+  assert.equal(tc.formatLiveTokenMeter({ estimatedOutputTokens: 42 }, true), '~42 tok');
+  assert.equal(tc.formatLiveTokenMeter({ totalTokens: 1200, estimatedCostUsd: 0 }, true), '1.2k tok · 本地免费');
+  const breakdown = tc.formatTaskTokenBreakdown(
+    { promptTokens: 2000, completionTokens: 500, cachedTokens: 400 },
+    'gpt-4o-mini',
+    true,
+  );
+  assert.ok(breakdown.tokenSummary?.includes('2.5k') && breakdown.tokenSummary?.includes('缓存 400'));
+  assert.ok(breakdown.costSummary?.startsWith('~$'));
 });

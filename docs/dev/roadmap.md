@@ -1,8 +1,8 @@
 # KestrelDock 统一研发路线图（现行版）
 
 > - **定位**：日常维护的唯一现行路线图（仅保留产品方向、规范规则、里程碑状态总表与下阶段演进计划）。
-> - **当前基线**：`main`（准备发布 **`v0.16.0`**；已完成 **P48–P57** + **P58.1b/2b**（真流式输出 + 统一 Diff/安全快照回滚）+ **P59.1/59.2**（下线旧版 `agent_workflow` 双轨 + 声明式 `.kdk/` 项目扩展契约）+ `BUG-001`–`BUG-151` 全量安全与功能硬化，全库 **零开放缺陷**）。
-> - **最近核对日期**：2027-01-02（`v0.16.0` 研发收官：方向二 `P58.1b/2b` + 方向四 `P59.1/59.2` 全量落地并通过安全门禁）。
+> - **当前基线**：`main`（已发布 **`v0.16.1`**，持续推进 `v0.16.x` 收口；已完成 **P48–P57** + **P58.1b/2b**（真流式输出 + 统一 Diff/安全快照回滚）+ **P59.1/59.2/59.3**（下线旧版 `agent_workflow` 双轨 + 声明式 `.kdk/` 项目扩展契约 + 零依赖 Preact 组件行为契约测试框架与核心 UI 单测迁移）+ **P60**（新手开箱即用与全链路引导）+ `BUG-001`–`BUG-151` 全量安全与功能硬化，全库 **零开放缺陷**）。
+> - **最近核对日期**：2027-01-02（完成 `v0.16.1` 发布后深度审计修复、**P59.3** 行为契约测试迁移与 `docs/` 基线同步）。
 > - **详细历史记录**：P0–P45 每个阶段的逐项验收清单、原始基线快照与完整变更日志表（原 2564 行版本）已原样归档在 [`docs/archive/roadmap-history-2026-12.md`](../archive/roadmap-history-2026-12.md)，避免现行路线图膨胀难读。各专题设计原理以 `docs/dev/` 下核心工程文档及 [`docs/dev/architecture-map.md`](./architecture-map.md) 为准。
 > - **产品定位**：面向个人与小团队的分布式 Agent + Workflow 控制平面；默认个人优先（`trust_mode: personal`），团队治理（`trust_mode: team`）按需开启。
 
@@ -179,7 +179,7 @@ For each completed item, record:
 | P56 | 全链路功能闭环与运维自愈增强（Eval 控制台、单聊对齐、远端观测、自动规则沉淀、事件驱动自愈与质量账本持久化） | **已完成（P56.1–P56.7，2026-12-31）**：Golden Eval Web 控制台 + `team` 用例真实团队评测、单聊工作流提炼/评测录制/成本账本对齐、联邦远端任务 Trace Timeline 与线程成本统计、记忆自动沉淀与群聊纠偏自动提议 `proposed` 规则、内部关键生命周期事件（工作流终态/节点熔断）驱动事件日程自愈、`NodeQualityLedger` 磁盘持久化跨重启保留、远端联邦群成员产出物自动拉回 Hub 快照与 HTML 浏览器验收 | 下文 P56 任务拆解 |
 | P57 | 核心大文件模块化拆分（`BUG-020` 架构债务收敛） | **已完成（Wave 1–3c 全量收官，2026-12-31）**：四大超大核心文件全部完成无环模块化拆解与合理目录重构：① `workflow-coordinator.ts`（`5,518 → 1,466` 行，-73.4%）→ `dispatcher/core/workflow/` 5 模块；② `mcp-server.ts`（`3,618 → 128` 行，-96.5%）→ `dispatcher/core/mcp/` 四域 1:1 对称目录；③ `task-execution-engine.ts`（`3,716 → 1,042` 行，-72.0%）→ `dispatcher/core/dispatcher/execution/` 3 模块；④ `web/src/App.tsx`（`2,328 → 1,497` 行，-35.7%）→ `web/src/hooks/` 6 个自定义 Hooks + `ThreadDialogs.tsx` + `command-actions.ts`；全链路在 `module-boundaries.test.ts` 锁定无反向依赖、对称性与行数上限，`BUG-020` 正式 **Fixed** | 下文 P57 进展 / `architecture-map.md` |
 | P58 | `v0.15.x / v0.16.0` 日常高频主路径打磨（Token 级流式输出、一键产物 Diff/回滚、远程节点运维、IM/移动端审批、3 概念上手收敛） | **主干已完成（P58.0–P58.2b + 远程运维/装机已落地，2027-01-02）**：已完成 `v0.15.0`/`v0.15.1` 发布、零模型 `run_node_shell` / `ops_ssh` / `ops.host-change` / `bootstrap_vps_node`；已落地 **P58.1b Token 级实时流式输出**（`LiveTextStreamBus` 纯内存合批总线 + `OpenAICompatBackend` SSE 流解析与无损降级 + ACP/generic 增量透传 + 前端流式 Markdown 气泡）与 **P58.2b 交付物统一 Diff 与安全快照回滚**（`RunFileJournal` 写前快照 + `changes.diff` 自动归档 + 冲突检测回滚 API + 抽屉内一键回滚 + 群聊版本 Diff/无损恢复）；剩余 P58.3（IM/移动端审批）与 P58.4 收尾待后续迭代 | 下文 P58–P59 规划 |
-| P59 | `v0.16.0` 轻装演进：旧双轨兼容清理、`.kdk/` 项目级标准扩展契约与测试行为契约化 | **主体已完成（P59.1 + P59.2 已落地，2027-01-02）**：① **P59.1** 正式下线旧版 `agent_workflow` 双轨代码（移除 `agent-workflow-runner.ts` / `agent-workflow-repository.ts`、5 条 `/api/agent-workflows*` 路由与 7 个冗余 MCP 工具，总 MCP 工具 88→81，保留 SQLite 历史表与 `migrateLegacyWorkflowSpec`）；② **P59.2** 落地非侵入声明式 `.kdk/` 项目扩展契约（`project-extensions.ts` 只读加载 `instructions.md`、`skills/*/SKILL.md`、`workflows/*.yaml`，严格禁符号链接与零代码执行，派单自动注入非特权项目上下文并暴露 `/api/projects/:id/extensions`）；剩余 P59.3 测试迁移持续推进 | 下文 P58–P59 规划 |
+| P59 | `v0.16.0` 轻装演进：旧双轨兼容清理、`.kdk/` 项目级标准扩展契约与测试行为契约化 | **已完成（P59.1–P59.3，2027-01-02）**：① **P59.1** 正式下线旧版 `agent_workflow` 双轨代码（移除 `agent-workflow-runner.ts` / `agent-workflow-repository.ts`、5 条 `/api/agent-workflows*` 路由与 7 个冗余 MCP 工具，保留 SQLite 历史表与 `migrateLegacyWorkflowSpec`）；② **P59.2** 落地非侵入声明式 `.kdk/` 项目扩展契约（`project-extensions.ts` 只读加载 `instructions.md`、`skills/*/SKILL.md`、`workflows/*.yaml`，严格禁符号链接与零代码执行，派单按租户作用域自动注入非特权项目上下文并暴露 `/api/projects/:id/extensions`）；③ **P59.3** 落地零依赖 Preact 组件行为契约测试框架（`tests/helpers/web-test-harness.ts`），将 P60/P58/P47/推理选择器/Dashboard UX/`TaskDetailModal` 等核心 UI 源码正则测试迁移为真实组件渲染与交互契约测试，同时完整保留 `module-boundaries.test.ts` 与静态 CSS/安全门禁 | 下文 P58–P59 规划 |
 | P60 | 新手开箱即用与全链路体验收口（后端真·就绪探测与 1-Step 配通、Web 配置向导/聚光灯导览/结构瘦身、CLI `setup`/`doctor`、场景化快速开始文档） | **已完成（P60.1–P60.4，2027-01-02）**：彻底解决全新安装占位后端「假就绪」问题，落地 `onboarding-service.ts` 本地推理自动探测 + 1-Step 原子配通 API、Web 3 步首次配置向导 + 上手清单 + 页面聚光灯导览 + 概念速查 + 报错自愈卡、简洁模式深度减负、`kdk setup`/`doctor`/`web --open`/分层 `--help` 与 3 路径快速开始文档 | 下文 P60 任务拆解 |
 
 ---
@@ -190,9 +190,8 @@ For each completed item, record:
 
 | 编号 / 项目 | 具体内容 | 优先级 / 目标版本 |
 | :--- | :--- | :---: |
-| **P58.3 轻量级 IM / 移动端审批与通知通道** | 对接 Telegram / 飞书 / 企微等轻量 Webhook/Bot（及移动端适配极简审批页），实现节点离线、长任务完成与审批门禁的离屏触达与一键放行 | **P1 · `v0.16.x`** |
-| **P58.4 新手前 5 分钟 3 概念收敛与 3 个王牌日常场景** | 简洁模式下外显概念收敛为「助手 / 群聊 / 流水线」，强化隐私本地+云端混排、带自动验收的交付流水线、多机 VPS 运维值班 3 个开箱闭环 | **P2 · `v0.16.x`** |
-| **P59.3 源码正则单测升级为行为契约测试** | 逐步将读取 `App.tsx` / 后端源码做字符串匹配的脆弱单测迁移为纯模型/HTTP/组件行为测试，同时保持 `module-boundaries.test.ts` 依赖与行数门禁 | **P2 · `v0.16.x`** |
+| **P58.3b 轻量级 IM / 移动端审批与通知通道** | 对接 Telegram / 飞书 / 企微等轻量 Webhook/Bot（及移动端适配极简审批页），实现节点离线、长任务完成与审批门禁的离屏触达与一键放行 | **P1 · `v0.16.x`** |
+| **P58.4b 新手前 5 分钟 3 概念收敛与 3 个王牌日常场景** | 在 P60 开箱向导基础上进一步沉淀「隐私本地+云端混排 / 自动验收交付流水线 / 多机 VPS 运维值班」3 套开箱闭环模板 | **P2 · `v0.16.x`** |
 | **`mac-m5` 占位部署档案清理（可选）** | 代码已修复 `not-configured` 占位档案不再误报 `managed=true`；可选从 Hub `deployment-profiles.yaml` 删除占位块 | 纯整洁性可选项 |
 
 
@@ -496,12 +495,12 @@ For each completed item, record:
   - 补齐 `dispatcher/core/mcp/handlers/ops-telemetry.ts` 中缺失的 `set_role_concurrency` 工具处理器（复用 `getTrustedApprovalActor` 鉴权与 `dispatcher.setRoleConcurrency` + 操作审计事件），并在 `tests/unit/bug-hardening-131-134.test.ts` 补齐单测。
   - 新增一页纸架构与目录导览图 [`docs/dev/architecture-map.md`](./architecture-map.md)（并接入 `docs/dev/README.md`），反映 P57 拆分后的 `workflow/`、`mcp/`、`dispatcher/execution/`、`web/src/hooks/` 清晰目录边界与不变量。
   - 发布 `v0.15.0` GitHub Release 并执行 Hub 全网托管升级，进入 1–2 周稳定实跑期。
-- **P58.1 全链路实时流式过程与实时费用透出（进行中 — P58.1a 已完成）**：
+- **P58.1 全链路实时流式过程与实时费用透出（已完成）**：
   - *P58.1a（已完成，2027-01-01）*：`extractToolProgressFromEvents` 扩展记录最近 6 步结构化工具/轮次轨迹与完成计数，`useWorkingProgress` 透出运行 `runId`/`nodeId`，`ConversationStage` 等待气泡新增实时计时器（`tabular-nums`）、执行节点标签、直达运行轨迹按钮以及默认折叠的原生 `<details>` 实时轨迹卡（不打扰短问答、长任务随时展开看进度）。
-  - *P58.1b（待推进）*：基于联邦 SSE 增量流式渲染正文输出与实时 Token 费用估算。
-- **P58.2 交付物一等公民体验（进行中 — P58.2a 已完成）**：
+  - *P58.1b（已完成，2027-01-02 · `v0.16.0 / v0.16.x`）*：落地 `LiveTextStreamBus` 纯内存增量合批总线、`OpenAICompatBackend` SSE 解析与无损降级、任务 SSE `text_delta` 推送、前端实时 Markdown 流式气泡，以及实时 Token 计数 / 预估费用透出（对话进度气泡 `[data-working-token-meter]` + `TaskDetailModal` Token/费用明细）。
+- **P58.2 交付物一等公民体验（已完成）**：
   - *P58.2a（已完成，2027-01-01）*：统一 `web/src/lib/artifact-preview.ts` 文件预览分类器，消息附件卡新增「抽屉预览 / 查看 Diff / 查看源码」按钮（不离开当前会话即可审阅代码、Markdown、JSON、Diff、图片与视频，HTML 同时保留浏览器打开与抽屉源码预览），`ArtifactPreviewDrawer` 扩展支持 `.tsx/.jsx/.css/.sql/.toml/.html/.svg` 等格式并增强键盘可滚动无障碍支持。
-  - *P58.2b（待推进）*：工作区代码修改任务一键回滚到执行前快照。
+  - *P58.2b（已完成，2027-01-02 · `v0.16.0`）*：落地 `RunFileJournal` 写前快照、`changes.diff` 自动归档、冲突检测回滚 API（含运行中 409 防护）、抽屉内一键安全回滚与群聊产物版本 Diff/无损恢复。
 - **P58.3 轻量级 IM / 移动端审批与通知通道（及云端 MCP 远程运维闭环）**：
   - *P58.3a（已完成，2027-01-01）*：落地 MCP 动态 `initialize.instructions`（覆盖 `core`/`workflow`/`ops` 与无模型节点 `backends_ok=false` 降级规则）、`run_node_shell` 零模型工具、Hub 专用 `ops_ssh` 密钥白名单底座（含明文 `sudo -S` 密码硬拦截与节点级 `allow_remote_shell` 开关）、内置 100% 零模型审批工作流 `ops.host-change`（接入 `ops-assistant` 白名单，定时巡检维持只读）、`bootstrap_vps_node` + `scripts/linux/bootstrap-new-node.sh`（支持公钥与一次性密码双模式零到一装机 Tailscale + KDK + 纳管 + 可选禁用密码登录）以及 `scripts/linux/setup-ops-ssh.sh` / `install-service.sh --ops-ssh-pubkey`。
   - *P58.3b（待推进）*：接入 Telegram / 飞书 / 企微等 Webhook/Bot 通知及移动端友好极简审批页，实现节点掉线、长任务完成与审批门禁的离屏触达。
@@ -511,15 +510,15 @@ For each completed item, record:
 
 ---
 
-### P59 `v0.16.0` 轻装演进与 `.kdk/` 项目级标准生态（规划中）
+### P59 `v0.16.0 / v0.16.x` 轻装演进、`.kdk/` 扩展契约与测试行为契约化（已完成 · 2027-01-02）
 
-- **P59.1 历史双轨债务清理**：`v0.15` 标注旧版 `agent_workflow`（表/路由/旧 MCP 工具）为 deprecated，`v0.16` 正式下线，统一收敛至 P15 Workflow 平台。
-- **P59.2 `.kdk/` 项目级标准扩展契约**：标准化项目根目录 `.kdk/`（校验 `verification.yaml`、项目级 custom tools、工作流模板与角色/助手提示词覆盖），挂载任意项目即自动获得专属能力。
-- **P59.3 测试体系行为契约化**：逐步将依赖 `fs.readFileSync` 做源码字符串正则匹配的脆弱单测迁移为行为契约测试（HTTP/模型/组件逻辑），保留并扩展 `module-boundaries.test.ts` 的无环依赖与行数天花板门禁。
+- **P59.1 历史双轨债务清理（已完成 · `v0.16.0`）**：正式下线旧版 `agent_workflow` 双轨代码（移除 `agent-workflow-runner.ts` / `agent-workflow-repository.ts`、5 条 `/api/agent-workflows*` 路由与旧 MCP 工具，保留历史表与 `migrateLegacyWorkflowSpec`），统一收敛至 P15 Workflow 平台。
+- **P59.2 `.kdk/` 项目级标准扩展契约（已完成 · `v0.16.0 / v0.16.x`）**：落地 `dispatcher/core/project-extensions.ts`，以只读、零代码执行、禁符号链接、有界字节截断方式加载项目 `.kdk/`（`instructions.md`、`skills/*/SKILL.md`、`workflows/*.yaml`、`verification.yaml`），按租户作用域自动注入非特权上下文，暴露 `GET /api/projects/:id/extensions` 与非破坏性脚手架 `POST /api/projects/:id/extensions/scaffold`，并在 Dashboard 项目详情弹窗（`ProjectExtensionsSection.tsx`）提供可视化状态、折叠预览与一键生成示例 `.kdk/`。
+- **P59.3 测试体系行为契约化（已完成 · `v0.16.x`）**：新增零依赖 Preact 组件行为契约测试框架 [`tests/helpers/web-test-harness.ts`](../../tests/helpers/web-test-harness.ts)，将 P60 新手引导、P58 实时流式/预览、P47 简洁/专业分层、推理模式选择器、Dashboard UX 与 `TaskDetailModal` 取消确认等核心 UI 单测从 `fs.readFileSync` 源码正则迁移为真实组件渲染与交互断言，同时完整保留 `module-boundaries.test.ts` 的无环依赖与行数天花板门禁及静态 CSS/安全护栏。
 
 ---
 
-### P60 新手开箱即用与全链路体验收口（`v0.16.x / v0.17.0` · 2027-01-02 启动）
+### P60 新手开箱即用与全链路体验收口（已完成 · `v0.16.1` · 2027-01-02）
 
 > **阶段目标**：消除全新安装“假就绪”与配置 20+ 工程字段的劝退墙，让任何用户在安装后 **60 秒内**即可接通大模型并成功发出第一轮对话，同时保留全部专业模式能力。
 

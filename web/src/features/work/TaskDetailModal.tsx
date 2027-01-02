@@ -7,6 +7,7 @@ import {
   extractTaskDiffPreview,
   isTaskCancellable,
 } from './work-models';
+import { formatTaskTokenBreakdown } from '../../lib/token-cost';
 import { JsonViewer, JsonTextViewer } from '../../components/JsonViewer';
 
 type DetailTab = 'overview' | 'diff' | 'events' | 'log' | 'artifacts';
@@ -177,6 +178,8 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
   const diff = diffRes ? extractTaskDiffPreview(diffRes) : { approvalStatus: t.approval_status || '', changedFiles: [], patchText: '', reviewRunId: null };
   const approvalStatus = diff.approvalStatus || t.approval_status || '';
   const status = t.status || '';
+  const baseModelId = str(audit['baseModelId'], 'none/deterministic');
+  const tokenCost = formatTaskTokenBreakdown(metrics, baseModelId === 'none/deterministic' ? null : baseModelId, zh);
   const kvPairs: Array<[string, string]> = [
     ['status', status || '—'],
     ['role', t.role || '—'],
@@ -186,9 +189,11 @@ export function TaskDetailModal({ zh, runId, onClose, onSelectRun, onRefreshList
     ['fallback_plan_id', t.fallback_plan_id || '-'],
     ['metrics.totalMs', numOrDash(metrics['totalMs'])],
     ['metrics.modelCalls', numOrDash(metrics['modelCalls'])],
+    ...(tokenCost.tokenSummary ? ([['metrics.tokens', tokenCost.tokenSummary] as [string, string]]) : []),
+    ...(tokenCost.costSummary ? ([['estimatedCost', tokenCost.costSummary] as [string, string]]) : []),
     ['cacheHitRatio', typeof metrics['cacheHitRatio'] === 'number' ? `${(metrics['cacheHitRatio'] * 100).toFixed(1)}%` : '—'],
     ['sandboxType', str(audit['sandboxType'], '—')],
-    ['baseModelId', str(audit['baseModelId'], 'none/deterministic')],
+    ['baseModelId', baseModelId],
     ['l1PrefixHash', str(audit['l1PrefixHash'], '').slice(0, 16) || '—'],
     ...(t.degradation_reason ? ([['degradation_reason', String(t.degradation_reason)] as [string, string]]) : []),
   ];

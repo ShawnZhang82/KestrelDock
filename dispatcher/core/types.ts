@@ -1274,6 +1274,17 @@ export interface WorkerExecutionContext {
   onEvent: (event: Record<string, unknown>) => void;
   /** P58.1b: Optional live incremental assistant text emitter (pure in-memory stream bus). */
   onTextDelta?: (delta: string, options?: { reset?: boolean }) => void;
+  /** P58.1b: Optional live cumulative token usage emitter for real-time cost/token display. */
+  onUsageUpdate?: (usage: {
+    promptTokens: number;
+    completionTokens: number;
+    cachedTokens?: number;
+    reasoningTokens?: number;
+    totalTokens: number;
+    modelCalls?: number;
+    model?: string;
+    isLocal?: boolean;
+  }) => void;
 }
 
 export type TaskFulfillment = 'complete' | 'partial' | 'context_only';

@@ -35,6 +35,7 @@ import type { WorkingProgressSnapshot } from '../hooks/useWorkingProgress';
 import { canQuickPreviewInDrawer, classifyArtifactPreviewKind } from '../lib/artifact-preview';
 import { getStarterPrompts } from '../lib/starter-prompts';
 import { diagnoseChatError } from '../lib/chat-error-recovery';
+import { formatLiveTokenMeter } from '../lib/token-cost';
 import { OnboardingChecklistCard } from './OnboardingChecklistCard';
 import type { OnboardingStatusSnapshot } from '../lib/api';
 
@@ -683,6 +684,19 @@ export function ConversationStage({
                         <span class="working-elapsed-pill mono" data-working-elapsed>
                           {formatElapsedDuration(elapsedSec)}
                         </span>
+                        {(() => {
+                          const tokenMeter = formatLiveTokenMeter(workingProgress?.liveUsage, lang === 'zh');
+                          return tokenMeter ? (
+                            <span
+                              class="status-chip mono"
+                              data-working-token-meter
+                              style={{ fontSize: '10.5px', fontVariantNumeric: 'tabular-nums' }}
+                              title={lang === 'zh' ? '实时 Token 与预估费用（流式阶段为估算值，轮次完成后更新为模型上报值）' : 'Live token count & estimated cost'}
+                            >
+                              {tokenMeter}
+                            </span>
+                          ) : null;
+                        })()}
                         {workingProgress?.nodeId && (
                           <span class="status-chip" style={{ fontSize: '10.5px' }}>
                             {workingProgress.nodeId}

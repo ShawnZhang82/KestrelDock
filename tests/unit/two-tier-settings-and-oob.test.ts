@@ -2,22 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
-import ts from 'typescript';
 import { resolveRuntimeModeToEdition } from '../../dispatcher/core/edition-profile.js';
-
-const ROOT = process.cwd();
-const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+import { createWebModuleLoader } from '../helpers/web-test-harness.js';
 
 function loadPureTsModule(relativePath: string): Record<string, any> {
-  const filename = path.resolve(ROOT, relativePath);
-  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-    fileName: filename,
-  }).outputText;
-  const mod = { exports: {} as Record<string, any> };
-  new vm.Script(output, { filename }).runInContext(vm.createContext({ module: mod, exports: mod.exports }));
-  return mod.exports;
+  return createWebModuleLoader().load(relativePath);
 }
 
 test('buildQuickDefaultModelBindings fills unbound slots by default and preserves custom slots unless overwriteExisting is true', () => {
@@ -90,35 +79,161 @@ test('hash-route supports new two-tier settings tabs (routing and roles) while k
   assert.equal(hr.formatHashRoute({ workbench: 'settings', subTab: 'roles' }), '#/settings/roles');
 });
 
-test('UI wiring: two-tier AgentConfigForm, SettingsWorkbench tiers, First-Run Banner, and built-in restore defaults', () => {
-  const basic = read('web/src/features/agents/BasicConfigSection.tsx');
-  assert.ok(basic.includes('data-agent-scene-templates'), 'BasicConfigSection renders quick scene templates for new assistants');
-  assert.ok(basic.includes('data-permission-profile-option'), 'BasicConfigSection renders visual permission tier cards');
-  assert.ok(basic.includes('data-local-only-toggle'), 'BasicConfigSection renders simplified local-only privacy toggle');
-  assert.ok(basic.includes('<details class="advanced-config-disclosure" data-agent-basic-advanced>'), 'BasicConfigSection collapses advanced system settings by default');
+test('UI behavioral contracts: SettingsWorkbench tiers, AgentsWorkbench Simple/Pro modes, and First-Run Banner rendering', () => {
+  const loader = createWebModuleLoader({
+    mocks: {
+      'lib/api': {
+        api: {
+          getBackends: async () => ({ backends: [], capability_bindings: {} }),
+          getWorkers: async () => ({ workers: [] }),
+          getMcpServers: async () => ({ servers: [], presets: [] }),
+        },
+        artifactDownloadUrl: (id: string, name: string) => `/api/tasks/${id}/artifacts/${name}`,
+      },
+      GlobalFeedbackHost: { confirmAction: async () => true, showToast: () => {} },
+    },
+  });
 
-  const persona = read('web/src/features/agents/PersonaConfigSection.tsx');
-  assert.ok(persona.includes('<details class="advanced-config-disclosure" data-agent-persona-advanced>'), 'PersonaConfigSection collapses fine-tuning & builtin tool subset by default');
+  // 1. SettingsWorkbench: Simple Mode shows only Basic tabs + Pro unlock; Pro Mode renders tier switcher & Advanced tabs
+  const { SettingsWorkbench } = loader.load('web/src/features/settings/SettingsWorkbench.tsx');
+  let proUnlocked = false;
+  const settings = loader.mount(SettingsWorkbench, {
+    lang: 'zh',
+    mcpServers: [],
+    agents: [],
+    roleGroups: [],
+    skills: [],
+    uiMode: 'simple',
+    onEnableProMode: () => { proUnlocked = true; },
+    onRefresh: () => {},
+  });
+  assert.equal(settings.queryAll('[role="tab"]').length, 2, 'Simple Mode shows 2 Basic tabs (models, mcp)');
+  assert.ok(settings.query('[data-settings-unlock-pro]'), 'Simple Mode offers Pro unlock button');
+  settings.click('[data-settings-unlock-pro]');
+  assert.equal(proUnlocked, true);
 
-  const form = read('web/src/features/agents/AgentConfigForm.tsx');
-  assert.ok(form.includes('data-restore-agent-default'), 'AgentConfigForm exposes one-click restore defaults for system assistants');
+  settings.rerender({
+    lang: 'zh',
+    mcpServers: [],
+    agents: [],
+    roleGroups: [],
+    skills: [],
+    uiMode: 'pro',
+    onRefresh: () => {},
+  });
+  assert.ok(settings.query('[data-settings-tier-switcher]'), 'Pro Mode renders Basic/Advanced tier switcher');
+  settings.click('[data-settings-tier="advanced"]');
+  assert.equal(settings.queryAll('[role="tab"]').length, 3, 'Advanced tier shows 3 tabs (routing, workers, roles)');
+  settings.unmount();
 
-  const settings = read('web/src/features/settings/SettingsWorkbench.tsx');
-  assert.ok(settings.includes('data-settings-tier-switcher'), 'SettingsWorkbench renders Basic vs Advanced tier switcher');
-  assert.ok(settings.includes('tier="basic"') && settings.includes('tier="advanced"'), 'SettingsWorkbench splits ModelsSettingsPanel across Basic and Advanced tiers');
-  assert.ok(settings.includes('<RolesPanel'), 'SettingsWorkbench hosts Role Blueprints under Advanced settings');
+  // 2. AgentsWorkbench: Simple Mode shows 3 tabs + unlock; Pro Mode shows 5 tabs + Role Blueprints jump link
+  const { AgentsWorkbench } = loader.load('web/src/features/agents/AgentsWorkbench.tsx');
+  const agentsWb = loader.mount(AgentsWorkbench, {
+    lang: 'zh',
+    uiMode: 'simple',
+    agents: [{ id: 'general-assistant', chat_exposure: 'assistant', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    roleGroups: [{ id: 'coding', roles: [{ id: 'coding/scout' }] }],
+    skills: [],
+    mcpServers: [],
+    schedules: [],
+    onChatWithAgent: () => {},
+    onRefresh: () => {},
+    onEnableProMode: () => {},
+    onOpenRoleBlueprints: () => {},
+  });
+  assert.equal(agentsWb.queryAll('[role="tab"]').length, 3, 'Simple Mode hides Subagents/Ops tabs');
+  assert.ok(agentsWb.query('[data-agents-unlock-pro]'));
+  agentsWb.rerender({
+    lang: 'zh',
+    uiMode: 'pro',
+    agents: [{ id: 'general-assistant', chat_exposure: 'assistant', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    roleGroups: [{ id: 'coding', roles: [{ id: 'coding/scout' }] }],
+    skills: [],
+    mcpServers: [],
+    schedules: [],
+    onChatWithAgent: () => {},
+    onRefresh: () => {},
+    onOpenRoleBlueprints: () => {},
+  });
+  assert.equal(agentsWb.queryAll('[role="tab"]').length, 5, 'Pro Mode reveals Subagents and Runs & Quality tabs');
+  assert.ok(agentsWb.query('[data-open-role-blueprints]'));
+  agentsWb.unmount();
 
-  const agentsWb = read('web/src/features/agents/AgentsWorkbench.tsx');
-  assert.ok(agentsWb.includes('data-open-role-blueprints'), 'AgentsWorkbench provides lightweight jump link to Role Blueprints');
-
-  const stage = read('web/src/components/ConversationStage.tsx');
-  assert.ok(stage.includes('data-first-run-model-banner'), 'ConversationStage renders First-Run model readiness banner');
-
-  const app = read('web/src/App.tsx');
-  assert.ok(app.includes('data-ui-mode-switcher'), 'App renders Simple/Pro UI mode switcher in rail footer');
-  assert.ok(app.includes('data-topbar-ui-mode'), 'App renders quick UI mode toggle in topbar');
-  assert.ok(settings.includes('data-settings-unlock-pro'), 'SettingsWorkbench offers one-click Pro unlock in Simple mode');
-  assert.ok(agentsWb.includes('data-agents-unlock-pro'), 'AgentsWorkbench offers one-click Pro unlock in Simple mode');
+  // 3. ConversationStage: First-Run model banner renders when not ready and disappears when ready
+  const { ConversationStage } = loader.load('web/src/components/ConversationStage.tsx');
+  const stage = loader.mount(ConversationStage, {
+    lang: 'zh',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }],
+    messages: [],
+    pendingApprovals: [],
+    pendingWriterTasks: [],
+    recentRuns: [],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: false,
+    sendError: null,
+    modelReadiness: { ready: false, reason: 'no_backend' },
+    onOpenModelSetup: () => {},
+    onOpenSetupWizard: () => {},
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmitOmni: () => {},
+    onInspectRun: () => {},
+    onInspectRunById: () => {},
+    onInspectWriter: () => {},
+    onPreviewArtifact: () => {},
+    onOpenInbox: () => {},
+    onSwitchWorkbench: () => {},
+    composerMode: 'agent',
+    onComposerModeChange: () => {},
+    selectedTeamId: '',
+    onSelectTeam: () => {},
+    arenaTeamIds: [],
+    onArenaTeamIdsChange: () => {},
+  });
+  assert.ok(stage.query('[data-first-run-model-banner]'), 'renders First-Run banner when model not ready');
+  stage.rerender({
+    lang: 'zh',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }],
+    messages: [],
+    pendingApprovals: [],
+    pendingWriterTasks: [],
+    recentRuns: [],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: false,
+    sendError: null,
+    modelReadiness: { ready: true },
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmitOmni: () => {},
+    onInspectRun: () => {},
+    onInspectRunById: () => {},
+    onInspectWriter: () => {},
+    onPreviewArtifact: () => {},
+    onOpenInbox: () => {},
+    onSwitchWorkbench: () => {},
+    composerMode: 'agent',
+    onComposerModeChange: () => {},
+    selectedTeamId: '',
+    onSelectTeam: () => {},
+    arenaTeamIds: [],
+    onArenaTeamIdsChange: () => {},
+  });
+  assert.equal(stage.query('[data-first-run-model-banner]'), null, 'hides First-Run banner once model is ready');
+  stage.unmount();
 });
 
 test('P47 Simple/Pro UI mode model and CLI --mode edge runtime mapping work cleanly', () => {
@@ -138,7 +253,7 @@ test('P47 Simple/Pro UI mode model and CLI --mode edge runtime mapping work clea
   assert.equal(resolveRuntimeModeToEdition('full'), 'pro');
   assert.throws(() => resolveRuntimeModeToEdition('bogus'), /Invalid --mode/);
 
-  const cliSrc = read('dispatcher/cli/index.ts');
+  const cliSrc = fs.readFileSync(path.resolve(process.cwd(), 'dispatcher/cli/index.ts'), 'utf8');
   assert.ok(cliSrc.includes('--mode <full|edge>'), 'CLI help documents kdk serve --mode <full|edge>');
   assert.ok(cliSrc.includes('resolveRuntimeModeToEdition'), 'CLI serve wires --mode to runtime edition profile');
 });

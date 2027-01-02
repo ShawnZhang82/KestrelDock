@@ -590,6 +590,16 @@ export class GenericAgentAdapter implements WorkerAdapter {
       totalCompletionTokens += synth.usage.completionTokens;
       totalCachedTokens += synth.usage.cachedTokens;
       totalReasoningTokens += synth.usage.reasoningTokens;
+      ctx.onUsageUpdate?.({
+        promptTokens: totalPromptTokens,
+        completionTokens: totalCompletionTokens,
+        cachedTokens: totalCachedTokens,
+        reasoningTokens: totalReasoningTokens,
+        totalTokens: totalPromptTokens + totalCompletionTokens,
+        modelCalls: totalModelCalls,
+        model: lastModel,
+        isLocal: ctx.backend?.isLocal,
+      });
       if (firstTtftMs === undefined && synth.usage.ttftMs !== undefined) {
         firstTtftMs = synth.usage.ttftMs;
       }
@@ -679,6 +689,16 @@ export class GenericAgentAdapter implements WorkerAdapter {
       totalCompletionTokens += resp.usage.completionTokens;
       totalCachedTokens += resp.usage.cachedTokens;
       totalReasoningTokens += resp.usage.reasoningTokens;
+      ctx.onUsageUpdate?.({
+        promptTokens: totalPromptTokens,
+        completionTokens: totalCompletionTokens,
+        cachedTokens: totalCachedTokens,
+        reasoningTokens: totalReasoningTokens,
+        totalTokens: totalPromptTokens + totalCompletionTokens,
+        modelCalls: totalModelCalls,
+        model: lastModel,
+        isLocal: ctx.backend?.isLocal,
+      });
       if (firstTtftMs === undefined && resp.usage.ttftMs !== undefined) {
         firstTtftMs = resp.usage.ttftMs;
       }

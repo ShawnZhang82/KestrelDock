@@ -135,7 +135,7 @@ export class TaskLifecycleRunner {
         attempts: attemptNumber,
       });
       if (attemptNumber > 1) {
-        this.deps.liveTextStream?.reset(runId);
+        this.deps.liveTextStream?.reset(runId, { clearUsage: true });
         this.deps.stateStore.appendEvent(runId, 'retry_attempt_started', {
           attempt: attemptNumber,
           maxRetries: existingTask?.maxRetries ?? role.max_retries,
@@ -634,6 +634,9 @@ export class TaskLifecycleRunner {
         onTextDelta: (delta, opts) => {
           if (opts?.reset) this.deps.liveTextStream?.reset(runId);
           if (delta) this.deps.liveTextStream?.pushDelta(runId, delta);
+        },
+        onUsageUpdate: (usage) => {
+          this.deps.liveTextStream?.pushUsage(runId, usage);
         },
       };
 

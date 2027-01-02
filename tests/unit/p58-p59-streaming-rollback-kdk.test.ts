@@ -5,12 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { OpenAICompatBackend } from '../../dispatcher/backends/openai-compat.js';
-import { LiveTextStreamBus } from '../../dispatcher/core/live-text-stream.js';
+import {
+  estimateStreamTokens,
+  estimateTokenCostUsd,
+  LiveTextStreamBus,
+} from '../../dispatcher/core/live-text-stream.js';
 import { PolicyViolationError } from '../../dispatcher/core/policy.js';
 import {
   formatProjectExtensionsPromptBlock,
   loadProjectExtensions,
+  scaffoldProjectExtensions,
 } from '../../dispatcher/core/project-extensions.js';
+import { handleGatewayProjectsSessionsRoutes } from '../../dispatcher/web/routes/gateway-projects-sessions.js';
+import { isTenantScopedApiPath } from '../../dispatcher/web/auth.js';
+import { createWebModuleLoader } from '../helpers/web-test-harness.js';
 import {
   captureBeforeFileMutation,
   computeUnifiedDiff,
@@ -317,6 +325,209 @@ test('P59.2: .kdk/ project extension loader is non-disruptive, blocks symlinks, 
 
     // Quick unified diff sanity check
     assert.equal(computeUnifiedDiff('same.txt', 'a\n', 'a\n'), '');
+  } finally {
+    fs.rmSync(proj, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('P58.1b: LiveTextStreamBus tracks estimatedOutputTokens & cumulative usage/cost across turn resets', () => {
+  assert.ok(estimateStreamTokens('你好世界 hello world') >= 4);
+  assert.equal(estimateTokenCostUsd({ model: 'ollama/qwen3-coder', promptTokens: 2000, completionTokens: 500 }), 0);
+  assert.equal(estimateTokenCostUsd({ model: 'qwen2.5-coder:14b', promptTokens: 2000, completionTokens: 500 }), 0, 'Ollama size-tagged local model must be $0');
+  assert.equal(estimateTokenCostUsd({ model: 'deepseek-r1:32b', promptTokens: 2000, completionTokens: 500 }), 0, 'local deepseek-r1:32b must be $0');
+  assert.equal(estimateTokenCostUsd({ model: 'Qwen3-Coder-30B-4bit', promptTokens: 2000, completionTokens: 500 }), 0, 'quantized 4bit local model must be $0');
+  assert.equal(estimateTokenCostUsd({ model: 'gpt-4o', isLocal: true, promptTokens: 2000, completionTokens: 500 }), 0, 'explicit isLocal=true overrides cloud pricing');
+  const cloudUsd = estimateTokenCostUsd({ model: 'gpt-4o-mini', promptTokens: 1_000_000, completionTokens: 1_000_000, cachedTokens: 500_000 });
+  assert.ok(typeof cloudUsd === 'number' && cloudUsd > 0.7 && cloudUsd < 0.72);
+  assert.equal(estimateTokenCostUsd({ model: 'mystery-custom-model-xyz', promptTokens: 100, completionTokens: 50 }), null);
+
+  const bus = new LiveTextStreamBus({ coalesceMs: 0 });
+  const chunks: Array<{ text: string; estimatedOutputTokens?: number; totalTokens?: number; usage?: unknown; cost?: number | null }> = [];
+  const unsub = bus.subscribe('run_usage_1', (c) => {
+    chunks.push({
+      text: c.text,
+      estimatedOutputTokens: c.estimatedOutputTokens,
+      totalTokens: c.usage?.totalTokens,
+      usage: c.usage,
+      cost: c.usage?.estimatedCostUsd,
+    });
+  });
+
+  bus.pushDelta('run_usage_1', '正在分析代码结构并准备修改方案');
+  assert.ok((chunks[chunks.length - 1]?.estimatedOutputTokens ?? 0) > 0, 'streamed delta carries live estimatedOutputTokens');
+
+  bus.pushUsage('run_usage_1', {
+    promptTokens: 1200,
+    completionTokens: 300,
+    cachedTokens: 200,
+    totalTokens: 1500,
+    modelCalls: 1,
+    model: 'deepseek-chat',
+  });
+  const usageChunk = chunks[chunks.length - 1];
+  assert.equal(usageChunk?.totalTokens, 1500);
+  assert.ok(typeof usageChunk?.cost === 'number' && usageChunk.cost > 0);
+
+  // Turn reset clears text buffer while preserving cumulative usage for multi-turn runs
+  bus.reset('run_usage_1');
+  assert.equal(bus.getSnapshot('run_usage_1'), '');
+  assert.equal(bus.getUsage('run_usage_1')?.totalTokens, 1500);
+
+  // Late subscriber still receives cumulative usage replay even right after a turn reset
+  const late: Array<{ totalTokens?: number }> = [];
+  const unsubLate = bus.subscribe('run_usage_1', (c) => late.push({ totalTokens: c.usage?.totalTokens }));
+  assert.equal(late[0]?.totalTokens, 1500);
+
+  // Retry reset with clearUsage=true clears stale failed-attempt usage and broadcasts usage: null
+  bus.reset('run_usage_1', { clearUsage: true });
+  assert.equal(bus.getUsage('run_usage_1'), null);
+  assert.equal(chunks[chunks.length - 1]?.usage, null);
+
+  unsub();
+  unsubLate();
+  bus.complete('run_usage_1');
+  bus.close();
+});
+
+test('P59.2b: scaffoldProjectExtensions is non-destructive, rejects symlinks, wires HTTP route, and renders in ProjectExtensionsSection', async () => {
+  const proj = makeTmpDir('kdk-scaffold-proj-');
+  const outside = makeTmpDir('kdk-scaffold-out-');
+  try {
+    // 1. Fresh scaffold creates starter files
+    const first = scaffoldProjectExtensions(proj, { projectTitle: 'Demo App' });
+    assert.deepEqual(first.created, ['.kdk/instructions.md', '.kdk/skills/example-review/SKILL.md']);
+    assert.deepEqual(first.skipped, []);
+    assert.equal(first.extensions.hasKdkDir, true);
+    assert.equal(first.extensions.instructions?.present, true);
+    assert.equal(first.extensions.skills.length, 1);
+
+    // 2. Customize instructions.md and re-scaffold: must never overwrite existing files
+    fs.writeFileSync(path.join(proj, '.kdk', 'instructions.md'), '# Custom Rule Kept\n', 'utf8');
+    const second = scaffoldProjectExtensions(proj, { projectTitle: 'Demo App' });
+    assert.deepEqual(second.created, []);
+    assert.deepEqual(second.skipped, ['.kdk/instructions.md', '.kdk/skills/example-review/SKILL.md']);
+    assert.match(fs.readFileSync(path.join(proj, '.kdk', 'instructions.md'), 'utf8'), /Custom Rule Kept/);
+
+    // 3. Symlinked .kdk directory must be rejected
+    const symProj = makeTmpDir('kdk-scaffold-sym-');
+    try {
+      fs.symlinkSync(outside, path.join(symProj, '.kdk'));
+      assert.throws(() => scaffoldProjectExtensions(symProj), /symlink_forbidden/);
+    } finally {
+      fs.rmSync(symProj, { recursive: true, force: true });
+    }
+
+    // 4. HTTP route POST /api/projects/:id/extensions/scaffold enforces tenant scope, workspace allowlist & local-only check
+    assert.equal(isTenantScopedApiPath('GET', '/api/projects/p1/extensions'), true);
+    assert.equal(isTenantScopedApiPath('POST', '/api/projects/p1/extensions/scaffold'), true);
+    assert.equal(isTenantScopedApiPath('DELETE', '/api/projects/p1/extensions/scaffold'), false);
+
+    const routeProj = makeTmpDir('kdk-route-proj-');
+    try {
+      const fakeReq = { on: (_ev: string, cb: () => void) => { if (_ev === 'end') cb(); } } as unknown as http.IncomingMessage;
+      const invokeRoute = async (
+        pathname: string,
+        projectRecord: Record<string, unknown> | null,
+        isLocal = true,
+        allowedWorkspaces: string[] = [],
+      ) => {
+        let status = 0;
+        let body = '';
+        const fakeRes = {
+          writeHead: (code: number) => { status = code; },
+          end: (chunk?: string) => { if (chunk) body += chunk; },
+        } as unknown as http.ServerResponse;
+        const handled = await handleGatewayProjectsSessionsRoutes({
+          req: fakeReq,
+          res: fakeRes,
+          method: 'POST',
+          url: new URL(`http://127.0.0.1${pathname}`),
+          pathname,
+          apiPrincipal: { tenantId: 'tenant-a' } as any,
+          dispatcher: {
+            config: { security: { allowedWorkspaces } },
+            projectManager: {
+              getProject: (id: string, opts?: { tenantId?: string }) =>
+                projectRecord && id === projectRecord['id'] && opts?.tenantId === 'tenant-a' ? projectRecord : null,
+              isLocalProject: () => isLocal,
+            },
+          } as any,
+        } as any);
+        return { handled, status, json: body ? JSON.parse(body) : null };
+      };
+
+      const remoteResp = await invokeRoute('/api/projects/p_remote/extensions/scaffold', { id: 'p_remote', root_path: routeProj }, false);
+      assert.equal(remoteResp.handled, true);
+      assert.equal(remoteResp.status, 400);
+      assert.equal(remoteResp.json?.error?.code, 'remote_project_unsupported');
+
+      const blockedResp = await invokeRoute('/api/projects/p_blocked/extensions/scaffold', { id: 'p_blocked', root_path: routeProj }, true, [outside]);
+      assert.equal(blockedResp.handled, true);
+      assert.equal(blockedResp.status, 403, 'scaffold outside allowedWorkspaces must be rejected with 403');
+
+      const localResp = await invokeRoute('/api/projects/p_local/extensions/scaffold', { id: 'p_local', title: 'Local\nRepo', root_path: routeProj }, true, [routeProj]);
+      assert.equal(localResp.handled, true);
+      assert.equal(localResp.status, 200);
+      assert.equal(localResp.json?.has_kdk_dir, true);
+      assert.deepEqual(localResp.json?.created, ['.kdk/instructions.md', '.kdk/skills/example-review/SKILL.md']);
+      assert.match(fs.readFileSync(path.join(routeProj, '.kdk', 'instructions.md'), 'utf8'), /^# Local Repo Instructions/);
+    } finally {
+      fs.rmSync(routeProj, { recursive: true, force: true });
+    }
+
+    // 5. Frontend ProjectExtensionsSection behavioral contract via web-test-harness
+    let currentExt = {
+      project_id: 'p_ui',
+      has_kdk_dir: false,
+      has_project_md: false,
+      has_verification_yaml: false,
+      instructions: { present: false } as Record<string, unknown>,
+      skills: [] as Array<Record<string, unknown>>,
+      workflows: [] as Array<Record<string, unknown>>,
+      warnings: [] as string[],
+    };
+    const loader = createWebModuleLoader({
+      mocks: {
+        'lib/api': {
+          api: {
+            getProjectExtensions: async () => currentExt,
+            scaffoldProjectExtensions: async () => {
+              currentExt = {
+                project_id: 'p_ui',
+                has_kdk_dir: true,
+                has_project_md: false,
+                has_verification_yaml: false,
+                instructions: { present: true, relative_path: '.kdk/instructions.md', size_bytes: 256, truncated: false, preview: '# Demo Rules' },
+                skills: [{ id: 'example-review', name: 'example-review', description: 'Checklist', relative_path: '.kdk/skills/example-review/SKILL.md', size_bytes: 180 }],
+                workflows: [],
+                warnings: ['sample warning'],
+              };
+              return { ...currentExt, created: ['.kdk/instructions.md'], skipped: [] };
+            },
+          },
+        },
+      },
+    });
+    const { ProjectExtensionsSection } = loader.load('web/src/features/work/ProjectExtensionsSection.tsx');
+    const sec = loader.mount(ProjectExtensionsSection, { zh: true, projectId: 'p_ui' });
+    await new Promise((r) => setTimeout(r, 10));
+    sec.rerender();
+    assert.ok(sec.query('[data-project-extensions-section="p_ui"]'));
+    assert.ok(sec.text().includes('未初始化'), 'shows uninitialized badge before scaffolding');
+
+    sec.click('[data-scaffold-kdk-extensions]');
+    await new Promise((r) => setTimeout(r, 10));
+    sec.rerender();
+    assert.ok(sec.text().includes('已启用 .kdk/'), 'updates to enabled state after scaffolding');
+    assert.ok(sec.query('[data-kdk-instructions-preview]'), 'renders collapsible instructions preview');
+    assert.ok(sec.query('[data-kdk-skills-list]'), 'renders project skills list');
+    assert.ok(sec.query('[data-kdk-warnings-list]'), 'renders warnings list');
+    assert.ok(sec.query('[data-kdk-scaffold-feedback]'), 'renders non-blocking scaffold feedback');
+    sec.rerender({ zh: true, projectId: 'p_remote', isRemote: true });
+    assert.ok(sec.query('[data-kdk-remote-notice]'), 'remote project displays remote notice and disables scaffold button');
+    assert.equal(sec.query('[data-scaffold-kdk-extensions]')?.props.disabled, true);
+    sec.unmount();
   } finally {
     fs.rmSync(proj, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });

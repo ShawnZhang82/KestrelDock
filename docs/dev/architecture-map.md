@@ -1,7 +1,7 @@
-# KestrelDock 模块架构与目录导览图（v0.15.0）
+# KestrelDock 模块架构与目录导览图（v0.16.1+）
 
-> 面向开发者与 AI 协作者的 1 页纸目录地图：30 秒定位任意核心模块及其依赖边界。
-> 自动化边界与行数守卫定义于 [`tests/unit/module-boundaries.test.ts`](../../tests/unit/module-boundaries.test.ts)（纳入 `SECURITY_TEST_FILES`）。
+> 面向开发者与 AI 协作者的 1 页纸目录地图：30 秒定位任意核心模块及其依赖边界（当前 `dispatcher/` 共 **249** 个 `.ts` 文件，安全回归门禁 **264** 个测试文件）。
+> 自动化边界与行数守卫定义于 [`tests/unit/module-boundaries.test.ts`](../../tests/unit/module-boundaries.test.ts)（纳入 `SECURITY_TEST_FILES`）；前端零依赖组件行为契约测试框架位于 [`tests/helpers/web-test-harness.ts`](../../tests/helpers/web-test-harness.ts)。
 
 ---
 
@@ -9,7 +9,7 @@
 
 ```text
 dispatcher/
-├── cli/index.ts                # CLI 入口（kdk serve / web / init / roles / upgrade ...）
+├── cli/                        # CLI 入口（index.ts + onboarding-commands.ts：kdk setup / doctor / serve / web --open / upgrade ...）
 ├── runtime.ts                  # 运行时装配（Core + Backends + Pro 可选注入）
 ├── config/                     # 内置运维工作流定义（ops.*）
 ├── platforms/                  # 跨平台沙箱抽象（Linux bwrap / macOS / Windows / Docker）
@@ -33,15 +33,19 @@ dispatcher/
     │   ├── approval-artifact-service.ts    # 审批上下文、交互式 redo、产物血缘与传输授权
     │   └── stage-executors.ts              # single/compete/team/子工作流阶段执行与 Blackboard CAS
     ├── mcp-server.ts                       # MCP Server 薄门面（<= 200 行，注入动态 instructions）
-    ├── mcp-tool-groups.ts                  # 93 个 MCP 工具的 core/workflow/ops 权威分组（含 run_node_shell / bootstrap_vps_node）
+    ├── mcp-tool-groups.ts                  # 86 个 MCP 工具的 core/workflow/ops 权威分组（含 run_node_shell / bootstrap_vps_node，P59.1 已清理旧 agent_workflow 工具）
     ├── mcp/                                # 四域 1:1 对称 MCP 子域
     │   ├── context.ts                      # 纯叶子选项、租户/Trace 守卫、序列化与审计辅助
     │   ├── instructions.ts                 # 纯叶子动态 MCP initialize.instructions 构建器
     │   ├── definitions/{index,core-tasks,agents-schedules,workflows,ops-telemetry}.ts
     │   └── handlers/{index,core-tasks,agents-schedules,workflows,ops-telemetry}.ts
+    ├── live-text-stream.ts                 # P58.1b Token 级纯内存实时流式增量总线（含防泄漏定时清理）
+    ├── run-file-journal.ts                 # P58.2b 写前快照日志、changes.diff 自动归档与冲突检测安全回滚
+    ├── project-extensions.ts               # P59.2 只读声明式 .kdk/ 项目扩展加载器（禁软链/零代码执行/租户隔离）
+    ├── onboarding-service.ts               # P60.1 本地推理回环探测、真实就绪判定与 1-Step 原子配通服务
     ├── node-ops-shell.ts                   # 零模型节点运维执行底座（agent + ops_ssh 白名单 + sudo -S 密码拦截）
     ├── node-bootstrap.ts                   # 新裸机 VPS 全自动装机与纳管服务（公钥 + 一次性密码双模式）
-    ├── store/                              # SQLite 14 个领域仓储（task / session / team / schedule / workflow / operations / artifact ...）
+    ├── store/                              # SQLite 13 个领域仓储（task / session / team / schedule / workflow / operations / artifact ...）
     ├── group-chat-orchestrator.ts          # 多 Agent 群聊调度、Mid-Flight Steering、预算早停
     ├── group-artifact-flow.ts              # 群聊交付物验收、远端拉回与 v1/v2 快照链
     ├── deliverable-verifiers.ts            # 确定性交付物校验矩阵（引用/HTML/JSON/密钥/.kdk/verification.yaml）
@@ -60,10 +64,11 @@ web/src/                        # Dashboard v3（Preact + TypeScript + Vite）
 │   ├── useThreadDialogs.ts     # 删除会话/关联项目弹窗状态机
 │   ├── useSubagentProposals.ts # 子代理提案轮询、会话免问与审批
 │   ├── useHashRouteSync.ts     # Hash 路由双向同步与抽屉工作流轮询
-│   └── useWorkingProgress.ts   # 发送中活跃任务进度与后台消息补偿轮询
-├── components/                 # 通用壳层组件（ConversationStage / InspectorDrawer / ThreadDialogs / Modals ...）
+│   ├── useWorkingProgress.ts   # 发送中活跃任务进度、Token 级流式预览与后台消息补偿轮询
+│   └── useOnboarding.ts        # P60 首次配置向导、上手清单、页面聚光灯导览与概念速查状态机
+├── components/                 # 通用壳层组件（ConversationStage / InspectorDrawer / SetupWizardModal / GuidedTourOverlay / ThreadDialogs ...）
 ├── features/                   # 按工作台划分的业务模块（chat / agents / workflows / work / fleet / ops / settings）
-└── lib/                        # 纯数据归一化、API 客户端、i18n、Hash 路由与 command-actions
+└── lib/                        # 纯数据归一化、API 客户端、i18n、Hash 路由、chat-error-recovery 与 command-actions
 ```
 
 ---

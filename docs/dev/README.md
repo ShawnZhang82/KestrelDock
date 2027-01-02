@@ -1,7 +1,7 @@
-# KestrelDock 研发设计总索引与排障定位表（v0.14.0）
+# KestrelDock 研发设计总索引与排障定位表（v0.16.1+）
 
 > **目标**：帮助开发者和 AI 协作者在 **30 秒内** 从任意“故障症状 / 错误码 / 功能需求”精确定位到设计原理文档与真实源码文件。
-> 截至 `v0.14.0`（发布提交 `4d13685`），`dispatcher/` 下共 **195** 个 `.ts` 源码文件。下方第 3 节给出各子树的精确文件计数，并列出主要分组的核心源码导航；P41 前端 v3、P43 会话绑定、P44 运维套件与 P45 领域转交的详细新增源码清单已收录在各专题文档第 1 节。v3 前端源码位于 `web/src/`（Vite + Preact + TypeScript，构建产物在 `dist/web/`）。
+> 当前 `v0.16.1+` 主干下 `dispatcher/` 共 **249** 个 `.ts` 源码文件（含 P57 模块化拆分子域、P58 流式输出/回滚/远程运维、P59 `.kdk/` 扩展与 P60 开箱引导），最新一页纸目录导览请优先查看 [`architecture-map.md`](./architecture-map.md)。下方第 3 节保留各专题的历史基线归属导航以便追溯。v3 前端源码位于 `web/src/`（Vite + Preact + TypeScript，构建产物在 `dist/web/`）。
 
 ---
 
@@ -19,7 +19,7 @@
 | [可观测性、数据资产、生命周期与 Web Dashboard 设计](./observability-assets-and-lifecycle.md) | 日志/指标/诊断、事件→事故→提案→Runbook 闭环、Run Data Assets 与签名下载、磁盘压力生命周期治理、模块化 Web Dashboard（10 路由 + 17 视图 + Command Center） | 58 |
 
 配套工程文档：
-- [模块架构与目录导览图（v0.15.0 一页速查）](./architecture-map.md)
+- [模块架构与目录导览图（v0.16.1+ 一页速查）](./architecture-map.md)
 - [开发与测试指南](./development.zh-CN.md)（[English](./development.md)）
 - [提示词编写规范与 SOUL.md 指南](./prompt-engineering-guidelines.md)
 - [权限档位（Permission Profile）与分层职责设计](./permission-profiles-design.md)
@@ -54,6 +54,8 @@
 | 运维问题未转交运维管家 / 专家追问意外新开对话 / 会话删除 409 | [Agent 运行时与协作](./agent-runtime-and-registry.md#25-领域专属助手协作与通用助手转交标准模式) | `dispatcher/core/ops-consult.ts`, `dispatcher/core/agent-team-service.ts`, `dispatcher/core/store/team-repository.ts`, `dispatcher/core/chat-session-sync.ts` |
 | 工作流卡片串入空对话、工作流无会话归属或删除后残留 `workflow_runs` | [工作流平台设计](./workflow-platform-design.md) / [Agent 运行时 §2.5.4](./agent-runtime-and-registry.md) | `dispatcher/core/workflow-coordinator.ts` (`resolveSessionForNewRun`), `dispatcher/core/store/workflow-repository.ts`, `dispatcher/core/session-deletion-service.ts`, `web/src/lib/chat-workflow-scope.ts` |
 | 托管快照把非托管开发机误报为 `managed=true` | [多节点联邦与发布](./federation-and-deployment.md) | `dispatcher/core/ops-fleet-service.ts` (`resolveNodeDeploymentInfo` — 检查是否命中 `not-configured` 占位档案未回退探针 `deployment_runtime.managed`) |
+| 首次安装假就绪 / `kdk setup` / 向导配通失败 / `.kdk/` 未生效 | [模块架构导览图](./architecture-map.md) | `dispatcher/core/onboarding-service.ts`, `dispatcher/cli/onboarding-commands.ts`, `dispatcher/core/project-extensions.ts`, `web/src/hooks/useOnboarding.ts` |
+| 流式正文卡住、工作区 Diff/回滚 409 或冲突 | [模块架构导览图](./architecture-map.md) | `dispatcher/core/live-text-stream.ts`, `dispatcher/core/run-file-journal.ts`, `dispatcher/web/sse.ts`, `dispatcher/web/routes/tasks-traces.ts` |
 
 ---
 

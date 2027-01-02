@@ -3,6 +3,7 @@ import { api, type ChatMessageItem, type ChatThreadSummary } from '../lib/api';
 import { extractToolProgressFromEvents, type ToolProgressInfo } from '../lib/chat-workflow-launch';
 import { normalizeChatMessages } from '../lib/domain-normalizers';
 import type { Lang } from '../lib/i18n';
+import type { LiveTokenUsageView } from '../lib/token-cost';
 
 export interface WorkingProgressSnapshot {
   info: ToolProgressInfo;
@@ -12,6 +13,8 @@ export interface WorkingProgressSnapshot {
   taskStatus?: string;
   /** P58.1b: Live incremental assistant text streamed over SSE (`event: text_delta`). */
   streamedText?: string;
+  /** P58.1b: Live rolling token count & estimated USD cost streamed over SSE. */
+  liveUsage?: LiveTokenUsageView;
 }
 
 export interface UseWorkingProgressParams {
@@ -45,26 +48,54 @@ export function useWorkingProgress({
 }: UseWorkingProgressParams) {
   const [workingProgress, setWorkingProgress] = useState<WorkingProgressSnapshot | null>(null);
   const [streamedText, setStreamedText] = useState<string>('');
+  const [liveUsage, setLiveUsage] = useState<LiveTokenUsageView | null>(null);
 
   const activeStreamRunId = sending ? (workingProgress?.runId ?? null) : null;
 
   useEffect(() => {
     if (!activeStreamRunId || typeof EventSource === 'undefined') {
       setStreamedText('');
+      setLiveUsage(null);
       return;
     }
     setStreamedText('');
+    setLiveUsage(null);
     let closed = false;
     const es = new EventSource(`/api/tasks/${encodeURIComponent(activeStreamRunId)}/stream`);
     const onDelta = (ev: MessageEvent) => {
       if (closed) return;
       try {
-        const parsed = JSON.parse(String(ev.data ?? '{}')) as { text?: string; reset?: boolean };
+        const parsed = JSON.parse(String(ev.data ?? '{}')) as {
+          text?: string;
+          reset?: boolean;
+          estimatedOutputTokens?: number;
+          usage?: LiveTokenUsageView | null;
+        };
         const piece = typeof parsed.text === 'string' ? parsed.text : '';
         if (parsed.reset) {
           setStreamedText(piece);
         } else if (piece) {
           setStreamedText((prev) => (prev.length >= 65536 ? prev : prev + piece));
+        }
+        if (parsed.usage === null) {
+          setLiveUsage(
+            typeof parsed.estimatedOutputTokens === 'number' && parsed.estimatedOutputTokens > 0
+              ? { estimatedOutputTokens: parsed.estimatedOutputTokens }
+              : null,
+          );
+        } else if (parsed.reset || parsed.usage || typeof parsed.estimatedOutputTokens === 'number') {
+          setLiveUsage((prev) => {
+            const next: LiveTokenUsageView = {
+              ...(prev ?? {}),
+              ...(parsed.usage ?? {}),
+            };
+            if (typeof parsed.estimatedOutputTokens === 'number') {
+              next.estimatedOutputTokens = parsed.estimatedOutputTokens;
+            } else if (parsed.reset) {
+              next.estimatedOutputTokens = 0;
+            }
+            return next;
+          });
         }
       } catch {
         // ignore malformed chunk
@@ -144,8 +175,13 @@ export function useWorkingProgress({
 
   const mergedWorkingProgress = useMemo<WorkingProgressSnapshot | null>(() => {
     if (!workingProgress) return null;
-    return streamedText ? { ...workingProgress, streamedText } : workingProgress;
-  }, [workingProgress, streamedText]);
+    if (!streamedText && !liveUsage) return workingProgress;
+    return {
+      ...workingProgress,
+      ...(streamedText ? { streamedText } : {}),
+      ...(liveUsage ? { liveUsage } : {}),
+    };
+  }, [workingProgress, streamedText, liveUsage]);
 
   return {
     workingProgress: mergedWorkingProgress,

@@ -1,27 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
-import ts from 'typescript';
-import vm from 'node:vm';
-
-function loadPure(relPath: string): Record<string, any> {
-  const file = path.resolve(process.cwd(), relPath);
-  const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-    fileName: file,
-  }).outputText;
-  const m = { exports: {} as Record<string, any> };
-  new vm.Script(js, { filename: file }).runInNewContext({
-    module: m,
-    exports: m.exports,
-    require: (id: string) => { throw new Error(`Unexpected runtime import in pure module: ${id}`); },
-  });
-  return m.exports;
-}
+import { createWebModuleLoader } from '../helpers/web-test-harness.js';
 
 test('normalizeReasoningModeSetting and reasoningModeBadgeLabel handle all levels and dirty storage safely', () => {
-  const m = loadPure('web/src/lib/subagent-cards.ts');
+  const m = createWebModuleLoader().load('web/src/lib/subagent-cards.ts');
   for (const ok of ['', 'off', 'low', 'medium', 'high'] as const) {
     assert.equal(m.normalizeReasoningModeSetting(ok), ok);
   }
@@ -36,21 +19,83 @@ test('normalizeReasoningModeSetting and reasoningModeBadgeLabel handle all level
   assert.equal(m.reasoningModeBadgeLabel('ultra', 'zh'), '');
 });
 
-test('composer, submit payload, API type and bubble wire reasoning depth selector', () => {
-  const omni = fs.readFileSync('web/src/features/chat/OmniComposer.tsx', 'utf8');
-  assert.match(omni, /data-reasoning-mode-select/);
-  assert.match(omni, /localStorage/);
-  assert.match(omni, /reasoningMode:/);
+test('OmniComposer persists reasoning depth selection and ConversationStage renders reasoning badge on messages', () => {
+  const loader = createWebModuleLoader({
+    localStorage: { kdk_composer_reasoning_mode: 'medium' },
+    mocks: {
+      'lib/api': {
+        api: {},
+        artifactDownloadUrl: (id: string, name: string) => `/api/tasks/${id}/artifacts/${name}`,
+      },
+    },
+  });
 
-  const app = fs.readFileSync('web/src/App.tsx', 'utf8');
-  assert.match(app, /reasoning_mode:\s*payload\.reasoningMode/);
+  const { OmniComposer } = loader.load('web/src/features/chat/OmniComposer.tsx');
+  const comp = loader.mount(OmniComposer, {
+    lang: 'zh',
+    uiMode: 'pro',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: false,
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmit: () => {},
+    mode: 'agent',
+    onModeChange: () => {},
+    teamId: '',
+    onTeamChange: () => {},
+    arenaTeamIds: [],
+    onArenaTeamsChange: () => {},
+  });
 
-  const api = fs.readFileSync('web/src/lib/api.ts', 'utf8');
-  assert.match(api, /reasoning_mode\?: 'off' \| 'low' \| 'medium' \| 'high'/);
+  const select = comp.query('[data-reasoning-mode-select]');
+  assert.ok(select, 'OmniComposer renders reasoning depth selector');
+  assert.equal(select.props.value, 'medium', 'restores persisted reasoning mode from localStorage');
+  select.props.onChange({ currentTarget: { value: 'high' } });
+  assert.equal(loader.storage.get('kdk_composer_reasoning_mode'), 'high', 'persists changed reasoning mode');
+  comp.unmount();
 
-  const stage = fs.readFileSync('web/src/components/ConversationStage.tsx', 'utf8');
-  assert.match(stage, /reasoningModeBadgeLabel/);
-  assert.match(stage, /data-reasoning-badge/);
+  const { ConversationStage } = loader.load('web/src/components/ConversationStage.tsx');
+  const stage = loader.mount(ConversationStage, {
+    lang: 'zh',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }],
+    messages: [{ id: 1, role: 'assistant', content: '深度分析结果', metadata: { reasoningMode: 'high' } }],
+    pendingApprovals: [],
+    pendingWriterTasks: [],
+    recentRuns: [],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: false,
+    sendError: null,
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmitOmni: () => {},
+    onInspectRun: () => {},
+    onInspectRunById: () => {},
+    onInspectWriter: () => {},
+    onPreviewArtifact: () => {},
+    onOpenInbox: () => {},
+    onSwitchWorkbench: () => {},
+    composerMode: 'agent',
+    onComposerModeChange: () => {},
+    selectedTeamId: '',
+    onSelectTeam: () => {},
+    arenaTeamIds: [],
+    onArenaTeamIdsChange: () => {},
+  });
+  const badge = stage.query('[data-reasoning-badge]');
+  assert.ok(badge, 'ConversationStage renders reasoning badge on message with metadata.reasoningMode');
+  assert.ok(stage.text().includes('思考：深度'));
+  stage.unmount();
 
   const css = fs.readFileSync('web/src/styles/shell.css', 'utf8');
   assert.match(css, /\.composer-selectors\s*\{[^}]*min-width:\s*0/, 'composer-selectors must be allowed to shrink');

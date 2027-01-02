@@ -279,6 +279,135 @@ export function loadProjectExtensions(projectRoot: string): ProjectExtensionsSum
   };
 }
 
+export interface ScaffoldProjectExtensionsResult {
+  rootPath: string;
+  created: string[];
+  skipped: string[];
+  extensions: ProjectExtensionsSummary;
+}
+
+const DEFAULT_INSTRUCTIONS_TEMPLATE = (projectTitle?: string) => {
+  const safeTitle = (projectTitle ?? '').replace(/[\r\n]+/g, ' ').trim() || 'Project';
+  return `# ${safeTitle} Instructions (.kdk/instructions.md)
+
+<!--
+  Non-privileged advisory conventions loaded automatically by KestrelDock (P59.2).
+  Cannot override Role permissions or sandbox security boundaries.
+-->
+
+## Overview
+- Briefly describe this repository's purpose, architecture, and key directories.
+
+## Development & Verification
+- Primary build command: \`npm run build\`
+- Primary test command: \`npm test\`
+- Keep edits minimal, typed, and covered by regression tests.
+
+## Conventions
+- Prefer existing utilities and patterns before introducing new abstractions.
+- Never commit secrets, tokens, or local environment files.
+`;
+};
+
+const DEFAULT_EXAMPLE_SKILL_TEMPLATE = `---
+name: example-review
+description: Project-specific pre-merge checklist for code review and release readiness.
+---
+
+# Example Project Skill
+
+When reviewing changes or preparing a release in this repository:
+1. Verify all modified modules have matching unit or behavioral tests.
+2. Check for accidental secret exposure, broken imports, or unguarded filesystem writes.
+3. Summarize changed files, verification commands run, and any remaining risks.
+`;
+
+/**
+ * P59.2b: Strictly non-destructive `.kdk/` starter scaffold.
+ * Never overwrites existing files and enforces realpath/non-symlink boundaries inside `projectRoot`.
+ */
+export function scaffoldProjectExtensions(
+  projectRoot: string,
+  options?: { projectTitle?: string },
+): ScaffoldProjectExtensionsResult {
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(projectRoot);
+  } catch {
+    throw new Error(`Project root directory does not exist: ${projectRoot}`);
+  }
+  const rootStat = fs.statSync(realRoot);
+  if (!rootStat.isDirectory()) {
+    throw new Error(`Project root is not a directory: ${realRoot}`);
+  }
+
+  const kdkDir = path.join(realRoot, '.kdk');
+  const kdkCheck = isSafeNonSymlinkInside(realRoot, kdkDir);
+  if (!kdkCheck.ok) {
+    if (kdkCheck.reason === 'not_found') {
+      fs.mkdirSync(kdkDir, { recursive: true });
+    } else {
+      throw new Error(`Cannot scaffold .kdk directory (${kdkCheck.reason})`);
+    }
+  } else if (!kdkCheck.stat.isDirectory()) {
+    throw new Error('.kdk exists and is not a directory');
+  }
+
+  const realKdk = fs.realpathSync(kdkDir);
+  if (realKdk !== realRoot && !realKdk.startsWith(realRoot + path.sep)) {
+    throw new Error('.kdk escapes project root');
+  }
+
+  const created: string[] = [];
+  const skipped: string[] = [];
+
+  const ensureStarterFile = (relUnderKdk: string, content: string) => {
+    const absPath = path.join(realKdk, relUnderKdk);
+    const relFromRoot = `.kdk/${relUnderKdk.replace(/\\/g, '/')}`;
+    const parentDir = path.dirname(absPath);
+
+    // Ensure every parent segment under `.kdk/` is a safe non-symlink directory
+    const relParent = path.relative(realKdk, parentDir);
+    if (relParent && relParent !== '.') {
+      let cur = realKdk;
+      for (const seg of relParent.split(path.sep)) {
+        cur = path.join(cur, seg);
+        const segCheck = isSafeNonSymlinkInside(realRoot, cur);
+        if (!segCheck.ok) {
+          if (segCheck.reason === 'not_found') {
+            fs.mkdirSync(cur);
+          } else {
+            throw new Error(`Unsafe parent path under .kdk (${segCheck.reason}): ${relFromRoot}`);
+          }
+        } else if (!segCheck.stat.isDirectory()) {
+          throw new Error(`Parent path exists and is not a directory: ${relFromRoot}`);
+        }
+      }
+    }
+
+    const fileCheck = isSafeNonSymlinkInside(realRoot, absPath);
+    if (fileCheck.ok) {
+      skipped.push(relFromRoot);
+      return;
+    }
+    if (fileCheck.reason !== 'not_found') {
+      throw new Error(`Refusing to write unsafe target (${fileCheck.reason}): ${relFromRoot}`);
+    }
+    fs.writeFileSync(absPath, content, { encoding: 'utf8', flag: 'wx' });
+    created.push(relFromRoot);
+  };
+
+  ensureStarterFile('instructions.md', DEFAULT_INSTRUCTIONS_TEMPLATE(options?.projectTitle));
+  ensureStarterFile(path.join('skills', 'example-review', 'SKILL.md'), DEFAULT_EXAMPLE_SKILL_TEMPLATE);
+
+  return {
+    rootPath: realRoot,
+    created,
+    skipped,
+    extensions: loadProjectExtensions(realRoot),
+  };
+}
+
 /**
  * Formats non-privileged project instructions & relevant project skills into a bounded
  * context block. Returns `''` when the project defines neither so existing runs are untouched.

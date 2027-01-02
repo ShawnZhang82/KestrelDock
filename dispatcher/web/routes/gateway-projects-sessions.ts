@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectDeviceInfo } from '../../core/device-identity.js';
-import { loadProjectExtensions } from '../../core/project-extensions.js';
+import { loadProjectExtensions, scaffoldProjectExtensions, type ProjectExtensionsSummary } from '../../core/project-extensions.js';
 import { assertWorkspaceAllowed, PolicyViolationError } from '../../core/policy.js';
 import { GatewayAuthStore } from '../../core/remote-server.js';
 import { SessionDeletionError } from '../../core/session-deletion-service.js';
@@ -224,6 +224,37 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
     }
   }
 
+  const serializeProjectExtensions = (projectId: string, ext: ProjectExtensionsSummary) => ({
+    project_id: projectId,
+    has_kdk_dir: ext.hasKdkDir,
+    has_project_md: ext.hasProjectMd,
+    has_verification_yaml: ext.hasVerificationYaml,
+    instructions: ext.instructions
+      ? {
+          present: true,
+          relative_path: ext.instructions.relativePath,
+          size_bytes: ext.instructions.sizeBytes,
+          truncated: ext.instructions.truncated,
+          preview: ext.instructions.content.slice(0, 600),
+        }
+      : { present: false },
+    skills: ext.skills.map((s) => ({
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      relative_path: s.relativePath,
+      size_bytes: s.sizeBytes,
+    })),
+    workflows: ext.workflows.map((w) => ({
+      id: w.id,
+      name: w.name,
+      description: w.description,
+      relative_path: w.relativePath,
+      size_bytes: w.sizeBytes,
+    })),
+    warnings: ext.warnings,
+  });
+
   const projectExtensionsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/extensions$/);
   if ((method === 'GET' || method === 'HEAD') && projectExtensionsMatch?.[1]) {
     const id = safeDecodePathSegment(projectExtensionsMatch[1]);
@@ -249,36 +280,50 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
       res.end();
       return true;
     }
-    sendJson(res, 200, {
-      project_id: proj.id,
-      has_kdk_dir: ext.hasKdkDir,
-      has_project_md: ext.hasProjectMd,
-      has_verification_yaml: ext.hasVerificationYaml,
-      instructions: ext.instructions
-        ? {
-            present: true,
-            relative_path: ext.instructions.relativePath,
-            size_bytes: ext.instructions.sizeBytes,
-            truncated: ext.instructions.truncated,
-            preview: ext.instructions.content.slice(0, 600),
-          }
-        : { present: false },
-      skills: ext.skills.map((s) => ({
-        id: s.id,
-        name: s.name,
-        description: s.description,
-        relative_path: s.relativePath,
-        size_bytes: s.sizeBytes,
-      })),
-      workflows: ext.workflows.map((w) => ({
-        id: w.id,
-        name: w.name,
-        description: w.description,
-        relative_path: w.relativePath,
-        size_bytes: w.sizeBytes,
-      })),
-      warnings: ext.warnings,
-    });
+    sendJson(res, 200, serializeProjectExtensions(proj.id, ext));
+    return true;
+  }
+
+  const projectExtensionsScaffoldMatch = pathname.match(/^\/api\/projects\/([^/]+)\/extensions\/scaffold$/);
+  if (method === 'POST' && projectExtensionsScaffoldMatch?.[1]) {
+    const id = safeDecodePathSegment(projectExtensionsScaffoldMatch[1]);
+    const proj = dispatcher.projectManager.getProject(id, { tenantId: apiPrincipal?.tenantId });
+    if (!proj) {
+      sendJson(res, 404, { error: { code: 'project_not_found', message: `Project not found: ${id}` } });
+      return true;
+    }
+    if (!dispatcher.projectManager.isLocalProject(proj)) {
+      sendJson(res, 400, {
+        error: {
+          code: 'remote_project_unsupported',
+          message: 'Scaffolding .kdk extensions is only supported for local projects on this node.',
+        },
+      });
+      return true;
+    }
+    const allowed = dispatcher.config?.security?.allowedWorkspaces ?? [];
+    try {
+      if (allowed.length > 0) {
+        assertWorkspaceAllowed(proj.root_path, allowed);
+      }
+      const result = scaffoldProjectExtensions(proj.root_path, { projectTitle: proj.title || proj.id });
+      sendJson(res, 200, {
+        ...serializeProjectExtensions(proj.id, result.extensions),
+        created: result.created,
+        skipped: result.skipped,
+      });
+    } catch (err) {
+      if (err instanceof PolicyViolationError) {
+        sendJson(res, 403, { error: { code: err.code, message: err.message } });
+      } else {
+        sendJson(res, 400, {
+          error: {
+            code: 'project_extensions_scaffold_failed',
+            message: err instanceof Error ? err.message : String(err),
+          },
+        });
+      }
+    }
     return true;
   }
 

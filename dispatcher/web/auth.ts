@@ -92,6 +92,12 @@ const TENANT_SCOPED_API_PATHS = [
 ];
 
 export function isTenantScopedApiPath(method: string, pathname: string): boolean {
+  if (/^\/api\/projects\/[^/]+\/extensions$/.test(pathname)) {
+    return ['GET', 'HEAD'].includes(method.toUpperCase());
+  }
+  if (/^\/api\/projects\/[^/]+\/extensions\/scaffold$/.test(pathname)) {
+    return method.toUpperCase() === 'POST';
+  }
   if (pathname === '/api/tasks' || /^\/api\/tasks\/[^/]+(?:\/(?:stream|events|diff))?$/.test(pathname) ||
       /^\/api\/tasks\/[^/]+\/artifacts\/[^/]+(?:\/download)?$/.test(pathname) ||
       /^\/api\/tasks\/[^/]+\/workspace-file\/download$/.test(pathname)) {

@@ -1041,6 +1041,40 @@ export interface ProjectSummary {
   exists_locally?: boolean;
 }
 
+export interface ProjectExtensionsView {
+  project_id: string;
+  has_kdk_dir: boolean;
+  has_project_md: boolean;
+  has_verification_yaml: boolean;
+  instructions: {
+    present: boolean;
+    relative_path?: string;
+    size_bytes?: number;
+    truncated?: boolean;
+    preview?: string;
+  };
+  skills: Array<{
+    id: string;
+    name: string;
+    description: string;
+    relative_path: string;
+    size_bytes: number;
+  }>;
+  workflows: Array<{
+    id: string;
+    name: string;
+    description: string;
+    relative_path: string;
+    size_bytes: number;
+  }>;
+  warnings: string[];
+}
+
+export interface ProjectExtensionsScaffoldResult extends ProjectExtensionsView {
+  created: string[];
+  skipped: string[];
+}
+
 export interface TaskSummary {
   run_id: string;
   role: string;
@@ -1496,17 +1530,6 @@ export const api = {
   getAgentConfig: (id: string) => apiJson<{ agent: AgentConfigDetail }>(`/api/agents/${encodeURIComponent(id)}`),
   getTeams: () => apiJson<{ teams?: TeamSummary[] }>('/api/teams'),
   getProjects: () => apiJson<{ projects?: ProjectSummary[] }>('/api/projects'),
-  getProjectExtensions: (id: string) =>
-    apiJson<{
-      project_id: string;
-      has_kdk_dir: boolean;
-      has_project_md: boolean;
-      has_verification_yaml: boolean;
-      instructions: { present: boolean; relative_path?: string; size_bytes?: number; truncated?: boolean; preview?: string };
-      skills: Array<{ id: string; name: string; description: string; relative_path: string; size_bytes: number }>;
-      workflows: Array<{ id: string; name: string; description: string; relative_path: string; size_bytes: number }>;
-      warnings: string[];
-    }>(`/api/projects/${encodeURIComponent(id)}/extensions`),
   getTasks: (opts?: { limit?: number; approvalStatus?: string; status?: string }) => {
     const params = new URLSearchParams({ limit: String(opts?.limit ?? 40) });
     if (opts?.approvalStatus) params.set('approval_status', opts.approvalStatus);
@@ -2327,6 +2350,13 @@ export const api = {
     }>(`/api/projects/${encodeURIComponent(id)}/verification/scaffold`, {
       method: 'POST',
       body: JSON.stringify({ persist }),
+    }),
+  getProjectExtensions: (id: string) =>
+    apiJson<ProjectExtensionsView>(`/api/projects/${encodeURIComponent(id)}/extensions`),
+  scaffoldProjectExtensions: (id: string) =>
+    apiJson<ProjectExtensionsScaffoldResult>(`/api/projects/${encodeURIComponent(id)}/extensions/scaffold`, {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
   saveNode: (id: string, body: Record<string, unknown>) =>
     apiJson<{ node?: Record<string, unknown> }>(`/api/nodes/${encodeURIComponent(id)}`, {

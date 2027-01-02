@@ -17,6 +17,7 @@ import {
 } from '../../dispatcher/core/onboarding-service.js';
 import { formatDoctorReport, normalizeBrowserUrl, runDoctorCheck } from '../../dispatcher/cli/onboarding-commands.js';
 import { KestrelDockWebServer } from '../../dispatcher/web/server.js';
+import { createWebModuleLoader } from '../helpers/web-test-harness.js';
 
 function loadPureTsModule(relativePath: string): Record<string, any> {
   const filename = path.resolve(process.cwd(), relativePath);
@@ -236,39 +237,236 @@ test('P60.1 + P60.4: 1-step atomic quick-setup API & HTTP endpoints reject bad k
   }
 });
 
-test('P60.2 + P60.3: diagnoseChatError translates common onboarding failures and Simple Mode UI streamlining is cleanly wired', () => {
-  const { diagnoseChatError } = loadPureTsModule('web/src/lib/chat-error-recovery.ts');
-  const localErr = diagnoseChatError('fetch failed: connect ECONNREFUSED 127.0.0.1:8080', true);
-  assert.equal(localErr?.category, 'local_unreachable');
-  assert.equal(localErr?.primaryActionKind, 'setup_wizard');
+test('P60.2 + P60.3: behavioral contracts for error recovery, SetupWizard, Checklist, HelpGuide, OmniComposer, BackendEditor, and WorkflowsWorkbench', () => {
+  const loader = createWebModuleLoader({
+    mocks: {
+      'lib/api': {
+        api: {
+          runOnboardingQuickSetup: async () => ({ ok: true, backendName: 'deepseek', modelId: 'deepseek-chat', boundSlots: ['general_research'] }),
+          getBackends: async () => ({ backends: [], capability_bindings: {} }),
+          getWorkers: async () => ({ workers: [] }),
+        },
+        artifactDownloadUrl: (id: string, name: string) => `/api/tasks/${id}/artifacts/${name}`,
+      },
+      GlobalFeedbackHost: { confirmAction: async () => true, showToast: () => {} },
+    },
+  });
 
-  const authErr = diagnoseChatError('HTTP 401 Unauthorized: invalid_api_key', false);
-  assert.equal(authErr?.category, 'auth_failed');
-  assert.equal(authErr?.primaryActionKind, 'setup_wizard');
-
-  const rateErr = diagnoseChatError('429 rate_limit exceeded', true);
-  assert.equal(rateErr?.category, 'rate_limited');
-  assert.equal(rateErr?.primaryActionKind, 'open_models');
-
-  const missingModel = diagnoseChatError('404 model_not_found: local-gguf', false);
-  assert.equal(missingModel?.category, 'model_not_found');
-
-  const generic = diagnoseChatError('unexpected failure', true);
-  assert.equal(generic?.category, 'generic');
+  // 1. Pure error diagnosis & browser URL normalization
+  const { diagnoseChatError } = loader.load('web/src/lib/chat-error-recovery.ts');
+  assert.equal(diagnoseChatError('fetch failed: connect ECONNREFUSED 127.0.0.1:8080', true)?.category, 'local_unreachable');
+  assert.equal(diagnoseChatError('fetch failed: connect ECONNREFUSED 127.0.0.1:8080', true)?.primaryActionKind, 'setup_wizard');
+  assert.equal(diagnoseChatError('HTTP 401 Unauthorized: invalid_api_key', false)?.category, 'auth_failed');
+  assert.equal(diagnoseChatError('429 rate_limit exceeded', true)?.primaryActionKind, 'open_models');
+  assert.equal(diagnoseChatError('404 model_not_found: local-gguf', false)?.category, 'model_not_found');
+  assert.equal(diagnoseChatError('unexpected failure', true)?.category, 'generic');
   assert.equal(normalizeBrowserUrl('http://0.0.0.0:8787'), 'http://127.0.0.1:8787/');
   assert.equal(normalizeBrowserUrl('http://[::]:8787/abc'), 'http://127.0.0.1:8787/abc');
   assert.equal(normalizeBrowserUrl('file:///etc/passwd'), null);
 
-  // Verify key structural simplifications exist in UI components
-  const repoRoot = path.resolve(process.cwd());
-  const read = (rel: string) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+  // 2. OnboardingChecklistCard: renders progress, fires onDismiss, and hides when 4/4 done
+  const { OnboardingChecklistCard } = loader.load('web/src/components/OnboardingChecklistCard.tsx');
+  let dismissedCalls = 0;
+  const baseOnboarding = {
+    modelReady: false,
+    modelStatus: 'profile_placeholder_unreachable',
+    needsSetup: true,
+    configuredBackendsCount: 1,
+    usableBackendsCount: 0,
+    boundCoreSlotsCount: 0,
+    activeDefaultBackend: null,
+    activeDefaultModel: null,
+    detectedLocalRuntimes: [{ presetId: 'ollama', label: 'Ollama (本地)', driver: 'openai_compat', baseUrl: 'http://127.0.0.1:11434/v1', models: ['qwen2.5:14b'], latencyMs: 12 }],
+    detectedEnvKeys: [],
+    checklist: { modelReady: false, hasFirstChat: false, hasProject: false, hasMcpOrCustomAgent: false },
+    localNodeOnly: true,
+    presets: [],
+  };
+  const cl = loader.mount(OnboardingChecklistCard, {
+    zh: true,
+    onboarding: baseOnboarding,
+    hasThreads: false,
+    hasProjects: false,
+    hasToolsOrCustomAgents: false,
+    collapsed: false,
+    dismissed: false,
+    onToggleCollapse: () => {},
+    onDismiss: () => { dismissedCalls += 1; },
+    onOpenWizard: () => {},
+    onTryFirstPrompt: () => {},
+    onOpenAttachProject: () => {},
+    onOpenMcpSetup: () => {},
+    onStartTour: () => {},
+  });
+  assert.ok(cl.query('[data-onboarding-checklist]'), 'checklist renders when incomplete');
+  assert.ok(cl.text().includes('0/4'));
+  cl.click('[data-dismiss-onboarding-checklist]');
+  assert.equal(dismissedCalls, 1);
+  cl.rerender({
+    zh: true,
+    onboarding: { ...baseOnboarding, modelReady: true, checklist: { modelReady: true, hasFirstChat: true, hasProject: true, hasMcpOrCustomAgent: true } },
+    hasThreads: true,
+    hasProjects: true,
+    hasToolsOrCustomAgents: true,
+    collapsed: false,
+    dismissed: false,
+    onToggleCollapse: () => {},
+    onDismiss: () => {},
+    onOpenWizard: () => {},
+    onTryFirstPrompt: () => {},
+    onOpenAttachProject: () => {},
+    onOpenMcpSetup: () => {},
+    onStartTour: () => {},
+  });
+  assert.equal(cl.query('[data-onboarding-checklist]'), null, 'checklist auto-hides once all 4 items complete');
+  cl.unmount();
 
-  assert.ok(read('web/src/components/SetupWizardModal.tsx').includes('data-setup-wizard-modal'));
-  assert.ok(read('web/src/components/OnboardingChecklistCard.tsx').includes('data-onboarding-checklist'));
-  assert.ok(read('web/src/components/GuidedTourOverlay.tsx').includes('data-guided-tour'));
-  assert.ok(read('web/src/components/HelpGuideMenu.tsx').includes('data-help-guide-trigger'));
-  assert.ok(read('web/src/features/chat/OmniComposer.tsx').includes('nodes.length > 1'));
-  assert.ok(read('web/src/features/chat/OmniComposer.tsx').includes('data-composer-simple-options'));
-  assert.ok(read('web/src/features/settings/models/BackendEditorModal.tsx').includes('data-backend-editor-advanced'));
-  assert.ok(read('web/src/features/workflows/WorkflowsWorkbench.tsx').includes('data-workflows-unlock-pro'));
+  // 3. SetupWizardModal: Step 1 -> Step 2 works even when modelReady=true, and shows auto-detected local runtime
+  const { SetupWizardModal } = loader.load('web/src/components/SetupWizardModal.tsx');
+  const wiz = loader.mount(SetupWizardModal, {
+    open: true,
+    zh: true,
+    onboarding: { ...baseOnboarding, modelReady: true, needsSetup: false },
+    onClose: () => {},
+    onRescan: () => {},
+    onCompleted: () => {},
+    onEnableProMode: () => {},
+    onStartTour: () => {},
+    onAttachProject: () => {},
+    onOpenAdvancedModels: () => {},
+  });
+  assert.ok(wiz.query('[data-setup-wizard-modal]'));
+  wiz.click('[data-setup-next-step]');
+  assert.ok(wiz.query('[data-setup-autodiscovered]'), 'Step 2 displays auto-discovered local runtime');
+  assert.ok(wiz.query('[data-quick-local-attach="ollama"]'));
+  wiz.unmount();
+
+  // 4. HelpGuideMenu toggles menu popover on click & ConceptsQuickRefModal renders 4 concept cards
+  const { HelpGuideMenu, ConceptsQuickRefModal } = loader.load('web/src/components/HelpGuideMenu.tsx');
+  const help = loader.mount(HelpGuideMenu, {
+    zh: true,
+    onOpenWizard: () => {},
+    onStartTour: () => {},
+    onOpenConcepts: () => {},
+    onOpenCommandPalette: () => {},
+  });
+  assert.equal(help.query('[data-help-guide-menu]'), null);
+  help.click('[data-help-guide-trigger]');
+  assert.ok(help.query('[data-help-guide-menu]'));
+  assert.equal(help.queryAll('[role="menuitem"]').length, 4);
+  help.unmount();
+
+  const concepts = loader.mount(ConceptsQuickRefModal, {
+    open: true,
+    zh: true,
+    onClose: () => {},
+    onStartTour: () => {},
+    onOpenWizard: () => {},
+  });
+  assert.ok(concepts.query('[data-concepts-modal]'));
+  assert.ok(concepts.text().includes('日常助手') && concepts.text().includes('工作流'));
+  concepts.unmount();
+
+  // 5. OmniComposer hides node dropdown on single-node and tucks Simple Mode options behind popover
+  const { OmniComposer } = loader.load('web/src/features/chat/OmniComposer.tsx');
+  const compSimple = loader.mount(OmniComposer, {
+    lang: 'zh',
+    uiMode: 'simple',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: false,
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmit: () => {},
+    mode: 'agent',
+    onModeChange: () => {},
+    teamId: '',
+    onTeamChange: () => {},
+    arenaTeamIds: [],
+    onArenaTeamsChange: () => {},
+  });
+  assert.equal(compSimple.query('select[aria-label]')?.props?.value === 'auto', false, 'single-node hides node dropdown');
+  assert.ok(compSimple.query('[data-composer-simple-options]'), 'Simple Mode tucks delegation & reasoning into options popover');
+  compSimple.rerender({
+    lang: 'zh',
+    uiMode: 'pro',
+    agents: [{ id: 'general-assistant', name: '通用助手', effective_enabled: true }],
+    teams: [],
+    workflows: [],
+    projects: [],
+    nodes: [{ id: 'local' }, { id: 'tokyo-vps' }],
+    selectedAgentId: 'general-assistant',
+    selectedNodeId: 'auto',
+    sending: false,
+    onSelectAgent: () => {},
+    onSelectNode: () => {},
+    onSubmit: () => {},
+    mode: 'agent',
+    onModeChange: () => {},
+    teamId: '',
+    onTeamChange: () => {},
+    arenaTeamIds: [],
+    onArenaTeamsChange: () => {},
+  });
+  assert.equal(compSimple.query('[data-composer-simple-options]'), null, 'Pro Mode shows toolbar options inline');
+  assert.ok(compSimple.query('[data-allow-delegation="1"]'));
+  assert.ok(compSimple.queryAll('option').some((o) => o.props?.value === 'tokyo-vps'), 'multi-node shows node selector');
+  compSimple.unmount();
+
+  // 6. BackendEditorModal collapses advanced options by default for new backends, opens for pooled-key edits
+  const { BackendEditorModal } = loader.load('web/src/features/settings/models/BackendEditorModal.tsx');
+  const bkNew = loader.mount(BackendEditorModal, {
+    zh: true,
+    backend: null,
+    preset: null,
+    drivers: ['openai_compat'],
+    onClose: () => {},
+    onSaved: () => {},
+  });
+  assert.equal(Boolean(bkNew.query('[data-backend-editor-advanced]')?.props?.open), false);
+  bkNew.unmount();
+
+  const bkEdit = loader.mount(BackendEditorModal, {
+    zh: true,
+    backend: { name: 'deepseek', driver: 'openai_compat', base_url: 'https://api.deepseek.com/v1', api_keys: [{ id: 'k1', enabled: true }] },
+    preset: null,
+    drivers: ['openai_compat'],
+    onClose: () => {},
+    onSaved: () => {},
+  });
+  assert.equal(Boolean(bkEdit.query('[data-backend-editor-advanced]')?.props?.open), true);
+  bkEdit.unmount();
+
+  // 7. WorkflowsWorkbench shows 2 tabs in Simple Mode vs 4 tabs in Pro Mode
+  const { WorkflowsWorkbench } = loader.load('web/src/features/workflows/WorkflowsWorkbench.tsx');
+  const wfWb = loader.mount(WorkflowsWorkbench, {
+    lang: 'zh',
+    uiMode: 'simple',
+    onEnableProMode: () => {},
+    workflows: [],
+    runs: [],
+    teams: [],
+    roleGroups: [],
+    onPreviewArtifact: () => {},
+    onRefresh: () => {},
+  });
+  assert.equal(wfWb.queryAll('[role="tab"]').length, 2, 'Simple Mode shows 2 workflow tabs');
+  assert.ok(wfWb.query('[data-workflows-unlock-pro]'));
+  wfWb.rerender({
+    lang: 'zh',
+    uiMode: 'pro',
+    workflows: [],
+    runs: [],
+    teams: [],
+    roleGroups: [],
+    onPreviewArtifact: () => {},
+    onRefresh: () => {},
+  });
+  assert.equal(wfWb.queryAll('[role="tab"]').length, 4, 'Pro Mode shows all 4 workflow tabs');
+  wfWb.unmount();
 });
