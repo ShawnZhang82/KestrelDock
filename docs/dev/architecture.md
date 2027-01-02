@@ -1,6 +1,6 @@
-# KestrelDock 系统总架构设计（v0.14.0）
+# KestrelDock 系统总架构设计（v0.16.2+）
 
-> **定位**：面向 KestrelDock 研发与维护者的总览架构文档。需要按模块或错误码直接定位源码时，请配合查阅 [研发设计总索引与排障定位表](./README.md)。
+> **定位**：面向 KestrelDock 研发与维护者的总览架构文档。需要按模块或错误码直接定位最新 `v0.16.2+`（250 个 `.ts` 源码文件）结构时，请优先配合查阅 [一页架构导览图](./architecture-map.md) 与 [研发设计总索引与排障定位表](./README.md)。
 
 ---
 
@@ -21,7 +21,7 @@ KestrelDock 是一个面向多端、多节点、多模型后端的受控 AI 任�
 
 ## 2. 总体分层与代码目录边界（Core / Backends / Pro / Web）
 
-截至 `v0.14.0`，`dispatcher/` 下共 **195** 个 TypeScript 源码文件，按职责划分为核心编排、模型后端、执行适配器、跨平台沙箱、Pro 引擎与 Web 控制台等边界（其中 `core/` 下进一步按子服务 `core/dispatcher/` 与 SQLite 仓储 `core/store/` 分层；旧版 TypeScript 内嵌视图已随 v2 退役删除，前端为独立 `web/src/` 下 Vite + Preact 静态工程，REST 路由模块在 `dispatcher/web/routes/`）：
+KestrelDock（截至 `v0.16.2` 主干 `dispatcher/` 共 **250** 个 TypeScript 源码文件；下图标注为 `v0.14.0` 架构基线分布，P57–P60 新增子域与模块边界详见 [`architecture-map.md`](./architecture-map.md)）按职责划分为核心编排、模型后端、执行适配器、跨平台沙箱、Pro 引擎与 Web 控制台等边界（旧版 TypeScript 内嵌视图已随 v2 退役删除，前端为独立 `web/src/` 下 Vite + Preact 静态工程，REST 路由模块在 `dispatcher/web/routes/`）：
 
 ```mermaid
 flowchart TD
@@ -111,7 +111,8 @@ sequenceDiagram
 
 ## 6. 各子系统详细设计文档导航
 
-- [研发设计总索引与排障定位表（v0.14.0，195 个源码文件分布与模块导航）](./README.md)
+- [模块架构与目录导览图（v0.16.2+ 一页速查）](./architecture-map.md)
+- [研发设计总索引与排障定位表](./README.md)
 - [调度器、安全边界与入口层设计](./dispatcher-and-security.md)
 - [模型后端、Worker 路由与三层就绪设计](./worker-routing-and-readiness.md)
 - [Agent 运行时、注册表与 Execution Fabric 设计](./agent-runtime-and-registry.md)

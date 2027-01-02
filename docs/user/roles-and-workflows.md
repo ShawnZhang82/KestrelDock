@@ -8,7 +8,7 @@ KestrelDock organizes AI work around **Role Groups & Roles** (who executes and w
 
 ## 1. Built-In Role Groups & Roles
 
-KestrelDock v0.14.0 ships with **7 Role Groups, 19 Built-in Roles, and 5 Standardized Shared Skills (`roles/_skills/`)**:
+KestrelDock ships with **7 Role Groups, 19 Built-in Roles, and 5 Standardized Shared Skills (`roles/_skills/`)**:
 
 | Group | Roles | Typical Use Case | Sandbox / Permission Profile |
 | :--- | :--- | :--- | :--- |
