@@ -52,6 +52,14 @@ const SAFE_HOST_RE = /^[A-Za-z0-9._:-]{1,255}$/;
 const SAFE_USER_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const SAFE_TAG_RE = /^[A-Za-z0-9._-]{1,48}$/;
 const SAFE_WORKSPACE_RE = /^\/[A-Za-z0-9._/@+-]{1,256}$/;
+const SAFE_IDENTITY_FILE_RE = /^[^-\r\n\0][^\r\n\0]{0,511}$/;
+
+function expandHomePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/')) return path.join(os.homedir(), trimmed.slice(2));
+  return trimmed;
+}
 
 function resolveBootstrapScriptPath(): string {
   const candidates = [
@@ -189,7 +197,11 @@ export async function bootstrapVpsNode(
     '--tags', tags.join(',') || 'linux,vps,tailscale',
   ];
   if (params.identityFile?.trim()) {
-    args.push('--identity-file', params.identityFile.trim());
+    const rawIdentity = params.identityFile.trim();
+    if (!SAFE_IDENTITY_FILE_RE.test(rawIdentity)) {
+      throw new PolicyViolationError('invalid_request', `Invalid identity_file path '${rawIdentity}'`);
+    }
+    args.push('--identity-file', expandHomePath(rawIdentity));
   }
   if (hubTailscaleIp) {
     args.push('--hub-ip', hubTailscaleIp);
@@ -271,6 +283,25 @@ export async function bootstrapVpsNode(
     parsed = JSON.parse(safeStdout) as Record<string, unknown>;
   } catch {
     parsed = { ok: true, raw_output: safeStdout.slice(0, 2000) };
+  }
+
+  // Refresh Hub federation probe cache after successful non-dry-run bootstrap so
+  // subsequent `list_nodes` / `run_node_shell` calls immediately observe the node.
+  if (
+    !params.dryRun &&
+    parsed['ok'] !== false &&
+    parsed['status'] !== 'awaiting_tailscale_auth' &&
+    typeof dispatcher.nodeFederation?.probeNode === 'function'
+  ) {
+    try {
+      const probe = await dispatcher.nodeFederation.probeNode(nodeId, {
+        forceRefresh: true,
+        timeoutMs: 5000,
+      });
+      parsed['federation_probe_online'] = Boolean(probe?.online);
+    } catch {
+      // Best-effort cache refresh; never mask successful bootstrap output
+    }
   }
 
   return {

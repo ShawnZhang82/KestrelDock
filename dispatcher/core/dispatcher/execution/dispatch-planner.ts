@@ -100,7 +100,11 @@ export class TaskDispatchPlanner {
         ? (rawRecord['inputs'] as Record<string, unknown>)
         : undefined;
     const requestedTool = typeof requestedInputs?.['tool'] === 'string' ? requestedInputs['tool'].trim() : '';
-    if (requestedTool === 'shell_exec' && (node.readonly_only || node.allow_remote_shell === false)) {
+    if (
+      requestedTool === 'shell_exec' &&
+      !dispatchOpts?.allowReadOnlyShell &&
+      (node.readonly_only || node.allow_remote_shell === false)
+    ) {
       throw new PolicyViolationError(
         'remote_shell_disabled',
         node.readonly_only

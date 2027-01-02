@@ -171,7 +171,7 @@ export function ConversationStage({
       setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [sending]);
+  }, [sending, activeThreadId]);
   const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const lastMessageKey = `${activeThreadId ?? ''}:${lastMessage?.id ?? messages.length}`;
   const activeProposalStateKey = subagentProposals.filter((p) => p.status === 'pending' || p.status === 'running').map((p) => `${p.proposalId}:${p.status}`).join(',');
@@ -508,7 +508,16 @@ export function ConversationStage({
                                     type="button"
                                     class="pill-btn"
                                     data-chat-file-drawer-preview
-                                    onClick={() => onPreviewArtifact({ taskRunId: f.runId, name: f.name })}
+                                    onClick={() =>
+                                      onPreviewArtifact({
+                                        taskRunId: f.runId,
+                                        name: f.name,
+                                        ...(f.mimeType ? { mimeType: f.mimeType } : {}),
+                                        ...(f.source === 'workspace'
+                                          ? { downloadUrl: f.downloadUrl, previewUrl: f.previewUrl }
+                                          : {}),
+                                      })
+                                    }
                                   >
                                     {isHtmlFile
                                       ? (lang === 'zh' ? '查看源码' : 'View source')

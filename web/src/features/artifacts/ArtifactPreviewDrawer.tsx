@@ -50,8 +50,9 @@ export function ArtifactPreviewBody({ lang, artifact }: ArtifactPreviewDrawerPro
   const isHtml = previewKind === 'html';
   const isText = previewKind === 'text' || isDiff || isHtml;
 
-  const downloadHref = artifactDownloadUrl(artifact.taskRunId, artifact.name, false);
-  const inlineHref = artifactDownloadUrl(artifact.taskRunId, artifact.name, true);
+  const downloadHref = artifact.downloadUrl || artifactDownloadUrl(artifact.taskRunId, artifact.name, false);
+  const inlineHref = artifact.previewUrl || artifact.downloadUrl || artifactDownloadUrl(artifact.taskRunId, artifact.name, true);
+  const hasDirectUrl = Boolean(artifact.downloadUrl);
 
   useEffect(() => {
     if (!isText) {
@@ -62,11 +63,22 @@ export function ArtifactPreviewBody({ lang, artifact }: ArtifactPreviewDrawerPro
     let active = true;
     setLoading(true);
     setError(null);
-    api
-      .getArtifactText(artifact.taskRunId, artifact.name)
-      .then((res) => {
+    const loadText = hasDirectUrl
+      ? fetch(inlineHref, { credentials: 'same-origin', cache: 'no-store' }).then(async (res) => {
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const raw = await res.text();
+          return raw.length > 131072 ? `${raw.slice(0, 131072)}\n\n… (truncated to 128 KB)` : raw;
+        })
+      : api
+          .getArtifactText(artifact.taskRunId, artifact.name)
+          .then((res) => res.content ?? res.text ?? JSON.stringify(res, null, 2));
+
+    loadText
+      .then((text) => {
         if (!active) return;
-        setTextContent(res.content ?? res.text ?? JSON.stringify(res, null, 2));
+        setTextContent(text);
       })
       .catch((err) => {
         if (!active) return;
@@ -78,7 +90,7 @@ export function ArtifactPreviewBody({ lang, artifact }: ArtifactPreviewDrawerPro
     return () => {
       active = false;
     };
-  }, [artifact.name, artifact.taskRunId, isText]);
+  }, [artifact.name, artifact.taskRunId, hasDirectUrl, inlineHref, isText]);
 
   async function copyText() {
     if (!textContent) return;

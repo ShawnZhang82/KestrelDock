@@ -73,6 +73,13 @@ done
 [[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || die "Invalid --port '${PORT}'"
 [[ "$SSH_USER" =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid --user '${SSH_USER}'"
 [[ "$AUTH_MODE" == "key" || "$AUTH_MODE" == "password" ]] || die "--auth-mode must be 'key' or 'password'"
+if [[ -n "$ALLOW_WORKSPACE" ]]; then
+  [[ "$ALLOW_WORKSPACE" =~ ^/[A-Za-z0-9._/@+-]{1,256}$ ]] || die "Invalid --allow-workspace '${ALLOW_WORKSPACE}'"
+fi
+if [[ -n "$IDENTITY_FILE" ]]; then
+  IDENTITY_FILE="${IDENTITY_FILE/#\~/$HOME}"
+  [[ ! "$IDENTITY_FILE" =~ ^- ]] || die "Invalid --identity-file '${IDENTITY_FILE}'"
+fi
 
 if [[ -z "$HUB_IP" ]] && command -v tailscale >/dev/null 2>&1; then
   HUB_IP="$(tailscale ip -4 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
@@ -173,7 +180,19 @@ while time.time() < deadline:
             buf = b""
     if proc.poll() is not None:
         break
-rc = proc.wait(timeout=15)
+try:
+    rc = proc.wait(timeout=15)
+except subprocess.TimeoutExpired:
+    proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.close(master_fd)
+    except OSError:
+        pass
+    raise SystemExit("One-time password SSH authentication timed out waiting for ssh exit")
 try:
     os.close(master_fd)
 except OSError:
@@ -256,7 +275,15 @@ else
   run_remote_key "$TS_IP" 'loginctl enable-linger "$USER" 2>/dev/null || sudo -n loginctl enable-linger "$USER" 2>/dev/null || true'
 fi
 log "Installing KestrelDock managed service on ${NODE_ID} (${TS_IP}:8790)..."
-run_remote_key "$TS_IP" "curl -fsSL https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh | bash -s -- --install-service --host '${TS_IP}' --port 8790 --node-id '${NODE_ID}' ${SYS_FLAG} ${WS_ARG}"
+GH_PROXY_PREFIX=""
+REMOTE_PROXY_ENV=""
+if [[ -n "${KDK_GH_PROXY:-}" ]]; then
+  [[ "$KDK_GH_PROXY" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || die "Invalid KDK_GH_PROXY '${KDK_GH_PROXY}'"
+  GH_PROXY_PREFIX="${KDK_GH_PROXY%/}/"
+  REMOTE_PROXY_ENV="KDK_GH_PROXY='${KDK_GH_PROXY}' "
+fi
+INSTALL_SCRIPT_URL="${GH_PROXY_PREFIX}https://raw.githubusercontent.com/ShawnZhang82/KestrelDock/main/scripts/install.sh"
+run_remote_key "$TS_IP" "curl -fsSL '${INSTALL_SCRIPT_URL}' | ${REMOTE_PROXY_ENV}bash -s -- --install-service --host '${TS_IP}' --port 8790 --node-id '${NODE_ID}' ${SYS_FLAG} ${WS_ARG}"
 
 # Wait for /health on TS_IP:8790
 HEALTH_OK=0
@@ -277,7 +304,11 @@ touch "$KNOWN_HOSTS"
 chmod 600 "$KNOWN_HOSTS"
 SCANNED="$(ssh-keyscan -T 5 -p "$PORT" -t ed25519 "$TS_IP" 2>/dev/null | grep -v '^#' | head -n 1 || true)"
 [[ -n "$SCANNED" ]] || die "ssh-keyscan failed for ${TS_IP}:${PORT}"
-ssh-keygen -R "$TS_IP" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
+KH_TARGET="$TS_IP"
+if [[ "$PORT" != "22" ]]; then
+  KH_TARGET="[${TS_IP}]:${PORT}"
+fi
+ssh-keygen -R "$KH_TARGET" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
 printf '%s\n' "$SCANNED" >> "$KNOWN_HOSTS"
 chmod 600 "$KNOWN_HOSTS"
 
@@ -285,7 +316,7 @@ NODE_TOKEN="$(ssh -i "$HUB_OPS_KEY" -p "$PORT" \
   -o BatchMode=yes -o IdentitiesOnly=yes \
   -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${KNOWN_HOSTS}" \
   -o ConnectTimeout=10 \
-  "${SSH_USER}@${TS_IP}" -- "awk '/^master_token:/ {print \$2; exit}' \"\$HOME/.kestreldock/gateway.yaml\"")"
+  "${SSH_USER}@${TS_IP}" -- "awk '/^master_token:/ {v=\$2; gsub(/^[\x22\x27]|[\x22\x27]\$/, \"\", v); print v; exit}' \"\$HOME/.kestreldock/gateway.yaml\"")"
 [[ -n "$NODE_TOKEN" ]] || die "Failed to read master_token from remote ~/.kestreldock/gateway.yaml"
 
 KEY_REF="${HUB_OPS_KEY/#$HOME/\~}"
@@ -303,18 +334,20 @@ if os.path.exists(nodes_path):
 data.setdefault("version", 1)
 nodes = data.setdefault("nodes", {})
 tags = [t.strip() for t in tags_csv.split(",") if t.strip()]
-nodes[node_id] = {
-    "title": node_id,
+existing = nodes.get(node_id)
+entry = dict(existing) if isinstance(existing, dict) else {}
+entry.setdefault("title", node_id)
+entry.setdefault("readonly_only", False)
+entry.setdefault("priority", 20)
+entry.setdefault("timeout_seconds", 300)
+entry.setdefault("description", "Bootstrapped via KDK Hub")
+entry.update({
     "enabled": True,
     "url": f"http://{ts_ip}:8790",
-    "readonly_only": False,
     "allow_remote_shell": True,
     "trust_zone": "private_lan",
     "allow_private_http": True,
-    "priority": 20,
     "tags": tags,
-    "timeout_seconds": 300,
-    "description": "Bootstrapped via KDK Hub",
     "deployment_transport": {
         "provider": "kdk_agent",
         "control_channel_id": f"federation:{node_id}",
@@ -328,7 +361,8 @@ nodes[node_id] = {
         "known_hosts_file": kh_ref,
     },
     "token": token,
-}
+})
+nodes[node_id] = entry
 tmp = nodes_path + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
     yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)

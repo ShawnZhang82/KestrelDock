@@ -122,9 +122,12 @@ test('P58 UI wiring: live trace disclosure, drawer quick-preview button, HTML pr
   assert.ok(stage.includes('data-working-elapsed'), 'ConversationStage shows live elapsed counter');
   assert.ok(stage.includes('<details class="working-trace-details" data-working-trace>'), 'ConversationStage uses native <details> disclosure for live trace');
   assert.ok(stage.includes('data-chat-file-drawer-preview'), 'ConversationStage offers in-drawer artifact preview button');
+  assert.ok(stage.includes("f.source === 'workspace'"), 'ConversationStage passes workspace downloadUrl/previewUrl to drawer preview');
+  assert.ok(stage.includes('[sending, activeThreadId]'), 'ConversationStage resets elapsedSec when switching threads');
   assert.ok(stage.includes('data-starter-prompts'), 'ConversationStage renders starter prompts on empty threads');
   assert.ok(composer.includes('prefillRequest'), 'OmniComposer supports prefill without auto-submitting');
   assert.ok(drawer.includes('classifyArtifactPreviewKind'), 'ArtifactPreviewDrawer uses shared artifact classifier');
+  assert.ok(drawer.includes('artifact.downloadUrl'), 'ArtifactPreviewDrawer supports direct workspace file preview URLs');
   assert.ok(drawer.includes('tabIndex={0} role="region"'), 'ArtifactPreviewDrawer code/diff block is keyboard-scrollable');
   assert.ok(hook.includes('runId: targetTask.run_id'), 'useWorkingProgress exposes active runId for direct trace inspection');
 });

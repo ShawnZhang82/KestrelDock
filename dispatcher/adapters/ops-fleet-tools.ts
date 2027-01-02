@@ -288,6 +288,19 @@ export async function runOpsFleetDeterministicTool(
         typeof stats['summary_text'] === 'string' && stats['summary_text'].trim()
           ? String(stats['summary_text'])
           : `ops_host_shell(${args.mode}) on ${args.target_node}: exit_code=${String(stats['exit_code'] ?? 'unknown')}`;
+      if (args.mode === 'apply' && (stats['ok'] !== true || stats['verified'] === false)) {
+        const stderrPreview = String(
+          stats['verify_stderr'] || stats['stderr'] || stats['verify_stdout'] || stats['stdout'] || '',
+        )
+          .trim()
+          .slice(0, 600);
+        const detail = stderrPreview ? ` — ${stderrPreview}` : '';
+        throw new Error(
+          `ops_host_shell(apply) failed on '${args.target_node}' ` +
+            `(exit_code=${String(stats['exit_code'] ?? 'null')}, verified=${String(stats['verified'] ?? false)}): ` +
+            `${summary}${detail}`,
+        );
+      }
       return okResult(toolName, stats, summary);
     }
 

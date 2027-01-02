@@ -112,6 +112,8 @@ export interface DispatchRuntimeOptions {
   subagentPolicy?: SubagentPolicy;
   /** Trusted internal opt-in for user-authorized assistant subagent delegation: keep parentRunId lineage while letting child Role contract define its own permissions/budget. Never read from task payload. */
   skipParentContractInheritance?: boolean;
+  /** Trusted internal opt-in for verified read-only shell_exec inspection (e.g. ops_host_shell mode="inspect") on readonly_only/allow_remote_shell=false nodes. Never read from task payload. */
+  allowReadOnlyShell?: boolean;
 }
 
 export const MAX_REMOTE_BATCH_NODE_FANOUT = 8;

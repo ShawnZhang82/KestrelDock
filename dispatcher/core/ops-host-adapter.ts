@@ -586,6 +586,10 @@ export function createOpsServiceHost(dispatcher: KestrelDockDispatcher): OpsServ
       }
       const ok = primary.status === 'succeeded' && primary.exit_code === 0;
       const verified = verifyRes ? (verifyRes.status === 'succeeded' && verifyRes.exit_code === 0) : ok;
+      const summaryText =
+        verifyRes && !verified
+          ? `Apply succeeded on ${primary.node_id}, but verify_command failed (exit_code=${verifyRes.exit_code ?? 'null'}).`
+          : primary.summary;
       return {
         ok,
         mode: args.mode,
@@ -605,7 +609,7 @@ export function createOpsServiceHost(dispatcher: KestrelDockDispatcher): OpsServ
               verify_stderr: verifyRes.stderr ?? '',
             }
           : {}),
-        summary_text: primary.summary,
+        summary_text: summaryText,
       };
     },
     // Liveness probe for the local kdk-serve daemon. The serve port is only

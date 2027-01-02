@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { CallToolRequestSchema, InitializeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { runOpsFleetDeterministicTool } from '../../dispatcher/adapters/ops-fleet-tools.js';
 import type { KestrelDockDispatcher } from '../../dispatcher/core/dispatcher.js';
 import { buildMcpServerInstructions, compactListNodesResult, createKestrelDockMcpServer } from '../../dispatcher/core/mcp-server.js';
 import { TaskDispatchPlanner } from '../../dispatcher/core/dispatcher/execution/dispatch-planner.js';
@@ -236,6 +239,16 @@ test('TaskDispatchPlanner blocks direct dispatch_task shell_exec bypass when all
     (err: unknown) => err instanceof PolicyViolationError && err.code === 'remote_shell_disabled',
   );
 
+  // Trusted internal read-only inspect (allowReadOnlyShell: true) is permitted consistently across agent/ssh channels
+  assert.doesNotThrow(() =>
+    planner.prepareRemoteDispatch(
+      'laptop',
+      { role: 'general/tool_runner', task: 'inspect', inputs: { tool: 'shell_exec', tool_args: { command: 'id' } } },
+      { id: 'general/tool_runner', adapter: 'tool_worker', write_access: 'workspace_direct' } as any,
+      { allowReadOnlyShell: true },
+    ),
+  );
+
   const compact = compactListNodesResult({
     nodes: [
       { id: 'tokyo-vps', online: true, readonly_only: false, allow_remote_shell: true, ops_ssh_enabled: true },
@@ -265,18 +278,28 @@ test('assertNoPlaintextSudoPassword and assertReadOnlyInspectCommand enforce str
 
   assert.doesNotThrow(() => assertReadOnlyInspectCommand('id && uname -a && sudo -n -l 2>/dev/null || true'));
   assert.doesNotThrow(() => assertReadOnlyInspectCommand('systemctl status hysteria-server --no-pager 2>&1'));
-  assert.throws(
-    () => assertReadOnlyInspectCommand('echo foo > /etc/hysteria/config.yaml'),
-    (err: unknown) => err instanceof PolicyViolationError && err.code === 'readonly_inspect_violation',
-  );
-  assert.throws(
-    () => assertReadOnlyInspectCommand('systemctl restart hysteria-server'),
-    (err: unknown) => err instanceof PolicyViolationError && err.code === 'readonly_inspect_violation',
-  );
-  assert.throws(
-    () => assertReadOnlyInspectCommand('sed -i "s/a/b/" /etc/hysteria/config.yaml'),
-    (err: unknown) => err instanceof PolicyViolationError && err.code === 'readonly_inspect_violation',
-  );
+  assert.doesNotThrow(() => assertReadOnlyInspectCommand('cat /etc/hosts 1>/dev/null'));
+  for (const forbidden of [
+    'echo foo > /etc/hysteria/config.yaml',
+    'echo foo 1>/etc/hysteria/config.yaml',
+    'id 2>/tmp/pwn',
+    'id &>/tmp/pwn',
+    'dd if=/dev/zero of=/tmp/test.img bs=1M count=1',
+    'find /tmp -name "*.log" -delete',
+    'echo /tmp/a | xargs rm',
+    'python3 -c "open(\'/tmp/a\', \'w\').write(\'x\')"',
+    'bash -c "echo x > /tmp/a"',
+    'sysctl -w net.ipv4.ip_forward=1',
+    'crontab -r',
+    'systemctl restart hysteria-server',
+    'sed -i "s/a/b/" /etc/hysteria/config.yaml',
+  ]) {
+    assert.throws(
+      () => assertReadOnlyInspectCommand(forbidden),
+      (err: unknown) => err instanceof PolicyViolationError && err.code === 'readonly_inspect_violation',
+      `expected readonly inspect guard to block: ${forbidden}`,
+    );
+  }
 });
 
 test('executeNodeOpsShell supports ops_ssh key allowlist channel and auto routing without requiring node LLM backends', async () => {
@@ -424,12 +447,17 @@ test('ops_host_shell enforces persisted approval stage and scope match before mo
     (err: unknown) => err instanceof PolicyViolationError && err.code === 'ops_approval_required',
   );
 
-  // 3. Apply with mismatched command fails closed (cannot swap command after approval)
+  // 3. Apply with mismatched command, channel, or verify_command fails closed
   approvalState = {
     status: 'succeeded',
     approvalStatus: 'approved',
     approverId: 'shawn',
-    reviewInputs: { target_node: 'tokyo-vps', apply_command: 'systemctl reload hysteria-server' },
+    reviewInputs: {
+      target_node: 'tokyo-vps',
+      channel: 'ssh',
+      apply_command: 'systemctl reload hysteria-server',
+      verify_command: 'systemctl is-active hysteria-server',
+    },
   };
   await assert.rejects(
     () =>
@@ -438,32 +466,128 @@ test('ops_host_shell enforces persisted approval stage and scope match before mo
         target_node: 'tokyo-vps',
         channel: 'ssh',
         command: 'systemctl restart hysteria-server',
+        verify_command: 'systemctl is-active hysteria-server',
+        reason: 'apply',
+        approval_node_id: 'approve_change',
+      }),
+    (err: unknown) => err instanceof PolicyViolationError && err.code === 'ops_approval_scope_mismatch',
+  );
+  approvalState.reviewInputs.apply_command = 'systemctl restart hysteria-server';
+  await assert.rejects(
+    () =>
+      runtime.executeHostShell!({
+        mode: 'apply',
+        target_node: 'tokyo-vps',
+        channel: 'agent',
+        command: 'systemctl restart hysteria-server',
+        verify_command: 'systemctl is-active hysteria-server',
+        reason: 'apply',
+        approval_node_id: 'approve_change',
+      }),
+    (err: unknown) => err instanceof PolicyViolationError && err.code === 'ops_approval_scope_mismatch',
+  );
+  await assert.rejects(
+    () =>
+      runtime.executeHostShell!({
+        mode: 'apply',
+        target_node: 'tokyo-vps',
+        channel: 'ssh',
+        command: 'systemctl restart hysteria-server',
+        verify_command: 'true',
         reason: 'apply',
         approval_node_id: 'approve_change',
       }),
     (err: unknown) => err instanceof PolicyViolationError && err.code === 'ops_approval_scope_mismatch',
   );
 
-  // 4. Apply with matching approved target_node & apply_command succeeds
-  approvalState.reviewInputs.apply_command = 'systemctl restart hysteria-server';
+  // 4. Apply with matching approved target_node, channel, apply_command, and verify_command succeeds
   const applyRes = await runtime.executeHostShell!({
     mode: 'apply',
     target_node: 'tokyo-vps',
     channel: 'ssh',
     command: 'systemctl restart hysteria-server',
+    verify_command: 'systemctl is-active hysteria-server',
     reason: 'apply',
     approval_node_id: 'approve_change',
   });
   assert.equal(applyRes['ok'], true);
   assert.equal(executed.length, 2);
   assert.equal(executed[1]!['approver_id'], 'shawn');
+
+  // 5. runOpsFleetDeterministicTool propagates mode="apply" command/verify failure loudly while allowing non-zero inspect exit codes
+  const inspectNonZero = await runOpsFleetDeterministicTool(
+    'ops_host_shell',
+    { mode: 'inspect', target_node: 'tokyo-vps', command: 'systemctl is-active stopped-svc', reason: 'check' },
+    {
+      opsRuntime: {
+        executeHostShell: async () => ({
+          ok: false,
+          verified: false,
+          exit_code: 3,
+          stdout: 'inactive\n',
+          stderr: '',
+          summary_text: 'exited 3',
+        }),
+      } as any,
+    },
+  );
+  assert.equal(inspectNonZero.ok, true);
+
+  await assert.rejects(
+    () =>
+      runOpsFleetDeterministicTool(
+        'ops_host_shell',
+        { mode: 'apply', target_node: 'tokyo-vps', command: 'systemctl restart bad', reason: 'fix', approval_node_id: 'approve_change' },
+        {
+          opsRuntime: {
+            executeHostShell: async () => ({
+              ok: false,
+              verified: false,
+              exit_code: 1,
+              stdout: '',
+              stderr: 'Unit bad.service not found',
+              summary_text: 'SSH command exited with code 1',
+            }),
+          } as any,
+        },
+      ),
+    /ops_host_shell\(apply\) failed on 'tokyo-vps'/,
+  );
+
+  await assert.rejects(
+    () =>
+      runOpsFleetDeterministicTool(
+        'ops_host_shell',
+        { mode: 'apply', target_node: 'tokyo-vps', command: 'systemctl restart ok', verify_command: 'curl -f localhost', reason: 'fix', approval_node_id: 'approve_change' },
+        {
+          opsRuntime: {
+            executeHostShell: async () => ({
+              ok: true,
+              verified: false,
+              exit_code: 0,
+              verify_exit_code: 7,
+              verify_stderr: 'Failed to connect',
+              summary_text: 'Apply succeeded on tokyo-vps, but verify_command failed (exit_code=7).',
+            }),
+          } as any,
+        },
+      ),
+    /verified=false/,
+  );
 });
 
 test('bootstrapVpsNode supports key & password modes, blocks readOnly/injection, scrubs secrets from logs/audit, and passes real dry-run script', async () => {
   const audits: Array<Record<string, unknown>> = [];
+  const probedNodes: Array<{ id: string; opts: unknown }> = [];
   const fakeDispatcher = {
     config: { paths: { nodesFile: '/tmp/nodes.yaml' }, security: { mcpToolGroups: ['core'], trustMode: 'personal' } },
-    nodeFederation: { localNodeId: 'kdk-hub' },
+    nodeFederation: {
+      localNodeId: 'kdk-hub',
+      probeNode: async (id: string, opts: unknown) => {
+        probedNodes.push({ id, opts });
+        return { online: true };
+      },
+    },
     registry: { listGroups: () => [], listAll: () => [] },
     stateStore: { recordOperationsEvent: (ev: Record<string, unknown>) => audits.push(ev) },
   } as unknown as KestrelDockDispatcher;
@@ -537,9 +661,41 @@ test('bootstrapVpsNode supports key & password modes, blocks readOnly/injection,
   assert.equal(capturedInput.env.KDK_TAILSCALE_AUTH_KEY, 'tskey-auth-secret12345');
   assert.equal(capturedInput.args.includes('--disable-password-auth'), true);
   assert.equal(pwRes['ok'], true);
+  assert.equal(pwRes['federation_probe_online'], true);
+  assert.equal(probedNodes.length, 1);
+  assert.equal(probedNodes[0]!.id, 'sg-vps');
   assert.doesNotMatch(String(pwRes['logs_tail'] ?? ''), /SuperSecretInitPass99!|tskey-auth-secret12345/);
   assert.equal(audits.length, 1);
   assert.doesNotMatch(JSON.stringify(audits[0]), /SuperSecretInitPass99!|tskey-auth-secret12345/);
+
+  // 2b. identity_file expands ~/ to absolute path and blocks option-injection leading '-'
+  await assert.rejects(
+    () =>
+      bootstrapVpsNode(fakeDispatcher, {
+        nodeId: 'sg-vps',
+        host: '203.0.113.10',
+        authMode: 'key',
+        identityFile: '-oProxyCommand=evil',
+        reason: 'test',
+      }),
+    (err: unknown) => err instanceof PolicyViolationError && err.code === 'invalid_request',
+  );
+  let keyArgs: string[] = [];
+  await bootstrapVpsNode(fakeDispatcher, {
+    nodeId: 'sg-vps',
+    host: '203.0.113.10',
+    authMode: 'key',
+    identityFile: '~/.ssh/id_ed25519',
+    dryRun: true,
+    reason: 'check tilde expansion',
+    scriptRunner: async (inp) => {
+      keyArgs = inp.args;
+      return { exitCode: 0, stdout: JSON.stringify({ ok: true, dry_run: true }), stderr: '', timedOut: false };
+    },
+  });
+  const idIdx = keyArgs.indexOf('--identity-file');
+  assert.ok(idIdx >= 0, 'expected --identity-file arg');
+  assert.equal(keyArgs[idIdx + 1], path.join(os.homedir(), '.ssh/id_ed25519'));
 
   // 3. Tenant-scoped principal is blocked from calling bootstrap_vps_node via MCP
   const tenantServer = createKestrelDockMcpServer(fakeDispatcher, {

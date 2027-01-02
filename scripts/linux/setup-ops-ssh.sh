@@ -110,6 +110,11 @@ install_authorized_key_local() {
   chmod 700 "$ssh_dir"
   touch "$auth_file"
   chmod 600 "$auth_file"
+  if [[ "$(id -u)" -eq 0 && "$user_name" != "root" ]]; then
+    local user_group
+    user_group="$(id -gn "$user_name" 2>/dev/null || printf '%s' "$user_name")"
+    chown "${user_name}:${user_group}" "$ssh_dir" "$auth_file"
+  fi
 
   if grep -Fq "$key_body" "$auth_file" 2>/dev/null; then
     log "Hub ops SSH pubkey already present in ${auth_file} (no-op)"
@@ -131,17 +136,22 @@ pin_known_hosts() {
   scanned="$(ssh-keyscan -T 5 -p "$port" -t ed25519 "$host" 2>/dev/null | grep -v '^#' | head -n 1 || true)"
   [[ -n "$scanned" ]] || die "ssh-keyscan failed to fetch ed25519 host key from ${host}:${port}"
 
+  local kh_target="$host"
+  if [[ "$port" != "22" ]]; then
+    kh_target="[${host}]:${port}"
+  fi
+
   # If user already has a pinned host key in ~/.ssh/known_hosts, cross-check to prevent TOFU mismatch
   if [[ -f "${HOME}/.ssh/known_hosts" ]]; then
     local existing_fp scanned_fp
-    existing_fp="$(ssh-keygen -F "$host" -f "${HOME}/.ssh/known_hosts" 2>/dev/null | grep 'ssh-ed25519' | awk '{print $3}' | head -n 1 || true)"
+    existing_fp="$(ssh-keygen -F "$kh_target" -f "${HOME}/.ssh/known_hosts" 2>/dev/null | grep 'ssh-ed25519' | awk '{print $3}' | head -n 1 || true)"
     scanned_fp="$(printf '%s' "$scanned" | awk '{print $3}')"
     if [[ -n "$existing_fp" && "$existing_fp" != "$scanned_fp" ]]; then
-      die "Host key mismatch for ${host}: ~/.ssh/known_hosts differs from live ssh-keyscan!"
+      die "Host key mismatch for ${kh_target}: ~/.ssh/known_hosts differs from live ssh-keyscan!"
     fi
   fi
 
-  ssh-keygen -R "$host" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
+  ssh-keygen -R "$kh_target" -f "$KNOWN_HOSTS" >/dev/null 2>&1 || true
   printf '%s\n' "$scanned" >> "$KNOWN_HOSTS"
   chmod 600 "$KNOWN_HOSTS"
   log "Pinned ed25519 host key for ${host}:${port} in ${KNOWN_HOSTS}"
@@ -192,8 +202,10 @@ case "$ACTION" in
     install_authorized_key_local "$PUBKEY" "$HUB_IP" "$TARGET_USER"
     ;;
   enroll-hub)
-    [[ -n "$NODE_ID" ]] || die "--node-id is required"
-    [[ -n "$TARGET_HOST" ]] || die "--host is required"
+    [[ "$NODE_ID" =~ ^[a-z][a-z0-9_-]{0,47}$ ]] || die "Invalid --node-id '${NODE_ID}'"
+    [[ -n "$TARGET_HOST" && ! "$TARGET_HOST" =~ ^- && "$TARGET_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || die "Invalid --host '${TARGET_HOST}'"
+    [[ "$TARGET_PORT" =~ ^[0-9]+$ ]] && (( TARGET_PORT >= 1 && TARGET_PORT <= 65535 )) || die "Invalid --port '${TARGET_PORT}'"
+    [[ "$TARGET_USER" =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid --user '${TARGET_USER}'"
     ensure_hub_keypair
     if [[ -z "$HUB_IP" ]]; then
       HUB_IP="$(detect_hub_tailscale_ip)"

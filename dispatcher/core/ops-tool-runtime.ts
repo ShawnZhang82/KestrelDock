@@ -572,10 +572,25 @@ class DefaultOpsToolRuntime implements OpsToolRuntime {
         );
       }
       const reviewInputs = stage.reviewInputs ?? null;
-      if (reviewInputs?.['target_node'] !== args.target_node || reviewInputs?.['apply_command'] !== args.command) {
+      const approvedChannel =
+        typeof reviewInputs?.['channel'] === 'string' && reviewInputs['channel'].trim()
+          ? reviewInputs['channel'].trim()
+          : undefined;
+      const requestedChannel = (args.channel ?? 'auto').trim();
+      const approvedVerify =
+        reviewInputs && Object.prototype.hasOwnProperty.call(reviewInputs, 'verify_command')
+          ? String(reviewInputs['verify_command'] ?? '').trim()
+          : undefined;
+      const requestedVerify = String(args.verify_command ?? '').trim();
+      if (
+        reviewInputs?.['target_node'] !== args.target_node ||
+        reviewInputs?.['apply_command'] !== args.command ||
+        (approvedChannel !== undefined && approvedChannel !== requestedChannel) ||
+        (approvedVerify !== undefined && approvedVerify !== requestedVerify)
+      ) {
         throw new PolicyViolationError(
           'ops_approval_scope_mismatch',
-          `ops_host_shell apply target/command does not match approved review inputs of stage '${approvalNodeId}'`,
+          `ops_host_shell apply parameters (target/channel/command/verify) do not match approved review inputs of stage '${approvalNodeId}'`,
         );
       }
       approverId = stage.approverId ?? 'operator';

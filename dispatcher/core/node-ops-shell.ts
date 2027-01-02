@@ -94,16 +94,24 @@ export function assertNoPlaintextSudoPassword(command: string, stdin?: string): 
 }
 
 const READONLY_FORBIDDEN_MUTATION_PATTERNS: Array<{ re: RegExp; reason: string }> = [
-  { re: /(?:^|[^0-9&])>(?!&1\b|&2\b)\s*(?!\/dev\/null(?:\s|$|[;&|]))/i, reason: 'output file redirection (>)' },
+  { re: /(?<![<>])>(?!&[12](?:[\s;&|)]|$)|\s*\/dev\/null(?:[\s;&|)]|$))/i, reason: 'output file redirection (>)' },
   { re: />>/i, reason: 'append redirection (>>)' },
   { re: /\btee\b/i, reason: 'tee file writer' },
+  { re: /\bdd\b[^;&|\n]*\bof\s*=/i, reason: 'dd output file writer' },
   { re: /\bsed\b[^;&|\n]*\s-i\b/i, reason: 'in-place sed edit (-i)' },
   { re: /\bperl\b[^;&|\n]*\s-[a-z]*i/i, reason: 'in-place perl edit (-i)' },
-  { re: /\b(?:rm|mv|cp|chmod|chown|chgrp|mkdir|rmdir|touch|truncate|install|ln|unlink)\b/i, reason: 'filesystem mutation command' },
+  { re: /\bfind\b[^;&|\n]*(?:-delete\b|-exec(?:dir)?\b|-ok(?:dir)?\b)/i, reason: 'mutating find action' },
+  { re: /\bxargs\b/i, reason: 'xargs command execution' },
+  { re: /\beval\b/i, reason: 'shell eval execution' },
+  { re: /\b(?:sh|bash|zsh|dash|ksh)\b[^;&|\n]*\s-[a-z]*c\b/i, reason: 'nested shell invocation (-c)' },
+  { re: /\b(?:python|python3|perl|ruby|node|php)\b[^;&|\n]*\s-(?:[a-z]*[ce]\b|-eval\b)/i, reason: 'inline script execution' },
+  { re: /\b(?:rm|mv|cp|chmod|chown|chgrp|mkdir|rmdir|touch|truncate|install|ln|unlink|patch)\b/i, reason: 'filesystem mutation command' },
   { re: /\bsystemctl\b[^;&|\n]*\b(?:start|stop|restart|reload|enable|disable|mask|unmask|daemon-reload|edit|set-property)\b/i, reason: 'mutating systemctl command' },
   { re: /\bservice\b[^;&|\n]*\b(?:start|stop|restart|reload)\b/i, reason: 'mutating service command' },
+  { re: /\bsysctl\b[^;&|\n]*(?:-w\b|--write\b)/i, reason: 'kernel sysctl mutation' },
+  { re: /\b(?:crontab|mount|umount|mkfs|fdisk|parted|wipefs|iptables-restore)\b/i, reason: 'system/storage/cron mutation' },
   { re: /\b(?:apt|apt-get|yum|dnf|apk|pacman|brew|pip|pip3|npm|pnpm)\b[^;&|\n]*\b(?:install|remove|purge|upgrade|full-upgrade|uninstall|update)\b/i, reason: 'package manager mutation' },
-  { re: /\b(?:ufw|iptables|ip6tables|nft)\b[^;&|\n]*\b(?:allow|deny|delete|insert|append|flush|reset|enable|disable|add|replace)\b/i, reason: 'firewall mutation' },
+  { re: /\b(?:ufw|iptables|ip6tables|nft)\b[^;&|\n]*\b(?:allow|deny|delete|insert|append|flush|reset|enable|disable|add|replace|-f)\b/i, reason: 'firewall mutation' },
   { re: /\b(?:kill|pkill|killall|reboot|shutdown|poweroff|halt)\b/i, reason: 'process or host termination' },
   { re: /\b(?:useradd|usermod|userdel|passwd|groupadd|groupdel|visudo)\b/i, reason: 'account or sudoers mutation' },
   { re: /\b(?:curl|wget)\b[^;&|\n]*(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b/i, reason: 'mutating HTTP request' },
@@ -200,6 +208,7 @@ async function runBoundedSshCommand(input: NodeOpsShellSshExecInput): Promise<No
       if (stderr.length >= MAX_CAPTURE_BYTES) truncated = true;
     });
 
+    child.stdin?.on('error', () => { /* ignore EPIPE if ssh closes stdin early */ });
     if (input.stdin !== undefined) {
       try { child.stdin?.write(input.stdin); } catch { /* ignore */ }
     }
@@ -412,6 +421,7 @@ export async function executeNodeOpsShell(
     },
     {
       readOnlyMode: false,
+      allowReadOnlyShell: Boolean(params.requireReadOnlyCommand),
       allowedWorkspaces: params.allowedWorkspaces,
       auditContext,
       inheritedCapabilityRequirements: params.inheritedCapabilityRequirements,

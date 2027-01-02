@@ -13,6 +13,9 @@ export interface ArtifactPreviewTarget {
   name: string;
   mimeType?: string;
   stageId?: string;
+  /** Optional direct URLs for non-artifact deliverables (e.g. task workspace files). */
+  downloadUrl?: string;
+  previewUrl?: string;
 }
 
 function stageTone(status: string): string {
