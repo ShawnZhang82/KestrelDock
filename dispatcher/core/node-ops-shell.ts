@@ -295,16 +295,17 @@ export async function executeNodeOpsShell(
     if (!remoteNode.enabled) {
       throw new PolicyViolationError('node_disabled', `Compute node '${targetNode}' is disabled.`);
     }
-    if (!params.requireReadOnlyCommand) {
-      if (remoteNode.readonly_only) {
-        throw new PolicyViolationError('readonly_node_violation', `Compute node '${targetNode}' is configured as readonly_only and cannot run mutating shell commands.`);
-      }
-      if (remoteNode.allow_remote_shell === false) {
-        throw new PolicyViolationError(
-          'remote_shell_disabled',
-          `Compute node '${targetNode}' has allow_remote_shell=false; enable it in nodes.yaml or Node Settings to permit remote shell execution.`,
-        );
-      }
+    if (remoteNode.readonly_only) {
+      throw new PolicyViolationError(
+        'readonly_node_violation',
+        `Compute node '${targetNode}' is configured as readonly_only and cannot run remote shell commands.`,
+      );
+    }
+    if (remoteNode.allow_remote_shell === false) {
+      throw new PolicyViolationError(
+        'remote_shell_disabled',
+        `Compute node '${targetNode}' has allow_remote_shell=false; enable it in nodes.yaml or Node Settings to permit remote shell execution.`,
+      );
     }
   }
 
@@ -421,7 +422,6 @@ export async function executeNodeOpsShell(
     },
     {
       readOnlyMode: false,
-      allowReadOnlyShell: Boolean(params.requireReadOnlyCommand),
       allowedWorkspaces: params.allowedWorkspaces,
       auditContext,
       inheritedCapabilityRequirements: params.inheritedCapabilityRequirements,

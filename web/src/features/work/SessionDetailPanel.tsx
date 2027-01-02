@@ -37,6 +37,9 @@ export function SessionDetailModal({
 }) {
   const [session, setSession] = useState<SessionRecordView | null>(null);
   const [turns, setTurns] = useState<SessionTurnView[]>([]);
+  const [totalTurns, setTotalTurns] = useState<number>(0);
+  const [timelineOffset, setTimelineOffset] = useState<number>(0);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [promoteTitle, setPromoteTitle] = useState('');
@@ -56,13 +59,37 @@ export function SessionDetailModal({
   async function loadTimeline() {
     setError(null);
     try {
-      const res = await api.getSessionTimeline(sessionId);
+      const res = await api.getSessionTimeline(sessionId, { limit: 100 });
       setSession(res.session);
-      setTurns(res.turns ?? []);
+      const loaded = res.turns ?? [];
+      setTurns(loaded);
+      setTotalTurns(res.total ?? loaded.length);
+      setTimelineOffset(res.offset ?? 0);
       setRenameDraft((prev) => (prev && prev !== session?.title ? prev : res.session.title));
       setDispatchNode((prev) => prev || res.session.defaultNodeId || 'local');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function loadEarlierTurns() {
+    if (timelineOffset <= 0 || loadingEarlier) return;
+    setLoadingEarlier(true);
+    try {
+      const nextOffset = Math.max(0, timelineOffset - 100);
+      const pageSize = timelineOffset - nextOffset;
+      const res = await api.getSessionTimeline(sessionId, { limit: pageSize, offset: nextOffset });
+      const older = res.turns ?? [];
+      setTurns((prev) => {
+        const seen = new Set(prev.map((x) => x.runId));
+        return [...older.filter((x) => !seen.has(x.runId)), ...prev];
+      });
+      setTimelineOffset(res.offset ?? nextOffset);
+      if (typeof res.total === 'number') setTotalTurns(res.total);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingEarlier(false);
     }
   }
 
@@ -326,7 +353,22 @@ export function SessionDetailModal({
             </div>
 
             <div class="field-stack" data-session-timeline style={{ gap: '8px' }}>
-              <strong style={{ fontSize: '13.5px' }}>会话时间线 ({turns.length} turns)</strong>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <strong style={{ fontSize: '13.5px' }}>
+                  会话时间线 ({totalTurns > turns.length ? `${turns.length} / ${totalTurns}` : turns.length} turns)
+                </strong>
+                {timelineOffset > 0 && (
+                  <button
+                    type="button"
+                    class="pill-btn"
+                    disabled={loadingEarlier}
+                    onClick={() => void loadEarlierTurns()}
+                    style={{ fontSize: '11.5px' }}
+                  >
+                    {loadingEarlier ? '加载中…' : `加载更早轮次 (${timelineOffset})`}
+                  </button>
+                )}
+              </div>
               {turns.length === 0 && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>该会话暂无关联任务轮次。</div>}
               {turns.map((t) => (
                 <div key={t.runId} class="inline-card" data-session-turn={t.runId}>

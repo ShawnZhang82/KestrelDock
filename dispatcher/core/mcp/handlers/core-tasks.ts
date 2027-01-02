@@ -242,6 +242,12 @@ export async function handleCoreTaskTool(
         readOnly: options.readOnly,
         auditContext: options.auditContext ?? { initiator: 'mcp_client' },
       });
+      if (res['ok'] === false) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+        };
+      }
       return jsonText(res);
     }
 

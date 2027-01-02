@@ -607,8 +607,26 @@ export class SessionRepository {
     return rows.length;
   }
 
-  public listTasksForSession(sessionId: string, tenantId?: string, limit = 100): TaskRecord[] {
-    const safeLimit = normalizeLimit(limit, 100, 200);
+  public countTasksForSession(sessionId: string, tenantId?: string): number {
+    const row = (
+      tenantId !== undefined
+        ? this.db
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM tasks
+               WHERE session_id = ?
+                 AND audit_context_json IS NOT NULL
+                 AND json_valid(audit_context_json)
+                 AND json_extract(audit_context_json, '$.tenantId') = ?`,
+            )
+            .get(sessionId, tenantId)
+        : this.db.prepare('SELECT COUNT(*) AS cnt FROM tasks WHERE session_id = ?').get(sessionId)
+    ) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  public listTasksForSession(sessionId: string, tenantId?: string, limit = 100, offset = 0): TaskRecord[] {
+    const safeLimit = normalizeLimit(limit, 100, 500);
+    const safeOffset = typeof offset === 'number' && Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
     const rows = (
       tenantId !== undefined
         ? this.db
@@ -618,12 +636,12 @@ export class SessionRepository {
                  AND audit_context_json IS NOT NULL
                  AND json_valid(audit_context_json)
                  AND json_extract(audit_context_json, '$.tenantId') = ?
-               ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+               ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?`,
             )
-            .all(sessionId, tenantId, safeLimit)
+            .all(sessionId, tenantId, safeLimit, safeOffset)
         : this.db
-            .prepare('SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?')
-            .all(sessionId, safeLimit)
+            .prepare('SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?')
+            .all(sessionId, safeLimit, safeOffset)
     ) as unknown as RawTaskRow[];
     return rows.map((r) => mapTaskRow(r));
   }

@@ -1449,8 +1449,16 @@ export class KestrelDockDispatcher {
     return this.createSessionDeletionService().delete(sessionId, mode, tenantId);
   }
 
-  public getSessionTimeline(sessionId: string, tenantId?: string): {
+  public getSessionTimeline(
+    sessionId: string,
+    tenantId?: string,
+    options?: { limit?: number; offset?: number },
+  ): {
     session: SessionRecord;
+    total: number;
+    limit: number;
+    offset: number;
+    has_more: boolean;
     turns: Array<{
       runId: string;
       role: string;
@@ -1464,9 +1472,24 @@ export class KestrelDockDispatcher {
   } | null {
     const session = this.stateStore.getSession(sessionId, tenantId);
     if (!session) return null;
-    const tasks = this.stateStore.listTasksForSession(sessionId, tenantId, 100);
+    const total = this.stateStore.countTasksForSession(sessionId, tenantId);
+    const limit =
+      typeof options?.limit === 'number' && Number.isFinite(options.limit)
+        ? Math.max(1, Math.min(500, Math.floor(options.limit)))
+        : 100;
+    // BUG-149: When offset is omitted on long sessions (>limit turns), show the latest page
+    // in chronological order and expose `offset`/`total`/`has_more` so UI can load earlier turns.
+    const offset =
+      typeof options?.offset === 'number' && Number.isFinite(options.offset) && options.offset >= 0
+        ? Math.floor(options.offset)
+        : Math.max(0, total - limit);
+    const tasks = this.stateStore.listTasksForSession(sessionId, tenantId, limit, offset);
     return {
       session,
+      total,
+      limit,
+      offset,
+      has_more: offset > 0 || offset + tasks.length < total,
       turns: tasks.map((t) => {
         let artifacts: unknown[] = [];
         try {

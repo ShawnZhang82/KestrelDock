@@ -419,6 +419,10 @@ export class WorkflowRepository {
   ): PersistedWorkflowRunRecord | null {
     const existing = this.getWorkflowRun(runId);
     if (!existing) return null;
+    if (['succeeded', 'failed', 'cancelled'].includes(existing.status)) {
+      // BUG-148: Terminal workflow runs are immutable; never overwrite succeeded/failed/cancelled.
+      return existing;
+    }
     const now = new Date().toISOString();
     const nextStatus = patch.status ?? existing.status;
     const nextInputs = patch.inputs ?? existing.inputs;
@@ -447,7 +451,7 @@ export class WorkflowRepository {
           error_message = ?,
           updated_at = ?,
           finished_at = ?
-        WHERE run_id = ?`,
+        WHERE run_id = ? AND status NOT IN ('succeeded', 'failed', 'cancelled')`,
       )
       .run(
         nextStatus,

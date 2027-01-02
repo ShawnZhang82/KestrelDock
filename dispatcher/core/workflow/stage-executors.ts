@@ -48,6 +48,12 @@ export interface WorkflowStageExecutorHost {
     timeoutSeconds?: number,
     tenantId?: string,
   ) => Promise<PersistedWorkflowRunRecord | null>;
+  isRunCancelled?: (runId: string) => boolean;
+  recordStageRunning?: (
+    runId: string,
+    nodeId: string,
+    patch: { taskRunId?: string; childWorkflowRunId?: string; attempts?: number; assignedNodeId?: string },
+  ) => void;
 }
 
 /**
@@ -476,6 +482,10 @@ export class WorkflowStageExecutorService {
         nodePoolsByNodeId: options.nodePoolsByNodeId,
         stageExecutorOverride: options.stageExecutorOverride,
       });
+      this.host.recordStageRunning?.(run.runId, node.id, {
+        childWorkflowRunId: childRun.runId,
+        attempts: stageState.attempts + 1,
+      });
       const completedChild = await this.host.waitForWorkflowRun(childRun.runId, node.timeoutSeconds ?? 60, run.tenantId ?? undefined);
       stageState = {
         ...stageState,
@@ -547,6 +557,19 @@ export class WorkflowStageExecutorService {
         options,
         currentAssignment?.assignedWorkerRef,
       );
+
+      if (outcome.status === 'cancelled' || this.host.isRunCancelled?.(run.runId)) {
+        stageState = {
+          ...stageState,
+          status: 'cancelled',
+          taskRunId: outcome.taskRunId ?? stageState.taskRunId,
+          dispatchedToWorker: outcome.dispatchedToWorker ?? stageState.dispatchedToWorker,
+          errorCode: 'workflow_cancelled',
+          errorMessage: outcome.errorMessage ?? 'Workflow run cancelled.',
+          finishedAt: new Date().toISOString(),
+        };
+        return { nodeId: node.id, stageState, updatedSnapshot: currentSnapshot };
+      }
 
       if (outcome.status === 'succeeded') {
         if ((node.kind === 'agent' || node.kind === 'worker_tool') && Array.isArray(node.outputFields) && node.outputFields.length > 0) {
@@ -1437,6 +1460,18 @@ export class WorkflowStageExecutorService {
       };
 
       while (!TERMINAL_TASK_STATUSES.has(current.status as TaskStatus)) {
+        if (this.host.isRunCancelled?.(run.runId)) {
+          try {
+            await this.deps.cancelTask(current.run_id);
+          } catch {
+            // Best-effort cancellation
+          }
+          return {
+            ...current,
+            status: 'cancelled',
+            error: { code: 'workflow_cancelled', message: `Workflow run '${run.runId}' cancelled.` },
+          };
+        }
         const nowMs = Date.now();
         if (current.status !== 'queued' && execStartedAtMs === null) {
           execStartedAtMs = nowMs;
@@ -1501,7 +1536,23 @@ export class WorkflowStageExecutorService {
           },
           { auditContext, ...(run.sessionId ? { sessionId: run.sessionId } : {}) },
         );
+        if (initialRes.run_id) {
+          this.host.recordStageRunning?.(run.runId, node.id, {
+            taskRunId: initialRes.run_id,
+            attempts: attempt,
+            assignedNodeId,
+          });
+        }
         const res = await pollUntilTerminal(initialRes, stageTimeoutSec);
+        if (res.status === 'cancelled') {
+          return {
+            status: 'cancelled',
+            taskRunId: res.run_id,
+            errorCode: 'workflow_cancelled',
+            errorMessage: res.error?.message ?? 'Workflow run cancelled.',
+            dispatchedToWorker: true,
+          };
+        }
         let stageOutput: Record<string, unknown> = res.result ? { ...res.result } : { summary: res.summary };
         let verificationResult = res.verification_result ?? null;
         let customToolTimedOut = false;
@@ -1648,7 +1699,23 @@ export class WorkflowStageExecutorService {
           },
         },
       );
+      if (initialRes.run_id) {
+        this.host.recordStageRunning?.(run.runId, node.id, {
+          taskRunId: initialRes.run_id,
+          attempts: attempt,
+          assignedNodeId,
+        });
+      }
       const res = await pollUntilTerminal(initialRes, stageTimeoutSec);
+      if (res.status === 'cancelled') {
+        return {
+          status: 'cancelled',
+          taskRunId: res.run_id,
+          errorCode: 'workflow_cancelled',
+          errorMessage: res.error?.message ?? 'Workflow run cancelled.',
+          dispatchedToWorker: true,
+        };
+      }
       return this.finalizeStageFulfillment(run, node, {
         status: res.status === 'succeeded' ? 'succeeded' : res.status === 'timed_out' ? 'timed_out' : 'failed',
         output: res.result ?? { summary: res.summary },

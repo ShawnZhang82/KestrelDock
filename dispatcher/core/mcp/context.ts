@@ -45,7 +45,7 @@ export function getMcpTenantFilter(context: Partial<TaskAuditContext> | undefine
 // Global Operations administration remains platform-only. Owner-backed resource reads
 // (Incidents, Proposals and Runbook executions) use the authenticated Tenant filter below.
 export const PLATFORM_OPERATIONS_ONLY_TOOLS = new Set([
-  'bootstrap_vps_node',
+  'list_nodes', 'run_node_shell', 'bootstrap_vps_node',
   'storage_growth', 'retention_status', 'retention_plan',
   'retention_get_policy', 'retention_set_policy', 'retention_clear_policy',
   'list_federated_metric_samples', 'get_metric_definitions', 'list_metric_samples',

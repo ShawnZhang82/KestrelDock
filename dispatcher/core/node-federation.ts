@@ -1679,9 +1679,13 @@ export class NodeFederationManager {
     const dispatchRawBlock = (rawBlock: string) => {
       let eventName = 'message';
       const dataLines: string[] = [];
-      for (const line of rawBlock.split(/\r?\n/)) {
-        if (line.startsWith('event:')) eventName = line.slice(6).trim();
-        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      for (const line of rawBlock.split(/\r\n|\r|\n/)) {
+        if (line.startsWith('event:')) {
+          const rawEvent = line.slice(6).trim();
+          eventName = /^[A-Za-z0-9_-]{1,64}$/.test(rawEvent) ? rawEvent : 'message';
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
       }
       if (dataLines.length === 0) return;
       const rawData = dataLines.join('\n');

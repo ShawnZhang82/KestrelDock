@@ -73,6 +73,10 @@ export class WorkflowPlatformCoordinator {
   private readonly approvalArtifactService: WorkflowApprovalArtifactService;
   private readonly stageExecutorService: WorkflowStageExecutorService;
   private readonly activeRuns = new Map<string, ActiveRunContext>();
+  private readonly activeStageChildren = new Map<
+    string,
+    { taskRunIds: Set<string>; childWorkflowRunIds: Set<string> }
+  >();
   private readonly runOptionsByRunId = new Map<string, WorkflowRunStartOptions>();
   private readonly cancelledRuns = new Set<string>();
 
@@ -96,7 +100,53 @@ export class WorkflowPlatformCoordinator {
         this.startWorkflowRun(workflowId, options),
       waitForWorkflowRun: (runId, timeoutSeconds, tenantId) =>
         this.waitForWorkflowRun(runId, timeoutSeconds, tenantId),
+      isRunCancelled: (runId) => this.isRunCancelled(runId),
+      recordStageRunning: (runId, nodeId, patch) => this.recordStageRunning(runId, nodeId, patch),
     });
+  }
+
+  private isRunCancelled(runId: string): boolean {
+    if (this.cancelledRuns.has(runId)) return true;
+    const latest = this.deps.stateStore.getWorkflowRun(runId);
+    return latest?.status === 'cancelled';
+  }
+
+  private recordStageRunning(
+    runId: string,
+    nodeId: string,
+    patch: { taskRunId?: string; childWorkflowRunId?: string; attempts?: number; assignedNodeId?: string },
+  ): void {
+    let bucket = this.activeStageChildren.get(runId);
+    if (!bucket) {
+      bucket = { taskRunIds: new Set(), childWorkflowRunIds: new Set() };
+      this.activeStageChildren.set(runId, bucket);
+    }
+    if (patch.taskRunId) bucket.taskRunIds.add(patch.taskRunId);
+    if (patch.childWorkflowRunId) bucket.childWorkflowRunIds.add(patch.childWorkflowRunId);
+
+    if (this.isRunCancelled(runId)) {
+      if (patch.taskRunId) void this.deps.cancelTask(patch.taskRunId).catch(() => null);
+      if (patch.childWorkflowRunId) void this.cancelWorkflowRun(patch.childWorkflowRunId).catch(() => null);
+      return;
+    }
+
+    const current = this.deps.stateStore.getWorkflowRun(runId);
+    if (!current || ['succeeded', 'failed', 'cancelled'].includes(current.status)) return;
+    const prevStage = current.stages[nodeId];
+    if (!prevStage) return;
+    const nextStages = {
+      ...current.stages,
+      [nodeId]: {
+        ...prevStage,
+        status: 'running' as const,
+        startedAt: prevStage.startedAt ?? new Date().toISOString(),
+        ...(patch.attempts !== undefined ? { attempts: patch.attempts } : {}),
+        ...(patch.assignedNodeId ? { assignedNodeId: patch.assignedNodeId } : {}),
+        ...(patch.taskRunId ? { taskRunId: patch.taskRunId } : {}),
+        ...(patch.childWorkflowRunId ? { childWorkflowRunId: patch.childWorkflowRunId } : {}),
+      },
+    };
+    this.deps.stateStore.updateWorkflowRun(runId, { stages: nextStages });
   }
 
   private requirePlatform(): WorkflowPlatformHook {
@@ -901,16 +951,22 @@ export class WorkflowPlatformCoordinator {
     const run = this.getWorkflowRun(runId, tenantId);
     if (!run) return null;
     if (['succeeded', 'failed', 'cancelled'].includes(run.status)) return run;
-    if (this.activeRuns.has(runId)) this.cancelledRuns.add(runId);
+    this.cancelledRuns.add(runId);
     const stages = { ...run.stages };
     const now = new Date().toISOString();
-    const cancelPromises: Promise<unknown>[] = [];
+    const taskIdsToCancel = new Set<string>();
+    const childWfIdsToCancel = new Set<string>();
+    const tracked = this.activeStageChildren.get(runId);
+    if (tracked) {
+      for (const id of tracked.taskRunIds) taskIdsToCancel.add(id);
+      for (const id of tracked.childWorkflowRunIds) childWfIdsToCancel.add(id);
+    }
     for (const [nodeId, st] of Object.entries(stages)) {
-      if (st.taskRunId && st.status === 'running') {
-        cancelPromises.push(this.deps.cancelTask(st.taskRunId).catch(() => null));
+      if (st.taskRunId && (st.status === 'running' || st.status === 'pending')) {
+        taskIdsToCancel.add(st.taskRunId);
       }
-      if (st.childWorkflowRunId && st.status === 'running') {
-        cancelPromises.push(this.cancelWorkflowRun(st.childWorkflowRunId, tenantId).catch(() => null));
+      if (st.childWorkflowRunId && (st.status === 'running' || st.status === 'pending')) {
+        childWfIdsToCancel.add(st.childWorkflowRunId);
       }
       if (['pending', 'running', 'awaiting_approval'].includes(st.status)) {
         stages[nodeId] = {
@@ -921,13 +977,20 @@ export class WorkflowPlatformCoordinator {
         };
       }
     }
-    await Promise.all(cancelPromises);
     const updated = this.deps.stateStore.updateWorkflowRun(runId, {
       status: 'cancelled',
       stages,
       errorCode: 'workflow_cancelled',
       errorMessage: 'Workflow run cancelled by caller.',
     });
+    const cancelPromises: Promise<unknown>[] = [];
+    for (const taskId of taskIdsToCancel) {
+      cancelPromises.push(this.deps.cancelTask(taskId).catch(() => null));
+    }
+    for (const childId of childWfIdsToCancel) {
+      cancelPromises.push(this.cancelWorkflowRun(childId, tenantId).catch(() => null));
+    }
+    await Promise.all(cancelPromises);
     this.deps.stateStore.appendWorkflowRunEvent(runId, run.workflowId, 'workflow_run_cancelled', {});
     return updated;
   }
@@ -1009,8 +1072,10 @@ export class WorkflowPlatformCoordinator {
         if (!latest || ['succeeded', 'failed', 'cancelled'].includes(latest.status)) {
           this.runOptionsByRunId.delete(runId);
           this.cancelledRuns.delete(runId);
+          this.activeStageChildren.delete(runId);
         } else if (latest.status === 'awaiting_approval') {
           this.cancelledRuns.delete(runId);
+          this.activeStageChildren.delete(runId);
         }
       } catch { /* cleanup is best-effort */ }
     };
@@ -1197,7 +1262,19 @@ export class WorkflowPlatformCoordinator {
 
       // Re-read and merge batch stage results cleanly
       const latestRun = this.deps.stateStore.getWorkflowRun(runId);
-      if (!latestRun || this.cancelledRuns.has(runId) || latestRun.status === 'cancelled') return;
+      if (!latestRun || this.cancelledRuns.has(runId) || latestRun.status === 'cancelled') {
+        const lateCancels: Promise<unknown>[] = [];
+        for (const res of batchResults) {
+          if (res.stageState.taskRunId) {
+            lateCancels.push(this.deps.cancelTask(res.stageState.taskRunId).catch(() => null));
+          }
+          if (res.stageState.childWorkflowRunId) {
+            lateCancels.push(this.cancelWorkflowRun(res.stageState.childWorkflowRunId, run?.tenantId ?? undefined).catch(() => null));
+          }
+        }
+        if (lateCancels.length > 0) await Promise.all(lateCancels);
+        return;
+      }
       let nextSnapshot = latestRun.snapshot;
       const mergedStages = { ...latestRun.stages };
       let pauseForApproval = false;

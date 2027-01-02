@@ -149,9 +149,9 @@ test('run_node_shell enforces readOnly, explicit node, readonly_only, allow_remo
   assert.equal(roRes.isError, true);
   assert.match(roRes.content[0].text, /read_only_forbidden/);
 
-  // 2. Read-write gateway checks explicit node, readonly_only, allow_remote_shell, disabled
+  // 2. Read-write gateway (platform operator) checks explicit node, readonly_only, allow_remote_shell, disabled
   const rwServer = createKestrelDockMcpServer(fakeDispatcher, {
-    auditContext: { initiator: 'remote_mcp', initiatorId: 'kdk_claude-web' },
+    auditContext: { initiator: 'remote_mcp', initiatorId: 'kdk_claude-web', tenantId: null, platformOperator: true },
   });
   const rwCall = getServerRequestHandler(rwServer, CallToolRequestSchema.shape.method.value);
 
@@ -237,16 +237,6 @@ test('TaskDispatchPlanner blocks direct dispatch_task shell_exec bypass when all
         { id: 'general/tool_runner', adapter: 'tool_worker', write_access: 'workspace_direct' } as any,
       ),
     (err: unknown) => err instanceof PolicyViolationError && err.code === 'remote_shell_disabled',
-  );
-
-  // Trusted internal read-only inspect (allowReadOnlyShell: true) is permitted consistently across agent/ssh channels
-  assert.doesNotThrow(() =>
-    planner.prepareRemoteDispatch(
-      'laptop',
-      { role: 'general/tool_runner', task: 'inspect', inputs: { tool: 'shell_exec', tool_args: { command: 'id' } } },
-      { id: 'general/tool_runner', adapter: 'tool_worker', write_access: 'workspace_direct' } as any,
-      { allowReadOnlyShell: true },
-    ),
   );
 
   const compact = compactListNodesResult({

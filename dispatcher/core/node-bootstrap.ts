@@ -285,6 +285,15 @@ export async function bootstrapVpsNode(
     parsed = { ok: true, raw_output: safeStdout.slice(0, 2000) };
   }
 
+  if (parsed['ok'] === false) {
+    parsed['completed'] = false;
+    if (parsed['status'] === 'awaiting_tailscale_auth') {
+      parsed['next_action_required'] = 'provide_tailscale_auth_key';
+    }
+  } else if (parsed['ok'] === true && !params.dryRun) {
+    parsed['completed'] = true;
+  }
+
   // Refresh Hub federation probe cache after successful non-dry-run bootstrap so
   // subsequent `list_nodes` / `run_node_shell` calls immediately observe the node.
   if (

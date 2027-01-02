@@ -102,7 +102,6 @@ export class TaskDispatchPlanner {
     const requestedTool = typeof requestedInputs?.['tool'] === 'string' ? requestedInputs['tool'].trim() : '';
     if (
       requestedTool === 'shell_exec' &&
-      !dispatchOpts?.allowReadOnlyShell &&
       (node.readonly_only || node.allow_remote_shell === false)
     ) {
       throw new PolicyViolationError(

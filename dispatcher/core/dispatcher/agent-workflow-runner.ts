@@ -302,22 +302,40 @@ export class AgentWorkflowRunner {
 
     // Recover child run IDs that committed locally before the workflow result was
     // updated. Remote dispatch uncertainty is never replayed automatically.
-    const localChildren = this.stateStore.listTasks({ batchId: record.batchId, limit: 100 });
-    for (const child of localChildren) {
-      const context = child.auditContext;
-      if (context?.workflowId !== workflowId || !context.workflowNodeId) continue;
-      const current = execution.nodes[context.workflowNodeId];
-      if (current && !current.runId) {
-        setNode(context.workflowNodeId, { runId: child.runId, status: 'queued' });
-        this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_recovered', {
-          nodeId: context.workflowNodeId,
-          runId: child.runId,
-        });
+    // BUG-151: Paginate both child tasks and intent events so large workflows (>100 tasks / >501 events) never truncate.
+    const seenChildRunIds = new Set<string>();
+    const PAGE_SIZE = 200;
+    for (let offset = 0; offset < 10_000; offset += PAGE_SIZE) {
+      const page = this.stateStore.listTasks({ batchId: record.batchId, limit: PAGE_SIZE, offset });
+      for (const child of page) {
+        if (seenChildRunIds.has(child.runId)) continue;
+        seenChildRunIds.add(child.runId);
+        const context = child.auditContext;
+        if (context?.workflowId !== workflowId || !context.workflowNodeId) continue;
+        const current = execution.nodes[context.workflowNodeId];
+        if (current && !current.runId) {
+          setNode(context.workflowNodeId, { runId: child.runId, status: 'queued' });
+          this.stateStore.appendAgentWorkflowEvent(workflowId, 'workflow_node_recovered', {
+            nodeId: context.workflowNodeId,
+            runId: child.runId,
+          });
+        }
       }
+      if (page.length < PAGE_SIZE) break;
     }
-    const intentEvents = this.stateStore.getAgentWorkflowEvents(workflowId, 501, 0)
-      .filter((event) => event.eventType === 'workflow_node_dispatch_intent');
-    const intentNodeIds = new Set(intentEvents.map((event) => String(event.payload['nodeId'] ?? '')));
+    const intentNodeIds = new Set<string>();
+    let afterEventId = 0;
+    for (let pageIdx = 0; pageIdx < 50; pageIdx += 1) {
+      const eventPage = this.stateStore.getAgentWorkflowEvents(workflowId, 500, afterEventId);
+      if (eventPage.length === 0) break;
+      for (const event of eventPage) {
+        afterEventId = Math.max(afterEventId, event.id);
+        if (event.eventType === 'workflow_node_dispatch_intent') {
+          intentNodeIds.add(String(event.payload['nodeId'] ?? ''));
+        }
+      }
+      if (eventPage.length < 500) break;
+    }
     for (const node of Object.values(execution.nodes)) {
       if (!node.runId && ['queued', 'running'].includes(node.status) && !intentNodeIds.has(node.nodeId)) {
         setNode(node.nodeId, { status: 'pending', startedAt: null });

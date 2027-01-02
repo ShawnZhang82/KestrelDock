@@ -158,8 +158,12 @@ export class SseStreamManager {
     };
 
     const emitLogLine = (line: string) => {
-      const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-      res.write(`event: worker_log\ndata: ${clean}\n\n`);
+      // BUG-144: Strip/split CR so inline carriage returns from progress bars never break SSE frame boundaries.
+      const trimmed = line.replace(/\r+$/, '');
+      for (const segment of trimmed.split('\r')) {
+        const clean = segment.replace(/[\r\n]/g, ' ');
+        res.write(`event: worker_log\ndata: ${clean}\n\n`);
+      }
     };
 
     const timer = setInterval(() => {
@@ -278,7 +282,9 @@ export class SseStreamManager {
               const line = JSON.stringify({ ...payload, ts: ev['ts'], event: ev['eventType'] ?? 'task_event' });
               res.write(`event: task_event\ndata: ${line}\n\n`);
             } else {
-              res.write(`event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`);
+              // BUG-144: Restrict relayed remote SSE event names to safe token characters.
+              const safeEvent = /^[A-Za-z0-9_-]{1,64}$/.test(frame.event) ? frame.event : 'message';
+              res.write(`event: ${safeEvent}\ndata: ${JSON.stringify(frame.data)}\n\n`);
             }
           } catch {
             cleanup();

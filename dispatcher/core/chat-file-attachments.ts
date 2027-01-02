@@ -293,6 +293,14 @@ export function getWorkspaceFileResponseHeaders(fileName: string, inline: boolea
         'Content-Security-Policy': "sandbox; default-src 'none'",
       };
     }
+    if (ext === '.mp4' || ext === '.webm') {
+      return {
+        ...common,
+        'Content-Type': ext === '.webm' ? 'video/webm' : 'video/mp4',
+        'Content-Disposition': dispositionValue('inline'),
+        'Content-Security-Policy': "sandbox; default-src 'none'",
+      };
+    }
     if (ext === '.pdf') {
       return {
         ...common,
@@ -317,7 +325,17 @@ export function getWorkspaceFileResponseHeaders(fileName: string, inline: boolea
     '.pdf': 'application/pdf',
     '.json': 'application/json; charset=utf-8',
     '.txt': 'text/plain; charset=utf-8',
+    '.log': 'text/plain; charset=utf-8',
+    '.diff': 'text/plain; charset=utf-8',
+    '.srt': 'text/plain; charset=utf-8',
+    '.vtt': 'text/vtt; charset=utf-8',
     '.md': 'text/markdown; charset=utf-8',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
     '.zip': 'application/zip',
     '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

@@ -2,8 +2,8 @@
 
 > - **维护目的**：集中登记全库代码审查、自动化回归与现网运行态巡检中发现的缺陷、安全隐患与架构债务，跟踪修复分支、根因与验证证据。
 > - **首次审查基线**：`v0.9.6` / `main@e19da1e`（2026-12-25，审查节点：`kdk-hub`）
-> - **当前跟踪基线**：`main`（`v0.14.6` + `BUG-091`–`BUG-137` 全量安全与功能硬化 + `P57` Wave 1–3c 四大核心文件模块化拆分收官）
-> - **开放跟踪项**：**无**（`BUG-001`–`BUG-137` 共 137 项已全部 Fixed/Closed，`BUG-020` 已于 P57 Wave 1–3c 全量收官）。
+> - **当前跟踪基线**：`main`（`v0.15.1` + `4f8aef6` + `BUG-138`–`BUG-151` 全量修复与安全回归）
+> - **开放跟踪项**：**无**（`BUG-001`–`BUG-151` 共 151 项已全部 Fixed/Closed）。
 
 ---
 
@@ -137,6 +137,20 @@
 | **BUG-135** | P0 | 安全 / OOXML ZIP 炸弹伪造头绕过与无界文件读取 | `office-ooxml.ts` 的 `readZipEntries` 仅累加不可信 ZIP 中央目录头 `uncompressedSize`，伪造为 1 字节可绕过 50 MiB 上限膨胀至数 GB；`extractOfficeFile` 缺输入文件大小上限 | **Fixed** | `dispatcher/adapters/office-ooxml.ts`, `dispatcher/adapters/workspace-tools.ts`, `tests/unit/bug-hardening-135-137.test.ts` |
 | **BUG-136** | P1 | 安全与 DoS / `workspace-tools` 环境变量泄漏与无界读写/递归 | `runGrepTool` 启动 `rg` 继承完整宿主 `process.env`；`runReadTool`/`runEditTool` 缺 10 MiB 文件大小上限；`runFindTool`/`runGrepFallbackJs` 缺目录深度限制且未跳过符号链接 | **Fixed** | `dispatcher/adapters/workspace-tools.ts`, `tests/unit/bug-hardening-135-137.test.ts` |
 | **BUG-137** | P0 | 安全 / `ProjectManager` 删盘与镜像产物符号链接逃逸 | `deleteProject(deleteFiles)` 仅做词法 `startsWith` 校验未防符号链接目录逃逸；`mirrorCompletedTaskToProject` 镜像产物与日志未检验 `lstat`/`realpath` 致符号链接可外泄宿主机文件或越界写入 | **Fixed** | `dispatcher/core/project-manager.ts`, `tests/unit/bug-hardening-135-137.test.ts` |
+| **BUG-138** | P0 | 安全 / 多租户 | 租户 MCP 可见并可调用 `run_node_shell` 与 `list_nodes`，可走 Hub `ops_ssh`；`bootstrap_vps_node` 与 REST `/api/nodes` 已是平台专属 | **Fixed** | `dispatcher/core/mcp/context.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-139** | P1 | 安全 / 只读探查 | `assertReadOnlyInspectCommand` 黑名单可被 `python3 -c` / `node -e` 写文件绕过，`ops.host-change` inspect/verify 声称只读 | **Fixed** | `4f8aef6` · `dispatcher/core/node-ops-shell.ts`, `tests/unit/mcp-remote-shell-and-instructions.test.ts` |
+| **BUG-140** | P1 | 安全 / 节点策略 | `allow_remote_shell=false` / `readonly_only` 在 `requireReadOnlyCommand` 路径被跳过，inspect 仍可 SSH；`dispatch_task` `shell_exec` 同命令会被拦截 | **Fixed** | `dispatcher/core/node-ops-shell.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-141** | P1 | Workflow / 取消 | P15 `cancelWorkflowRun` 依赖已持久化的 `taskRunId`/`childWorkflowRunId`，阶段执行中这些 ID 尚未落库，取消后子任务/子工作流继续跑 | **Fixed** | `dispatcher/core/workflow-coordinator.ts`, `dispatcher/core/workflow/stage-executors.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-142** | P1 | Workflow / 审批范围 | `ops.host-change` 审批冻结展示 `channel`/`verify_command`，apply 只核对 `target_node`+`apply_command`；`input_overrides` 改 `apply_command` 会在批准后因范围锁失败 | **Fixed** | `4f8aef6` + `dispatcher/core/ops-tool-runtime.ts`, `dispatcher/core/workflow/approval-artifact-service.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-143** | P2 | 装机契约 | `bootstrap-new-node.sh` 在 `awaiting_tailscale_auth` 时 `exit 0` 且 JSON `ok:false`，`bootstrapVpsNode` 按退出码当成功返回 | **Fixed** | `dispatcher/core/node-bootstrap.ts`, `dispatcher/core/mcp/handlers/core-tasks.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-144** | P2 | SSE 协议 | 本地 `worker_log` 把含 `\r` 的日志行原样写入 `data:`；联邦中继把远端 `event` 名直接拼进 SSE 帧 | **Fixed** | `dispatcher/web/sse.ts`, `dispatcher/core/node-federation.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-145** | P2 | 子进程稳定性 | `runBoundedSshCommand` 写 SSH stdin 未监听 `error`，对端提前关闭时可触发未捕获 `EPIPE` | **Fixed** | `4f8aef6` · `dispatcher/core/node-ops-shell.ts` |
+| **BUG-146** | P2 | 容错 | `formatTaskView` 对 `artifactsJson`/`auditJson`/`resultJson`/`metricsJson` 裸 `JSON.parse`，脏数据会让任务视图接口抛错 | **Fixed** | `dispatcher/core/dispatcher/task-execution-engine.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-147** | P2 | Dashboard / 产物 | 本地任务 HTML 产物“在浏览器打开”走 `inline=1`，下载接口未把 `.html` 列入 MIME 且仅图片/视频允许 inline，浏览器收到附件下载 | **Fixed** | `dispatcher/core/chat-file-attachments.ts`, `dispatcher/web/routes/tasks-traces.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-148** | P2 | Workflow / 状态机 | `updateWorkflowRun` 无终态保护，取消与执行循环之间存在把 `cancelled` 写回 `running`/`succeeded` 的窗口 | **Fixed** | `dispatcher/core/store/workflow-repository.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-149** | P2 | 会话时间线 | `getSessionTimeline` 固定 `listTasksForSession(..., 100)`，Dashboard 会话详情超过 100 轮后只显示最早 100 条且无分页 | **Fixed** | `dispatcher/core/store/session-repository.ts`, `dispatcher/core/dispatcher.ts`, `dispatcher/web/routes/gateway-projects-sessions.ts`, `web/src/features/work/SessionDetailPanel.tsx`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-150** | P3 | HTTP 契约 | 租户鉴权允许任务产物下载 `HEAD`，路由只处理 `GET`，`HEAD` 落到 404 | **Fixed** | `dispatcher/web/routes/tasks-traces.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
+| **BUG-151** | P3 | Agent Workflow 恢复 | 恢复子任务 `listTasks({ limit: 100 })`，意图事件 `getAgentWorkflowEvents(..., 501)`，超限后漏恢复或误判未派发 | **Fixed** | `dispatcher/core/store/task-repository.ts`, `dispatcher/core/dispatcher/agent-workflow-runner.ts`, `tests/unit/bug-hardening-138-151.test.ts` |
 
 ---
 
@@ -989,12 +1003,129 @@
 - **修复**：`deleteProject` 通过 `lstatSync` + `realpathSync` 确认非符号链接目录严格位于 `projectsDir` 内再递归删除；`mirrorCompletedTaskToProject` 对 `project.root_path`、`outputsDir`、`convDayDir`、源产物与目标路径全面执行符号链接拒绝与 `realpathSync` 边界校验。
 - **验证**：`tests/unit/bug-hardening-135-137.test.ts`。
 
+### BUG-138：租户 MCP 可调用 `run_node_shell` / `list_nodes`（P0 · Fixed）
+- **发现位置**：`dispatcher/core/mcp/context.ts:47-56`，`dispatcher/core/mcp-server.ts:73-85`，`dispatcher/core/mcp/handlers/core-tasks.ts:95-103,200-219`，`dispatcher/web/auth.ts`（REST `GET /api/nodes` 对租户关闭）
+- **现象与复现**：以 `auditContext.tenantId='tenant_a'` 创建 MCP Server 后，`tools/list` 含 `run_node_shell` 与 `list_nodes`，不含 `bootstrap_vps_node`。租户调用 `run_node_shell({ target_node:'tokyo-vps', command:'id', channel:'agent' })` 返回成功并派发 `general/tool_runner` + `shell_exec`。`channel:'ssh'` 会使用 Hub 持有的 `ops_ssh` 私钥。
+- **根因**：`PLATFORM_OPERATIONS_ONLY_TOOLS` 已把装机与运维遥测标为平台专属，但 P58 新增的舰队 Shell / 节点列表未加入该集合。租户 REST 看不到 `/api/nodes`，MCP 却能列节点并执行远程 Shell。租户 `dispatch_task` 到计算节点是既有联邦能力；本条针对的是 Hub 运维 Shell 与 `ops_ssh` 通道未按同一平台边界收口。
+- **修复方案**：将 `run_node_shell`（以及若节点清单仅服务平台运维，则 `list_nodes`）纳入平台专属工具；租户调用返回 `platform_operator_required`。补租户 `tools/list` 与 `tools/call` 回归。
+- **验证证据**：2027-01-01 对 `dist/` 实测：租户可见 `run_node_shell`/`list_nodes`，`bootstrap_vps_node` 被隐藏；租户 `run_node_shell` `isError=false` 且 `dispatchTask` 收到 `target_node=tokyo-vps`、`tool=shell_exec`。现有单测只覆盖租户拦截 `bootstrap_vps_node`。
+
+### BUG-139：只读 inspect 黑名单可被解释器写文件绕过（P1 · Fixed）
+- **发现位置**：`dispatcher/core/node-ops-shell.ts:96-129`
+- **现象与复现**：`assertReadOnlyInspectCommand('python3 -c "open(\\'/tmp/kdk-inspect-bypass\\',\\'w\\').write(\\'x\\')"')` 与 `node -e "require('fs').writeFileSync(...)"` 均放行；同路径下 `touch /tmp/...` 被 `readonly_inspect_violation` 拦截。`ops.host-change` 的 inspect/verify 走 `requireReadOnlyCommand`，因此审批前探查与审批后校验都可落盘。
+- **根因**：只读守卫是命令名/重定向黑名单，未限制解释器 `-c`/`-e` 以及其它可写文件的通用执行器。文档与工作流描述均要求 inspect/verify 只读、禁止写操作。
+- **修复方案**：inspect/verify 改为允许列表（只读诊断命令），或至少拦截解释器内联脚本、`dd`/`install` 等写路径；补 `python3 -c` / `node -e` 回归。
+- **验证证据**：2027-01-01 对 `dist/dispatcher/core/node-ops-shell.js` 实测上述三条命令，前两条 `INSPECT_ALLOWED`，`touch` 被拦截。现有单测只覆盖重定向、`systemctl restart`、`sed -i`。
+
+### BUG-140：`allow_remote_shell=false` 拦不住只读 inspect SSH（P1 · Fixed）
+- **发现位置**：`dispatcher/core/node-ops-shell.ts:289-299`，对照 `dispatcher/core/dispatcher/execution/dispatch-planner.ts:103-109`
+- **现象与复现**：节点 `allow_remote_shell=false` 且 `ops_ssh.enabled=true` 时，普通 `run_node_shell`/`dispatch_task` `shell_exec id` 返回 `remote_shell_disabled`；同一节点 `executeNodeOpsShell({ channel:'ssh', command:'id', requireReadOnlyCommand:true })` 仍发起 SSH 并成功。`readonly_only` 节点同样跳过这两项检查。
+- **根因**：`requireReadOnlyCommand` 分支整段跳过 `readonly_only` 与 `allow_remote_shell`。用户文档写明这两个开关用于关闭远程 Shell；`list_nodes` 在 `allow_remote_shell=false` 时把 `ops_ssh_enabled` 报成 `false`，但 inspect SSH 仍读取配置里的 `ops_ssh.enabled`。代码里的跳过是显式分支，与对外契约和 `dispatch_task` 行为不一致，按缺陷立案。
+- **修复方案**：inspect/verify 仍遵守 `allow_remote_shell`/`readonly_only`；若产品要保留“只读探查例外”，必须改文档、`list_nodes` 与测试，并禁止在 `ops_ssh_enabled=false` 时走 SSH。
+- **验证证据**：2027-01-01 实测 `INSPECT_SSH_BYPASS succeeded ssh`，同节点变更型 SSH 返回 `remote_shell_disabled`。现有单测覆盖变更型 `run_node_shell` 与 `dispatch_task` 拦截，未覆盖 inspect 例外。
+
+### BUG-141：P15 工作流取消停不掉进行中的阶段任务（P1 · Fixed）
+- **发现位置**：`dispatcher/core/workflow-coordinator.ts:897-933,1194-1200`，`dispatcher/core/workflow/stage-executors.ts:76-80,452-491,530-549`
+- **现象与复现**：启动含 `agent`/`worker_tool`/`subworkflow` 的平台工作流，在阶段仍执行时调用 `cancelWorkflowRun`。运行记录变为 `cancelled`，但已派发的子任务或子工作流继续执行。Agent Workflow 取消曾由 `BUG-063` 修过，P15 路径仍弱。
+- **根因**：`executeSingleStage` 只在内存把阶段标为 `running`；`taskRunId` 在阶段返回后才写入，`childWorkflowRunId` 在 `waitForWorkflowRun` 结束后才写入。取消循环只对已持久化且 `status==='running'` 的 ID 调用 `cancelTask` / 递归取消。批次 `Promise.all` 结束后若发现已取消会直接 `return`，不会补取消仍在跑的子执行。
+- **修复方案**：阶段一开始就把 `running` 与子 `taskRunId`/`childWorkflowRunId` 落库；取消时扫描内存中的活跃阶段；取消后的迟到完成不得把运行写回非取消终态。
+- **验证证据**：静态路径核对：取消读取的是持久化 `run.stages`；子工作流要等 child 结束后才写 `childWorkflowRunId`。Dashboard 取消入口为 `DELETE/POST` 工作流运行取消 API。
+
+### BUG-142：`ops.host-change` 审批范围锁与 `input_overrides` 不一致（P1 · Fixed）
+- **发现位置**：`dispatcher/core/ops-tool-runtime.ts:574-579`，`dispatcher/core/ops-host-adapter.ts:571-585`，`dispatcher/core/workflow/approval-artifact-service.ts:160-196,263-269,337-341`，`dispatcher/config/ops-workflows-definitions.ts:1221-1255`
+- **现象与复现**：审批上下文冻结并展示 `target_node`、`channel`、`apply_command`、`verify_command`、`rollback_command`。apply 只断言冻结的 `target_node` 与 `apply_command`。批准时若 `input_overrides` 改写 `apply_command`，live 命令与冻结 `reviewInputs` 不一致，apply 以 `ops_approval_scope_mismatch` 失败。若改写 `verify_command` 或 `channel`，apply 使用新值；verify 跟随 live `primary.channel`。默认 `channel=auto` 且默认 inspect 含 `sudo -n`，探查可走 SSH，批准后的 apply 通道仍可被覆盖。
+- **根因**：`AGENT_SKILL.md` 把范围锁写成 `target_node` + `apply_command`，实现与该句一致。工作流审批节点同时把通道、校验、回滚列入人工核对字段；通用审批又允许按 schema 覆盖全部输入键。范围锁、审批展示字段、`input_overrides` 三者未对齐，导致“改已锁定命令会失败、改未锁定但已展示的校验/通道会生效”。
+- **修复方案**：apply/verify 同时核对冻结的 `channel` 与 `verify_command`；`ops.host-change` 禁止覆盖已展示的执行字段，或覆盖后重新进入审批。`allowedInputOverrideKeys` 对该工作流去掉锁定键。
+- **验证证据**：代码路径确认 apply 比较的是 live `args.command` 与冻结 `reviewInputs.apply_command`；verify 读取 live `args.verify_command`。`input_overrides` 作为通用审批能力保留，本条只立案 `ops.host-change` 锁定范围与覆盖键冲突。
+
+### BUG-143：`bootstrap_vps_node` 把 `ok:false` 的部分完成当成工具成功（P2 · Fixed）
+- **发现位置**：`scripts/linux/bootstrap-new-node.sh:226-238`，`dispatcher/core/node-bootstrap.ts:262-279`
+- **现象与复现**：未提供 Tailscale auth key 且节点尚无 Tailscale IP 时，脚本打印 `{"ok":false,"status":"awaiting_tailscale_auth",...}` 并 `exit 0`。`bootstrapVpsNode` 只在 `exitCode !== 0` 时抛错，于是 MCP 工具成功返回该 JSON。
+- **根因**：脚本把“公钥已装、等待 Tailscale 入网”设计成可重试的部分完成，因此用 0 退出。TypeScript 层按退出码判断成功，没有把 `ok:false` 提升为工具错误或明确的 partial 状态。云端自动化容易把装机当成已完成。
+- **修复方案**：`ok !== true` 时抛出带 `status` 的策略错误，或 MCP 结果标记 `isError`/`partial`；文档写明该可重试状态。脚本 `exit 0` 可保留给人工重跑。
+- **验证证据**：2027-01-01 用 `scriptRunner` 返回 `exitCode:0` 与 `ok:false` JSON，`bootstrapVpsNode` 原样返回该对象且未抛错。
+
+### BUG-144：SSE `worker_log` 与联邦事件名未按帧边界消毒（P2 · Fixed）
+- **发现位置**：`dispatcher/web/sse.ts:160-162,198-201,272-281`，`dispatcher/core/node-federation.ts:1679-1690`
+- **现象与复现**：Worker 日志按 `\n` 切行后写入 `event: worker_log\ndata: ${clean}\n\n`，只剥行尾一个 `\r`。行内 `\r` 会截断 SSE 字段。联邦中继对非 `task_event` 帧执行 ``res.write(`event: ${frame.event}\ndata: ...`)``，远端 `event:` 行可带入换行以外的控制内容。Dashboard `TaskDetailModal` 用 `EventSource` 监听 `worker_log`。
+- **根因**：本地日志把原始文本直接放进 `data:`，没有按 SSE 规范处理 CR；联邦转发信任远端事件名。同类 SSE 帧问题曾以 `BUG-066` 立案。
+- **修复方案**：`data:` 按行拆分或把 CR/LF 转义；事件名限制为 `[A-Za-z0-9_]+`；联邦解析拒绝含 CR/LF 的 `event`。
+- **验证证据**：源码核对：`split('\n')` 后 `emitLogLine` 仅 `endsWith('\r')` 切片；联邦 `onFrame` 未校验 `frame.event`。
+
+### BUG-145：`ops_ssh` 写 stdin 未处理 `EPIPE`（P2 · Fixed）
+- **发现位置**：`dispatcher/core/node-ops-shell.ts:203-206`
+- **现象与复现**：`run_node_shell` `channel=ssh` 且传入 `stdin` 时，若 ssh 进程在写入前退出，`child.stdin.write`/`end` 的异步 `EPIPE` 没有 `error` 监听，可能打到未捕获异常。`try/catch` 只能接住同步抛错。
+- **根因**：与已修复的 `BUG-052`（`runBoundedSubprocess` stdin `error`）同类，新 SSH 执行器未复用该防护。
+- **修复方案**：对 `child.stdin` 监听 `error` 并忽略 `EPIPE`；写入失败时仍等待 `close` 收集退出码。
+- **验证证据**：源码核对：`stdio: ['pipe','pipe','pipe']`，stdin 仅 try/catch 包裹 write/end，无 `stdin.on('error')`。
+
+### BUG-146：`formatTaskView` 裸 `JSON.parse` 遇脏数据即失败（P2 · Fixed）
+- **发现位置**：`dispatcher/core/dispatcher/task-execution-engine.ts:152-224`
+- **现象与复现**：任务行 `artifacts_json` / `audit_json` / `result_json` / `metrics_json` 若不是合法 JSON，`get_task` / 列表视图会抛错，整页失败。会话时间线对 `artifactsJson` 已有 try/catch 回退。
+- **根因**：正常路径由 store `JSON.stringify` 写入，损坏只出现在手工改库或截断写入。`BUG-128` 已把同类裸解析视为缺陷。
+- **修复方案**：解析失败时回退空数组/`null` 并打日志，避免单条脏行拖垮视图。
+- **验证证据**：源码核对四处 `JSON.parse` 无 try/catch；`dispatcher.ts` 会话时间线对 artifacts 已做防护。
+
+### BUG-147：本地 HTML 产物“在浏览器打开”实际触发下载（P2 · Fixed）
+- **发现位置**：`web/src/features/artifacts/ArtifactPreviewDrawer.tsx:53-54,100-103`，`dispatcher/web/routes/tasks-traces.ts:352-385`，对照 `dispatcher/core/chat-file-attachments.ts:275-283`
+- **现象与复现**：产物抽屉对 HTML 显示“在浏览器打开”，链接为下载 URL 加 `inline=1`。本地 `/api/tasks/:id/artifacts/:name/download` 的 MIME 表无 `.html`，且 `isInline` 只对 image/video 为真，响应为 `application/octet-stream` + `Content-Disposition: attachment`。工作区/联邦下载已用 `getWorkspaceFileResponseHeaders` 对 HTML 做 sandbox inline。
+- **根因**：本地任务产物下载仍用旧 MIME 表，未复用已支持 HTML inline 的响应头助手。
+- **修复方案**：本地产物下载改走 `getWorkspaceFileResponseHeaders(name, inline)`，HTML 使用 `text/html` + sandbox CSP。
+- **验证证据**：源码核对本地分支与联邦/工作区分支的响应头差异；抽屉对 HTML 固定请求 `inline=1`。
+
+### BUG-148：`updateWorkflowRun` 缺少终态保护（P2 · Fixed）
+- **发现位置**：`dispatcher/core/store/workflow-repository.ts:407-464`，`dispatcher/core/workflow-coordinator.ts:1024-1029,1198-1251,1261-1350`
+- **现象与复现**：取消把运行标为 `cancelled` 后，执行循环若在重读之前已进入 `updateWorkflowRun({ status:'running' })` 或批次合并，可以把终态写回。任务状态机 `BUG-054` 已加终态保护，工作流仓储没有对等守卫。
+- **根因**：`updateWorkflowRun` 按 patch 直接覆盖 `status`。协调器多处先读后写，取消与启动/合并之间没有 CAS。批次结束后虽有 `latestRun.status === 'cancelled'` 早退，启动时 `queued/cancelled` 检查与随后写 `running` 仍非原子。
+- **修复方案**：仓储拒绝从 `succeeded|failed|cancelled` 迁出；协调器更新带上期望旧状态。
+- **验证证据**：源码核对 `UPDATE workflow_runs SET status = ? ... WHERE run_id = ?` 无旧状态条件；`executeWorkflowRun` 在检查取消后立刻写 `running`。
+
+### BUG-149：会话时间线固定只返回最早 100 轮（P2 · Fixed）
+- **发现位置**：`dispatcher/core/dispatcher.ts:1467`，`dispatcher/core/store/session-repository.ts:610-627`，`web/src/features/work/SessionDetailPanel.tsx:59-61,329`
+- **现象与复现**：同一会话任务超过 100 条时，`GET /api/sessions/:id/timeline` 只返回按 `created_at ASC` 的前 100 条。Dashboard 标题显示“会话时间线 (N turns)”，看不到后续轮次，也没有 `has_more`。
+- **根因**：`listTasksForSession` 默认 `limit=100`、上限 200，时间线调用写死 100 且无偏移。与 `BUG-056` 长对话截断同类。
+- **修复方案**：时间线改为倒序分页或提高上限并返回游标；前端按页加载。
+- **验证证据**：源码核对调用链 `SessionDetailPanel` → `getSessionTimeline` → `listTasksForSession(sessionId, tenantId, 100)`。
+
+### BUG-150：任务产物下载 `HEAD` 被鉴权放行但路由未处理（P3 · Fixed）
+- **发现位置**：`dispatcher/web/auth.ts:94-99`，`dispatcher/web/routes/tasks-traces.ts:283-284`
+- **现象与复现**：租户矩阵允许 `HEAD /api/tasks/:id/artifacts/:name/download`。处理函数条件是 `method === 'GET'`，`HEAD` 不会进入下载逻辑，最终 404。
+- **根因**：鉴权按“可读下载”同时放行 GET/HEAD，路由仍只实现 GET。其它静态资源路径已同时处理 HEAD。
+- **修复方案**：下载路由对 HEAD 返回与 GET 相同的状态与头、空 body。
+- **验证证据**：源码核对 auth 允许 HEAD，`artDlMatch` 仅 `method === 'GET'`。
+
+### BUG-151：Agent Workflow 恢复扫描存在 100/501 上限（P3 · Fixed）
+- **发现位置**：`dispatcher/core/dispatcher/agent-workflow-runner.ts:305-319`，`dispatcher/core/store/agent-workflow-repository.ts:270-276`
+- **现象与复现**：进程恢复时用 `listTasks({ batchId, limit: 100 })` 找回已提交子任务；意图事件取最早 501 条。子任务或事件超过上限时，已派发节点可能恢复不到 `runId`，或意图集合不完整，随后被标回 `pending` 或 `workflow_dispatch_outcome_unknown_no_replay`。
+- **根因**：恢复路径使用固定上限列表，没有按 `workflowId` 精确查询或分页扫完。
+- **修复方案**：按 workflow/batch 分页取全量子任务与事件，或为恢复提供专用查询。
+- **验证证据**：源码核对 `limit: 100` 与 `getAgentWorkflowEvents(workflowId, 501, 0)`，仓储把 limit 夹到最大 501。
+
+### 2027-01-01 复核后未立案（设计如此或证据不足）
+
+以下条目在首轮 Review 中出现，对照文档、测试与调用边界后不作为开放缺陷：
+
+| 条目 | 结论 | 依据 |
+| :--- | :--- | :--- |
+| `list_nodes.ops_ssh_enabled` 与 `allow_remote_shell` 绑定 | 设计如此 | `dispatcher.ts:2676-2677` 显式 AND；`tests/unit/mcp-remote-shell-and-instructions.test.ts` 固定期望 `allow_remote_shell:false` 时 `ops_ssh_enabled:false`。inspect 仍走 SSH 已单独立案为 `BUG-140`。 |
+| `ops_ssh.identity_file` / `known_hosts_file` 为任意字符串 | 设计如此 | 与节点 `token` 一样属于操作员写入的 `nodes.yaml` / 平台配置；REST 节点管理对租户关闭。路径约束可作为加固，当前不构成功能或越权缺陷。 |
+| HTML 校验 Chrome 继承完整 `process.env` | 设计如此 | Chrome 需要宿主 `HOME`/`PATH`/`DISPLAY` 等环境；与 `BUG-136` 中 `rg` 工作区工具泄漏不是同一暴露面。 |
+| `ops.host-change` 默认 inspect 含 `sudo -n -l` | 设计如此 | 用于审批前探测免密 sudo；`sudo -n` 本身被允许。它会推动 `channel=auto` 选择 SSH，该耦合随 `BUG-140`/`BUG-142` 一起修。 |
+| 通用审批 `input_overrides` | 设计如此 | 用户文档与 Dashboard 审批表单明确支持该字段。`BUG-142` 只覆盖它与 `ops.host-change` 范围锁冲突的部分。 |
+| 租户 `dispatch_task` 指定 `target_node` | 设计如此 | 计算联邦的既有派发能力，受角色与节点策略约束。`BUG-138` 针对 Hub 运维 Shell / `ops_ssh`。 |
+| 内置 ops 工作流对租户目录隔离 | 设计如此 | `startWorkflowRun` 要求 active 版本 `tenantId` 与调用方一致；平台种子工作流不会因 `BUG-138` 自动对租户开放。 |
+| `remote_target_agent_id` 在 `policy.ts` 的校验位于未知字段拒绝之后 | 非用户面缺陷 | MCP handler 与 `dispatch-planner.ts` 已处理该字段；本地 `validateDispatchRequest` 路径上的后置校验不可达，属于死代码，不影响现行联邦调用。 |
+| `listChildTasks` 查询未带租户条件 | 证据不足 | `runId` 全局唯一，调用方先按租户取父任务；`agent-operations-service.ts:486-488` 已对子任务再过滤。保留为纵深加固，不单独立案。 |
+| bootstrap 脚本在等待 Tailscale 时 `exit 0` | 脚本层可重试设计 | 部分完成语义由脚本保留；MCP/TS 把 `ok:false` 当成功已立案为 `BUG-143`。 |
+
 ---
 
 ## 3. 验证记录
 
 | 日期 | 分支 / 提交 | 执行命令 | 结果摘要 |
 | :--- | :--- | :--- | :--- |
+| 2027-01-02 | `main` 本地工作树（基线 `4f8aef6`，`BUG-138`–`BUG-151` 全量修复与安全门禁验证，待提交） | `npm run typecheck`、`npm run build`、`npm run build:web`、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `BUG-138`–`BUG-151` 共 14 项（1 P0 + 4 P1 + 7 P2 + 2 P3）全部 **Fixed**（全库 151 项零开放）。新增 `tests/unit/bug-hardening-138-151.test.ts`（9/9 通过，纳入 `SECURITY_TEST_FILES`）；`typecheck`/`build`/`build:web` 退出码 0；`test:runner` **16/16 pass**；**263 文件全量安全回归门禁全部通过（0 fail）**，`git diff --check` 通过。 |
+| 2027-01-01 | `main`（`v0.15.1` / `3105781`）全量 Review 复核，文档立案，未改运行时代码 | 对照 `docs/user/multi-node-federation.md`、`docs/integrations/AGENT_SKILL.md`、审批/`input_overrides` 文档与 `tests/unit/mcp-remote-shell-and-instructions.test.ts`；`npm run typecheck`、`npm run build`；定向单测；对 `dist/` 复现 inspect 绕过、租户 `run_node_shell`、`allow_remote_shell` inspect SSH、bootstrap `ok:false` | 确认 `BUG-138`–`BUG-151` 共 14 项 Open（1 P0 + 4 P1 + 7 P2 + 2 P3）。10 项首轮嫌疑复核为设计如此或证据不足，见 §2 未立案表。inspect 解释器写文件、租户 Shell、只读开关 inspect 例外、bootstrap 部分完成均已实测。本轮只更新本跟踪文档。 |
 | 2026-12-31 | `main` 本地工作树（基线 `db67c90`，`P57` Wave 3c / `BUG-020` 收官 `web/src/App.tsx` Hooks 与组件拆分，待提交） | `npm run typecheck`、`npm run build`、前端与边界定向套件（77 例）、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `web/src/App.tsx` 由 **2,328 行降至 1,497 行（-35.7%）**，抽出 `web/src/hooks/` 6 个 Hooks、`web/src/components/ThreadDialogs.tsx` 与 `web/src/lib/command-actions.ts`；`module-boundaries.test.ts` 新增前端无环与 `<= 1,550` 行守卫，`BUG-020` 正式 **Fixed**（全库 137 项零开放）。`typecheck`/`build` 退出码 0；定向 **77/77 pass**；`test:runner` **16/16 pass**；260 文件全量安全门禁 **1,517 pass / 0 fail / 5 skipped**，`git diff --check` 通过。 |
 | 2026-12-31 | `main`（`db67c90`，`P57` Wave 3b / `BUG-020` `task-execution-engine.ts` 模块化拆分，已推送） | `npm run typecheck`、`npm run build`、任务执行/故障切换/边界定向套件（53 例）、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `task-execution-engine.ts` 由 **3,716 行压降至 1,042 行（-72.0%）**，拆为 `dispatcher/core/dispatcher/execution/`（`types-and-helpers.ts`、`dispatch-planner.ts`、`task-lifecycle-runner.ts`），并消除 3 个白盒单测的 `prototype` 反射调用；`module-boundaries.test.ts` 新增无环、解耦与 `<= 1,150` 行守卫。`typecheck`/`build` 退出码 0；定向 **53/53 pass**；`test:runner` **16/16 pass**；260 文件全量安全门禁 **1,516 pass / 0 fail / 5 skipped**，`git diff --check` 通过。 |
 | 2026-12-31 | `main`（`b9c8cfa`，`P57` Wave 3a / `BUG-020` `mcp-server.ts` 四域对称目录拆分，已推送） | `npm run typecheck`、`npm run build`、MCP 与边界定向套件（41 例）、`npm run test:runner`、`node scripts/run-tests.mjs --security --jobs 2`、`git diff --check` | `mcp-server.ts` 由 **3,618 行压降至 128 行（-96.5%）**，拆为 `dispatcher/core/mcp/`（`context.ts` + `definitions/` 与 `handlers/` 1:1 四域对称文件）；`module-boundaries.test.ts` 新增无环、对称与 `<= 200` 行守卫。`typecheck`/`build` 退出码 0；MCP 定向 **41/41 pass**；`test:runner` **16/16 pass**；260 文件全量安全门禁 **1,515 pass / 0 fail / 5 skipped**，`git diff --check` 通过。 |

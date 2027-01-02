@@ -409,7 +409,11 @@ export async function handleGatewayProjectsSessionsRoutes(ctx: WebRouteContext):
   if (method === 'GET' && sessionTimelineMatch?.[1]) {
     const sessionId = safeDecodePathSegment(sessionTimelineMatch[1]);
     const tenantId = apiPrincipal?.platformWide ? undefined : apiPrincipal?.tenantId;
-    const timeline = dispatcher.getSessionTimeline(sessionId, tenantId);
+    const rawLimit = url.searchParams.get('limit');
+    const rawOffset = url.searchParams.get('offset');
+    const limit = rawLimit !== null && /^\d+$/.test(rawLimit) ? Number(rawLimit) : undefined;
+    const offset = rawOffset !== null && /^\d+$/.test(rawOffset) ? Number(rawOffset) : undefined;
+    const timeline = dispatcher.getSessionTimeline(sessionId, tenantId, { limit, offset });
     if (!timeline) {
       sendJson(res, 404, { error: { code: 'session_not_found', message: `Session not found: ${sessionId}` } });
       return true;

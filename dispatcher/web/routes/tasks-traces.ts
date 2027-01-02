@@ -279,9 +279,9 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
     return true;
   }
 
-  // /api/tasks/:runId/artifacts/:name/download (raw binary download for .docx/.xlsx/.pptx/.png)
+  // /api/tasks/:runId/artifacts/:name/download (raw binary download for .docx/.xlsx/.pptx/.png + inline HTML/media)
   const artDlMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/artifacts\/([^/]+)\/download$/);
-  if (method === 'GET' && artDlMatch?.[1] && artDlMatch[2]) {
+  if ((method === 'GET' || method === 'HEAD') && artDlMatch?.[1] && artDlMatch[2]) {
     const runId = safeDecodePathSegment(artDlMatch[1]);
     const fedArt = parseFederatedRunId(runId);
     if (fedArt) {
@@ -303,7 +303,11 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
         // P51.1: Synthesize headers locally on Hub to avoid case-duplicate headers and enforce sandbox CSP.
         const headers = getWorkspaceFileResponseHeaders(name, inline);
         res.writeHead(200, { ...headers, 'Content-Length': String(fetched.body.byteLength) });
-        res.end(fetched.body);
+        if (method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(fetched.body);
+        }
       } catch {
         sendJson(res, 404, { error: { code: 'artifact_not_found', message: 'Remote artifact not found' } });
       }
@@ -349,41 +353,57 @@ export async function handleTasksTracesRoutes(ctx: WebRouteContext): Promise<boo
       sendJson(res, 413, { error: { code: 'file_too_large', message: 'Artifact exceeds 50 MB download limit' } });
       return true;
     }
+    // BUG-147 + BUG-150: Serve inline HTML artifacts with sandboxed text/html headers
+    // (matching workspace/federated downloads), keep existing sandbox headers for media/attachments,
+    // and support HEAD requests without streaming body.
     const ext = path.extname(name).toLowerCase();
-    const mimeByExt: Record<string, string> = {
-      '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-      '.png': 'image/png',
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.webp': 'image/webp',
-      '.mp4': 'video/mp4',
-      '.webm': 'video/webm',
-      '.srt': 'text/plain; charset=utf-8',
-      '.vtt': 'text/vtt; charset=utf-8',
-      '.pdf': 'application/pdf',
-      '.txt': 'text/plain; charset=utf-8',
-      '.log': 'text/plain; charset=utf-8',
-      '.md': 'text/markdown; charset=utf-8',
-      '.json': 'application/json; charset=utf-8',
-      '.diff': 'text/plain; charset=utf-8',
-    };
-    const mime = mimeByExt[ext] ?? 'application/octet-stream';
-    const isInline =
-      url.searchParams.get('inline') === '1' &&
-      (mime.startsWith('image/') || mime.startsWith('video/'));
-    res.writeHead(200, {
-      'Content-Type': mime,
-      'Content-Length': String(stat.size),
-      'Cache-Control': 'no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': 'sandbox',
-      ...(isInline
-        ? {}
-        : { 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"` }),
-    });
-    await streamFileToResponse(targetReal, res);
+    const inline = url.searchParams.get('inline') === '1';
+    if (inline && (ext === '.html' || ext === '.htm')) {
+      const headers = getWorkspaceFileResponseHeaders(name, true);
+      res.writeHead(200, {
+        ...headers,
+        'Content-Length': String(stat.size),
+      });
+    } else {
+      const mimeByExt: Record<string, string> = {
+        '.html': 'text/html; charset=utf-8',
+        '.htm': 'text/html; charset=utf-8',
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.mp4': 'video/mp4',
+        '.webm': 'video/webm',
+        '.srt': 'text/plain; charset=utf-8',
+        '.vtt': 'text/vtt; charset=utf-8',
+        '.pdf': 'application/pdf',
+        '.txt': 'text/plain; charset=utf-8',
+        '.log': 'text/plain; charset=utf-8',
+        '.md': 'text/markdown; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.diff': 'text/plain; charset=utf-8',
+      };
+      const mime = mimeByExt[ext] ?? 'application/octet-stream';
+      const isInlineMedia = inline && (mime.startsWith('image/') || mime.startsWith('video/'));
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Content-Length': String(stat.size),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': 'sandbox',
+        ...(isInlineMedia
+          ? {}
+          : { 'Content-Disposition': `attachment; filename="${name.replace(/"/g, '')}"` }),
+      });
+    }
+    if (method === 'HEAD') {
+      res.end();
+    } else {
+      await streamFileToResponse(targetReal, res);
+    }
     return true;
   }
 

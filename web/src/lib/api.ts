@@ -2120,8 +2120,20 @@ export const api = {
     apiJson<{ sessions?: SessionRecordView[]; current_node_id?: string; node_filter?: string }>(`/api/sessions${query}`),
   createSession: (body: Record<string, unknown>) =>
     apiJson<{ session?: SessionRecordView }>('/api/sessions', { method: 'POST', body: JSON.stringify(body) }),
-  getSessionTimeline: (id: string) =>
-    apiJson<{ session: SessionRecordView; turns: SessionTurnView[] }>(`/api/sessions/${encodeURIComponent(id)}/timeline`),
+  getSessionTimeline: (id: string, opts?: { limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams();
+    if (opts?.limit !== undefined) qs.set('limit', String(opts.limit));
+    if (opts?.offset !== undefined) qs.set('offset', String(opts.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiJson<{
+      session: SessionRecordView;
+      turns: SessionTurnView[];
+      total?: number;
+      limit?: number;
+      offset?: number;
+      has_more?: boolean;
+    }>(`/api/sessions/${encodeURIComponent(id)}/timeline${suffix}`);
+  },
   updateSession: (id: string, patch: Record<string, unknown>) =>
     apiJson<{ session?: SessionRecordView }>(`/api/sessions/${encodeURIComponent(id)}`, {
       method: 'PATCH', body: JSON.stringify(patch),

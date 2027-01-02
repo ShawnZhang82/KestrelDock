@@ -654,6 +654,9 @@ export class StateStore {
   public syncUnlinkedTasksToSessions(...args: Parameters<SessionRepository['syncUnlinkedTasksToSessions']>): ReturnType<SessionRepository['syncUnlinkedTasksToSessions']> {
     return this.sessionRepo.syncUnlinkedTasksToSessions(...args);
   }
+  public countTasksForSession(...args: Parameters<SessionRepository['countTasksForSession']>): ReturnType<SessionRepository['countTasksForSession']> {
+    return this.sessionRepo.countTasksForSession(...args);
+  }
   public listTasksForSession(...args: Parameters<SessionRepository['listTasksForSession']>): ReturnType<SessionRepository['listTasksForSession']> {
     return this.sessionRepo.listTasksForSession(...args);
   }

@@ -71,6 +71,7 @@ export interface ListTasksFilter {
   tenantId?: string;
   approvalStatus?: ApprovalStatus;
   limit?: number;
+  offset?: number;
 }
 
 export interface TaskRepositoryOptions {
@@ -212,10 +213,16 @@ export class TaskRepository {
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const limit = normalizeLimit(filter.limit, 50, 1000);
+    const offset =
+      typeof filter.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+        ? Math.floor(filter.offset)
+        : 0;
     params.push(limit);
+    const offsetSql = offset > 0 ? ' OFFSET ?' : '';
+    if (offset > 0) params.push(offset);
 
     const rows = this.db
-      .prepare(`SELECT * FROM tasks ${where} ORDER BY created_at DESC LIMIT ?`)
+      .prepare(`SELECT * FROM tasks ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?${offsetSql}`)
       .all(...params) as unknown as RawTaskRow[];
     return rows.map(mapRow);
   }

@@ -149,9 +149,16 @@ export class TaskExecutionEngine {
     }
     const project = projectId ? this.projectManager.getProject(projectId) : null;
     const workMode: WorkMode = projectId ? 'project' : 'session';
-    const artifacts: ArtifactEntry[] = task.artifactsJson
-      ? (JSON.parse(task.artifactsJson) as ArtifactEntry[])
-      : [];
+    const safeParseTaskJson = <T>(raw: string | null | undefined, fallback: T, field: string): T => {
+      if (!raw) return fallback;
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        // BUG-146: Corrupted persisted JSON must never crash task list / detail views.
+        return fallback;
+      }
+    };
+    const artifacts: ArtifactEntry[] = safeParseTaskJson<ArtifactEntry[]>(task.artifactsJson, [], 'artifactsJson');
 
     let exportedFiles: string[] = [];
     let convLog: string | null = null;
@@ -181,9 +188,7 @@ export class TaskExecutionEngine {
       }
     }
 
-    const runAudit = task.auditJson
-      ? (JSON.parse(task.auditJson) as RunAuditRecord)
-      : null;
+    const runAudit = safeParseTaskJson<RunAuditRecord | null>(task.auditJson, null, 'auditJson');
 
     return {
       run_id: task.runId,
@@ -206,9 +211,7 @@ export class TaskExecutionEngine {
       started_at: task.startedAt,
       finished_at: task.finishedAt,
       summary: task.summary,
-      result: task.resultJson
-        ? (JSON.parse(task.resultJson) as Record<string, unknown>)
-        : null,
+      result: safeParseTaskJson<Record<string, unknown> | null>(task.resultJson, null, 'resultJson'),
       error: task.errorCode
         ? { code: task.errorCode, message: task.errorMessage ?? '' }
         : null,
@@ -219,9 +222,7 @@ export class TaskExecutionEngine {
             ...(convLog ? { conversation_log: convLog } : {}),
           }
         : {}),
-      metrics: task.metricsJson
-        ? (JSON.parse(task.metricsJson) as TaskMetrics)
-        : null,
+      metrics: safeParseTaskJson<TaskMetrics | null>(task.metricsJson, null, 'metricsJson'),
       audit: runAudit,
       approval_status: task.approvalStatus,
       approval_note: task.approvalNote,

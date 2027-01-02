@@ -371,9 +371,16 @@ describe('P15 Workflow Platform Core end-to-end integration', () => {
     assert.ok(finished?.stages['invoke_child']?.childWorkflowRunId);
 
     // Restart recovery: simulate an interrupted running workflow in SQLite -> init() marks it partial without replay
-    d.stateStore.updateWorkflowRun(started.runId, { status: 'running' });
+    // (Create a distinct running record rather than mutating the terminal succeeded run, honoring BUG-148 immutability.)
+    const interruptedRunId = `${started.runId}_restart_sim`;
+    d.stateStore.createWorkflowRun({
+      ...finished!,
+      runId: interruptedRunId,
+      status: 'running',
+      finishedAt: null,
+    });
     const reopened = await harness.reopenDispatcher();
-    const recovered = reopened.getWorkflowRun(started.runId);
+    const recovered = reopened.getWorkflowRun(interruptedRunId);
     assert.equal(recovered?.status, 'partial');
     assert.equal(recovered?.errorCode, 'dispatcher_restarted_workflow_partial');
   });

@@ -157,7 +157,13 @@ export class WorkflowApprovalArtifactService {
     const redoCandidateStages = run.snapshot.definition.nodes
       .filter((n) => n.id !== node.id && run.stages[n.id]?.status === 'succeeded')
       .map((n) => n.id);
-    const allowedInputOverrideKeys = Object.keys(run.snapshot.definition.inputSchema?.fields ?? {});
+    const lockedOverrideKeys =
+      node.approverPolicy === 'ops_host_change_review'
+        ? new Set(['target_node', 'channel', 'apply_command', 'verify_command'])
+        : null;
+    const allowedInputOverrideKeys = Object.keys(run.snapshot.definition.inputSchema?.fields ?? {}).filter(
+      (k) => !lockedOverrideKeys?.has(k),
+    );
 
     const policy = node.approverPolicy ?? 'default';
     const summaryCandidate = ['summary', 'review_summary', 'message', 'rationale']
@@ -260,9 +266,20 @@ export class WorkflowApprovalArtifactService {
     const nextInputs = { ...run.inputs };
 
     // Apply bounded, schema-declared input overrides (e.g. changing TTS voice on redo)
+    const stageNodeDef = run.snapshot.definition.nodes.find((n) => n.id === stageId);
+    const lockedOverrideKeys =
+      stageNodeDef?.approverPolicy === 'ops_host_change_review'
+        ? new Set(['target_node', 'channel', 'apply_command', 'verify_command'])
+        : null;
     if (decision.inputOverrides && typeof decision.inputOverrides === 'object' && !Array.isArray(decision.inputOverrides)) {
       const declaredFields = run.snapshot.definition.inputSchema?.fields ?? {};
       for (const [k, v] of Object.entries(decision.inputOverrides)) {
+        if (lockedOverrideKeys?.has(k)) {
+          throw new PolicyViolationError(
+            'approval_input_override_forbidden',
+            `Input '${k}' is locked by approval policy '${stageNodeDef?.approverPolicy}' and cannot be overridden at approval time.`,
+          );
+        }
         if (Object.prototype.hasOwnProperty.call(declaredFields, k)) {
           nextInputs[k] = v;
         }
